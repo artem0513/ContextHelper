@@ -1,0 +1,28 @@
+{
+ "_captured": "Claude Code 2.1.329, 2026-12-05: stdin of a PostToolUse command hook (matcher Bash|PowerShell) for `git commit --amend` during `claude -p --model haiku`; ids and paths replaced with placeholders. In the same run a failing `git commit` (exit 1, nothing to commit) produced no PostToolUse call.",
+ "session_id": "00000000-0000-0000-0000-000000000000",
+ "transcript_path": "<transcript>",
+ "cwd": "<repo>",
+ "permission_mode": "bypassPermissions",
+ "hook_event_name": "PostToolUse",
+ "tool_name": "Bash",
+ "tool_input": {
+  "command": "git -c user.name=t -c user.email=t@t commit --amend --allow-empty -m 'AM-1 amended'",
+  "description": "Amend HEAD commit with new message, allowing empty"
+ },
+ "tool_response": {
+  "stdout": "[master 87f468b] AM-1 amended\n Date: Sat Dec 5 15:52:56 2026 +0200",
+  "stderr": "\nShell cwd was reset to <repo>",
+  "interrupted": false,
+  "isImage": false,
+  "noOutputExpected": false,
+  "gitOperation": {
+   "commit": {
+    "sha": "87f468b",
+    "kind": "amended",
+    "branch": "master"
+   }
+  }
+ },
+ "tool_use_id": "toolu_captured"
+}

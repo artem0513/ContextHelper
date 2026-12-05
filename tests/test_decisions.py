@@ -1,5 +1,6 @@
 import datetime
 import json
+import shlex
 import subprocess
 import sys
 from pathlib import Path
@@ -26,20 +27,20 @@ def test_add_writes_one_line_entry_in_excluded_local_folder(repo):
     path = decisions.add_entry(repo, "PROJ-1", "abc123", "svc.py::cancel",
                                "null order | comes from legacy import", "tech lead at review",
                                date=datetime.date(2026, 12, 5))
-    assert path == repo / ".devframework" / "local" / "decisions" / "decisions.md"
+    assert path == repo / ".contexthelper" / "decisions.md"
     lines = path.read_text(encoding="utf-8").splitlines()
     assert lines[1] == ("2026-12-05 | PROJ-1 | abc123 | svc.py::cancel | "
                         "null order / comes from legacy import | tech lead at review")
     status = subprocess.run(["git", "status", "--porcelain", "--untracked-files=all"],
                             cwd=repo, capture_output=True, text=True, check=True).stdout
-    assert ".devframework" not in status
+    assert ".contexthelper" not in status
 
 
 def test_exclude_pattern_is_added_once(repo):
     for _ in range(2):
         decisions.add_entry(repo, "PROJ-1", "a", "svc.py::cancel", "why", "me")
     exclude = (repo / ".git" / "info" / "exclude").read_text(encoding="utf-8").splitlines()
-    assert exclude.count("/.devframework/local/decisions/decisions.md") == 1
+    assert exclude.count("/.contexthelper/decisions.md") == 1
 
 
 def test_search_matches_all_terms_case_insensitive(repo):
@@ -61,7 +62,7 @@ def test_configured_log_inside_repo_excludes_only_that_file(repo, monkeypatch):
     (repo / "docs" / "notes.md").write_text("x")
     monkeypatch.setenv(decisions.LOG_ENV, str(repo / "docs" / "decisions.md"))
     decisions.add_entry(repo, "PROJ-1", "a", "svc.py::cancel", "why", "me")
-    monkeypatch.setenv(decisions.LOG_ENV, str(repo / "root-log.md"))
+    monkeypatch.setenv(decisions.LOG_ENV, "root-log.md")
     decisions.add_entry(repo, "PROJ-1", "a", "svc.py::cancel", "why", "me")
     assert git_status(repo).splitlines() == ["?? docs/notes.md"]
 
@@ -106,44 +107,49 @@ def run_hook(event):
     return out.stdout
 
 
+def reminder_text(event):
+    out = json.loads(run_hook(event))["hookSpecificOutput"]
+    assert out["hookEventName"] == "PostToolUse"
+    return out["additionalContext"]
+
+
+def load_fixture(name):
+    return json.loads((ROOT / "tests" / "fixtures" / name).read_text(encoding="utf-8"))
+
+
 @pytest.mark.parametrize("command", ['git commit -m "PROJ-1 cancel"', "git -c user.name=x commit -am m",
+                                     "git -C ../other commit -m m", 'cd "a b" && git commit -m m',
                                      "git add . && git commit --amend --no-edit"])
-def test_hook_reminds_after_git_commit(repo, command):
-    out = json.loads(run_hook({"tool_name": "PowerShell", "cwd": str(repo),
-                               "tool_input": {"command": command}}))
-    context = out["hookSpecificOutput"]["additionalContext"]
-    assert out["hookSpecificOutput"]["hookEventName"] == "PostToolUse"
-    assert "PROJ-1 cancel" in context and "svc.py" in context and "--where" in context
+def test_hook_reminds_after_git_commit_command(command):
+    context = reminder_text({"tool_name": "PowerShell", "tool_input": {"command": command}})
+    assert "--commit <hash>" in context and "--where" in context and str(ROOT / "contexthelper") in context
 
 
-def test_hook_handles_utf8_and_paths_with_spaces(repo):
-    (repo / "мой файл.py").write_text("x = 1\n", encoding="utf-8")
-    subprocess.run(["git", "add", "."], cwd=repo, check=True)
-    subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "PROJ-2 чому так"],
-                   cwd=repo, check=True)
-    raw = json.dumps({"tool_name": "Bash", "cwd": str(repo),
-                      "tool_input": {"command": 'git commit -m "PROJ-2 чому так"'}}, ensure_ascii=False)
+@pytest.mark.parametrize("command", ["git status", "git log --grep commit", "echo commit",
+                                     "git show HEAD -- commit.py", "git commit-tree HEAD^{tree} -m x"])
+def test_hook_is_silent_for_other_commands(command):
+    assert run_hook({"tool_name": "Bash", "tool_input": {"command": command}}) == ""
+
+
+@pytest.mark.parametrize("fixture,sha", [("posttooluse_powershell.json", "7da766f"), ("posttooluse_bash.json", "a996186"),
+                                         ("posttooluse_bash_amend.json", "87f468b")])
+def test_hook_uses_commit_sha_from_captured_payloads(fixture, sha):
+    context = reminder_text(load_fixture(fixture))
+    assert f"--commit {sha}" in context
+
+
+def test_hook_is_silent_for_unknown_commit_kind():
+    event = load_fixture("posttooluse_bash.json")
+    event["tool_response"]["gitOperation"]["commit"]["kind"] = "cherry-picked"
+    assert run_hook(event) == ""
+
+
+def test_hook_reads_utf8_stdin_without_utf8_mode():
+    raw = json.dumps({"tool_name": "Bash", "tool_input": {"command": 'git commit -m "PROJ-2 чому так"'}},
+                     ensure_ascii=False)
     out = subprocess.run([sys.executable, "-X", "utf8=0", str(ROOT / "hooks" / "decision_log_reminder.py")],
                          input=raw.encode("utf-8"), capture_output=True, check=True).stdout
-    context = json.loads(out)["hookSpecificOutput"]["additionalContext"]
-    assert "PROJ-2 чому так" in context and "мой файл.py" in context
-
-
-@pytest.mark.parametrize("command", ["git status", "git log --grep commit", "echo commit", "git show HEAD -- commit.py", "git commit-tree HEAD^{tree} -m x"])
-def test_hook_is_silent_for_other_commands(repo, command):
-    assert run_hook({"tool_name": "Bash", "cwd": str(repo), "tool_input": {"command": command}}) == ""
-
-
-def test_hook_follows_git_directory_option(repo, tmp_path_factory):
-    other = tmp_path_factory.mktemp("other")
-    subprocess.run(["git", "init", "-q"], cwd=other, check=True)
-    subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "--allow-empty", "-qm",
-                    "OTHER-5 elsewhere"], cwd=other, check=True)
-    for command in [f'git -C "{other}" commit -m x', f"git -C {other.name} commit -m x"]:
-        event = {"tool_name": "Bash", "cwd": str(other.parent if "-C \"" not in command else repo),
-                 "tool_input": {"command": command}}
-        context = json.loads(run_hook(event))["hookSpecificOutput"]["additionalContext"]
-        assert "OTHER-5 elsewhere" in context
+    assert "--commit <hash>" in json.loads(out)["hookSpecificOutput"]["additionalContext"]
 
 
 def test_docs_snippet_is_valid_settings_for_this_hook():
@@ -153,12 +159,23 @@ def test_docs_snippet_is_valid_settings_for_this_hook():
     assert entry["matcher"] == "Bash|PowerShell"
     command = entry["hooks"][0]["command"]
     assert command.startswith("python ") and command.endswith('hooks/decision_log_reminder.py"')
-    assert (ROOT / "hooks" / "decision_log_reminder.py").exists()
 
 
-@pytest.mark.parametrize("fixture", ["posttooluse_powershell.json", "posttooluse_bash.json"])
-def test_hook_reminds_on_captured_claude_code_payloads(repo, fixture):
-    event = json.loads((ROOT / "tests" / "fixtures" / fixture).read_text(encoding="utf-8"))
-    event["cwd"] = str(repo)
-    context = json.loads(run_hook(event))["hookSpecificOutput"]["additionalContext"]
-    assert "PROJ-1 cancel" in context
+def test_live_session_reminder_led_to_a_working_add_command(repo, capsys):
+    events = load_fixture("live_session_excerpt.json")["events"]
+    commands = [e["tool_use"]["command"] for e in events if "tool_use" in e]
+    commit_index = next(i for i, c in enumerate(commands) if "commit -am 'DB-7 offline fallback'" in c)
+    assert any(e.get("subtype") == "hook_response" and "additionalContext" in (e.get("output") or "") for e in events)
+    assert "--commit <hash>" in reminder_text({"tool_name": "Bash", "tool_input": {"command": commands[commit_index]}})
+    add_command = next(c for c in commands[commit_index + 1:] if " add --ticket DB-7" in c)
+    args = shlex.split(add_command)
+    assert Path(args[1].replace("\\", "/")).name == "decisions.py"
+    if "--repo" in args:
+        args[args.index("--repo") + 1] = str(repo)
+    else:
+        args[2:2] = ["--repo", str(repo)]
+    decisions.main(args[2:])
+    capsys.readouterr()
+    found = decisions.search(repo, ["DB-7", "db.py::connect"])
+    assert len(found) == 1 and "import job passes None" in found[0]
+

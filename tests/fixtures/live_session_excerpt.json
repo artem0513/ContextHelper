@@ -1,0 +1,55 @@
+{
+ "_captured": "Claude Code 2.1.329, 2026-12-05: `claude -p --model haiku --settings <docs snippet> --output-format stream-json --verbose --include-hook-events`; the session was asked to change db.py and commit it as DB-7. Excerpt of the hook events and the tool calls; paths are replaced with placeholders",
+ "events": [
+  {
+   "type": "assistant",
+   "tool_use": {
+    "name": "Bash",
+    "command": "git -c user.name=t -c user.email=t@t commit -am 'DB-7 offline fallback'"
+   }
+  },
+  {
+   "type": "system",
+   "subtype": "hook_started",
+   "hook_name": "PostToolUse:Bash",
+   "hook_event": "PostToolUse",
+   "output": null,
+   "exit_code": null,
+   "outcome": null
+  },
+  {
+   "type": "system",
+   "subtype": "hook_response",
+   "hook_name": "PostToolUse:Bash",
+   "hook_event": "PostToolUse",
+   "output": "{\"hookSpecificOutput\": {\"hookEventName\": \"PostToolUse\", \"additionalContext\": \"A git commit (ca8efdd) was just made. If its diff contains non-obvious decisions (unusual checks, workarounds, why this and not something simpler, anything a reviewer, tech lead or client asked for or agreed), record one line per decision, run from the repository you committed in:\\npython \\\"<contexthelper>\\\\contexthelper\\\\decisions.py\\\" add --ticket <KEY> --commit ca8efdd --where \\\"<file>::<method>\\\" --why \\\"<one sentence>\\\" --by \\\"<who decided>\\\"\\nThe log is local and never committed. Skip if nothing is non-obvious.\"}}\r\n",
+   "exit_code": 0,
+   "outcome": "success"
+  },
+  {
+   "type": "assistant",
+   "tool_use": {
+    "name": "Bash",
+    "command": "python \"<contexthelper>\\contexthelper\\decisions.py\" add --ticket DB-7 --commit ca8efdd --where \"db.py::connect\" --why \"connect returns 'offline' when conn is None because the nightly import job passes None\" --by \"tech lead\""
+   }
+  },
+  {
+   "type": "system",
+   "subtype": "hook_started",
+   "hook_name": "PostToolUse:Bash",
+   "hook_event": "PostToolUse",
+   "output": null,
+   "exit_code": null,
+   "outcome": null
+  },
+  {
+   "type": "system",
+   "subtype": "hook_response",
+   "hook_name": "PostToolUse:Bash",
+   "hook_event": "PostToolUse",
+   "output": "",
+   "exit_code": 0,
+   "outcome": "success"
+  }
+ ]
+}

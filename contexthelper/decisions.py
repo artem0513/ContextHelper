@@ -6,7 +6,7 @@ import sys
 from pathlib import Path
 
 LOG_ENV = "CONTEXTHELPER_DECISION_LOG"
-DEFAULT_RELATIVE = Path(".devframework") / "local" / "decisions" / "decisions.md"
+DEFAULT_RELATIVE = Path(".contexthelper") / "decisions.md"
 SEPARATOR = " | "
 HEADER = "# Decision log: date | ticket | commit | file::method | why | decided by\n"
 
@@ -23,8 +23,8 @@ def repo_root(start: Path) -> Path:
 
 
 def log_path(repo: Path) -> Path:
-    configured = os.environ.get(LOG_ENV)
-    return Path(configured) if configured else repo / DEFAULT_RELATIVE
+    configured = Path(os.environ.get(LOG_ENV, DEFAULT_RELATIVE))
+    return configured if configured.is_absolute() else repo / configured
 
 
 def exclude_from_git(repo: Path, path: Path) -> None:

@@ -4,9 +4,9 @@ A short local log of non-obvious decisions, written by the working Claude Code s
 The meeting fork searches it first when someone asks "why is this check here".
 
 ## Where it lives
-`<work repo>/.devframework/local/decisions/decisions.md` by default. The tool adds
-`/.devframework/local/decisions/decisions.md` to that repo's `.git/info/exclude` (only that file), so the log is never committed and
-the work repo's `.gitignore` is not touched. Set `CONTEXTHELPER_DECISION_LOG` to use another file.
+`<work repo>/.contexthelper/decisions.md` by default. The tool adds
+`/.contexthelper/decisions.md` to that repo's `.git/info/exclude` (only that file), so the log is never committed and
+the work repo's `.gitignore` is not touched. Set `CONTEXTHELPER_DECISION_LOG` to use another file (a relative path is taken from the work repo root).
 
 ## Format
 One line per decision:
@@ -42,14 +42,17 @@ Add this to `%USERPROFILE%\.claude\settings.json` (all projects) or to a work re
 }
 ```
 How it works: after every Bash or PowerShell tool call, Claude Code passes the call to the script on stdin
-(PostToolUse input: `cwd`, `tool_name`, `tool_input.command`; see https://code.claude.com/docs/en/hooks;
-real captured payloads are in `tests/fixtures/`).
-If the command was a `git commit` (`git commit`, `git -c k=v commit`, `git -C <dir> commit`, `git add . && git commit --amend`),
-the script reads the new HEAD (hash, subject, changed files) and returns it to the session as
-`additionalContext`, with the exact `add` command and the log path. Any other command gives no output and
-costs nothing. The hook only reminds: the session decides whether the commit has something non-obvious.
-Run `/hooks` in a session to check that the hook is loaded.
+(PostToolUse input: `tool_name`, `tool_input.command`, `tool_response`; see https://code.claude.com/docs/en/hooks;
+real captured payloads are in `tests/fixtures/`). If the call made a commit, the script returns a short
+`additionalContext` reminder with the exact `add` command. The session runs it from the repository it committed in,
+because it already knows where it committed, so the hook does not parse `cd` or `git -C`.
 
-Limits: the hook only reminds; the session decides whether to write an entry. A commit that fails
-does not move HEAD, so the reminder then names the previous commit. The payload also carries
-`tool_response.gitOperation`, which is not documented, so the hook does not rely on it.
+How it decides that a commit happened:
+- Claude Code 2.1.329 reports `tool_response.gitOperation.commit` (`sha`, `kind`). When present, the hook uses
+  that hash for `kind` `committed` or `amended` and stays silent for any other kind. This field is not in the
+  documented schema. A failing `git commit` (for example "nothing to commit") produced no PostToolUse call at all.
+- Otherwise it falls back to the command text: `git commit`, `git -c k=v commit`, `git add . && git commit --amend`,
+  and so on. In that case the reminder says `<hash>` and the session fills it in.
+
+Any other command gives no output and costs nothing. Run `/hooks` in a session to check that the hook is loaded.
+Limits: the hook only reminds; the session decides whether to write an entry.

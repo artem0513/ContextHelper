@@ -1,50 +1,39 @@
 import json
 import re
-import subprocess
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-
-from contexthelper.decisions import git, log_path, repo_root
-
-ARGUMENT = r"""(?:"[^"]*"|'[^']*'|\S+)"""
-COMMIT_COMMAND = re.compile(
-    r"\bgit(?:\s+-[cC]\s+" + ARGUMENT + r"|\s+--?[\w-]+(?:=\S+)?)*\s+commit(?![\w-])")
-DIRECTORY_OPTION = re.compile(r"\s-C\s+(" + ARGUMENT + ")")
+COMMIT_COMMAND = re.compile(r"\bgit(?:\s+-[cC]\s+\S+|\s+--?[\w-]+(?:=\S+)?)*\s+commit(?![\w-])")
+DECISIONS_CLI = Path(__file__).resolve().parent.parent / "contexthelper" / "decisions.py"
 
 
-def reminder(cwd: Path) -> str | None:
-    try:
-        repo = repo_root(cwd)
-        head = git(repo, "show", "--no-patch", "--format=%h %s", "HEAD").strip()
-        files = [f for f in git(repo, "show", "--name-only", "--format=", "HEAD").splitlines() if f]
-    except (subprocess.CalledProcessError, FileNotFoundError, NotADirectoryError):
-        return None
-    tool = Path(__file__).resolve().parent.parent / "contexthelper" / "decisions.py"
+def committed_sha(event: dict) -> str | None:
+    response = event.get("tool_response")
+    operation = response.get("gitOperation") if isinstance(response, dict) else None
+    commit = operation.get("commit") if isinstance(operation, dict) else None
+    if isinstance(commit, dict):
+        return commit.get("sha") if commit.get("kind") in ("committed", "amended") else ""
+    command = (event.get("tool_input") or {}).get("command", "")
+    return None if not COMMIT_COMMAND.search(command) else "<hash>"
+
+
+def reminder(sha: str) -> str:
     return (
-        f"Commit {head} was just made. If its diff ({', '.join(files[:20])}) contains non-obvious "
-        "decisions (unusual checks, workarounds, why this and not something simpler, what was agreed "
-        "at review), record one line per decision with:\n"
-        f'python "{tool}" --repo "{repo}" add --ticket <KEY> --commit {head.split()[0]} '
+        f"A git commit ({sha}) was just made. If its diff contains non-obvious decisions (unusual checks, "
+        "workarounds, why this and not something simpler, anything a reviewer, tech lead or client asked for "
+        "or agreed), record one line per decision, run from the repository you committed in:\n"
+        f'python "{DECISIONS_CLI}" add --ticket <KEY> --commit {sha} '
         '--where "<file>::<method>" --why "<one sentence>" --by "<who decided>"\n'
-        f"Log file: {log_path(repo)} (local, not committed). Skip if nothing is non-obvious."
+        "The log is local and never committed. Skip if nothing is non-obvious."
     )
 
 
 def main() -> int:
     event = json.loads(sys.stdin.buffer.read().decode("utf-8"))
-    command = (event.get("tool_input") or {}).get("command", "")
-    match = COMMIT_COMMAND.search(command)
-    if not match:
-        return 0
-    cwd = Path(event.get("cwd") or ".")
-    for directory in DIRECTORY_OPTION.findall(match.group(0)):
-        cwd = cwd / directory.strip("\"'")
-    text = reminder(cwd)
-    if text:
+    sha = committed_sha(event)
+    if sha:
         print(json.dumps({"hookSpecificOutput": {
-            "hookEventName": "PostToolUse", "additionalContext": text}}, ensure_ascii=True))
+            "hookEventName": "PostToolUse", "additionalContext": reminder(sha)}}, ensure_ascii=True))
     return 0
 
 
