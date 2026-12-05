@@ -92,3 +92,7 @@ is stored in the repo.
 | `OPENAI_API_KEY` | speech recognition (`gpt-transcribe`) |
 
 Claude runs only through the Claude Code CLI on the personal subscription; there is no Anthropic API key.
+
+## License
+MIT, see [LICENSE](LICENSE). The installers also contain third-party components under their own licenses:
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

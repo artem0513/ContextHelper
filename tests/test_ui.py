@@ -582,12 +582,13 @@ def test_system_audio_uses_the_devices_from_the_settings(tmp_path):
     assert (source.mic, source.them) == ("Headset", "BlackHole 16ch")
 
 
-def test_app_icon_is_a_speech_bubble_with_a_check_mark():
+def test_app_icon_is_a_speech_bubble_with_the_line_to_say_and_a_spark():
     image = icon_image(CANVAS)
     assert image.pixelColor(20, 20).alpha() == 0 and image.pixelColor(1000, 1000).alpha() == 0
-    assert image.pixelColor(150, 512).name() != "#ffffff" and image.pixelColor(150, 512).alpha() == 255
-    assert image.pixelColor(300, 620).name() == "#ffffff"
-    assert image.pixelColor(482, 560).name() == "#2f6de0"
+    assert image.pixelColor(120, 512).name() != "#ffffff" and image.pixelColor(120, 512).alpha() == 255
+    assert image.pixelColor(230, 650).name() == "#ffffff"
+    assert image.pixelColor(400, 420).name() == "#f59e0b"
+    assert image.pixelColor(792, 244).name() == "#fbbf24"
     sizes = app_icon().availableSizes()
     assert QSize(16, 16) in sizes and QSize(256, 256) in sizes
 
