@@ -216,6 +216,8 @@ def test_buttons_drive_the_meeting(tmp_path):
     assert calls == ["ask", "toggle", "hard"]
     assert "big-model" in card.hard.toolTip() and "ctrl+alt+space" in card.ask.toolTip()
     card.language_buttons[1].click()
+    assert meeting.language == "en" and meeting.listener.language == "en"
+    card.language_buttons[0].click()
     assert meeting.language == "ru" and meeting.listener.language == "ru"
     card.not_me.click()
     assert card.status.text() == "no alert to mark as not for me"

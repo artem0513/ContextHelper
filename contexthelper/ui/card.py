@@ -18,8 +18,8 @@ WAITING = "Waiting for a question"
 NOTHING = "Nothing to say"
 BUSY_TEXT = {"prepare": "preparing the brief…", "summary": "writing the summary…"}
 SOURCE_TAGS = {"log": "from the log", "code": "my reading of the code"}
-LANGUAGES = (("en", "EN", "Recognition: English only (the client speaks English)"),
-             ("ru", "RU/UA", "Recognition: Russian/Ukrainian, language not fixed"))
+LANGUAGES = (("ru", "Auto", "Recognition detects the language of each phrase (Russian, Ukrainian, English)"),
+             ("en", "EN only", "Recognition pinned to English (the client speaks English)"))
 HOTKEY_ACTIONS = ("ask_now", "toggle_active", "ask_hard", "not_for_me")
 AGENT_ERROR = "agent"
 STREAM_TAIL = 160

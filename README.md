@@ -33,8 +33,11 @@ py -3.13 -m venv .venv
 Options: `--settings <file>` (default `%USERPROFILE%\.contexthelper\settings.json`), `--engine claude`.
 
 1. **Setup** tab: pick the working session to fork (filter box; only one in v1), name the meeting, choose
-   the mode (Normal, or Review when you defend your code; it uses the stronger model), the language
-   (EN: the client speaks English; RU/UA: language not fixed) and the audio (system sound + microphone).
+   the mode (Normal, or Review when you defend your code; it uses the stronger model), the language and
+   the audio (system sound + microphone). Language: **Auto** (default) detects the language of each phrase,
+   so Russian, Ukrainian and English terms can mix; **English only** pins recognition to English for a
+   client call, so accented English is not heard as Russian. The fork always answers in the language of
+   the question.
 2. **Prepare** forks the session read-only and shows a short brief in the **Brief** tab. It is optional.
    **Start** begins listening.
 3. **Meeting** tab: the line to say ("Say: ..."), why, and where it comes from (the decision log or the
