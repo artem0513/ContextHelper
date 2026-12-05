@@ -613,8 +613,8 @@ def test_main_builds_the_window_from_settings_and_reports_a_missing_key(tmp_path
     built = {}
 
     class FakeWindow:
-        def __init__(self, settings, bus, engine, recognizer, problem):
-            built.update(engine=engine, recognizer=recognizer, problem=problem)
+        def __init__(self, settings, bus, engine, recognizer, problem, open_settings=None):
+            built.update(engine=engine, recognizer=recognizer, problem=problem, open_settings=open_settings)
 
         def show(self):
             built["shown"] = True
@@ -632,10 +632,12 @@ def test_main_builds_the_window_from_settings_and_reports_a_missing_key(tmp_path
 
     monkeypatch.setattr(app_module, "MainWindow", FakeWindow)
     monkeypatch.setattr(app_module, "QApplication", FakeApp)
+    monkeypatch.setattr(app_module, "run_setup", lambda settings, parent=None: built.update(setup=True))
     monkeypatch.setattr("contexthelper.stt.openai_api.get_secret", lambda name: None)
     path = tmp_path / "settings.json"
     path.write_text(json.dumps({"roles": {"claude": {"hard": "big-model"}}}), encoding="utf-8")
     assert app_module.main(["--settings", str(path)]) == 0
+    assert built["setup"] and callable(built["open_settings"])
     assert built["engine"].name == "claude" and built["engine"].models["hard"] == "big-model"
     assert built["recognizer"] is None and "OPENAI_API_KEY is not set" in built["problem"]
     assert built["shown"] and built["name"] == "ContextHelper"

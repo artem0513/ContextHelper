@@ -81,9 +81,16 @@ session_id = option("--session-id") or str(uuid.uuid4())
 restored = restored_cost()
 for number, line in enumerate(sys.stdin, 1):
     content = json.loads(line)["message"]["content"]
+    if os.environ.get("FAKE_CLAUDE_TURNS"):
+        with open(os.environ["FAKE_CLAUDE_TURNS"], "a", encoding="utf-8") as turns:
+            turns.write(json.dumps({"session": session_id, "content": content}) + "\n")
     if mode == "die":
         sys.stderr.write("boom: lost connection\n")
         sys.exit(3)
     if mode == "hang":
         time.sleep(60)
+    if isinstance(content, list):
+        images = sum(1 for block in content if block["type"] == "image")
+        text = " ".join(block["text"] for block in content if block["type"] == "text")
+        content = f"{text} [{images} images]"
     turn(number, content)

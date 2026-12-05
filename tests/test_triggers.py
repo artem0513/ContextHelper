@@ -371,6 +371,32 @@ def test_hotkey_ask_skips_the_wait_of_a_pending_activation():
     assert t.on_hotkey_ask() == [ActivatedContext("name")]
 
 
+def test_a_note_in_passive_mode_activates_and_is_sent_at_once():
+    t, clock = make()
+    t.on_speech("them", True, 0.0)
+    assert t.on_note() == [ModeChange(ACTIVE, "manual"), ActivatedContext("manual")]
+
+
+def test_a_note_waits_for_the_turn_in_flight_and_carries_the_built_up_text():
+    t, clock = make()
+    active(t, clock)
+    clock.t = 10.0
+    t.on_utterance(them("Why is the timeout so short?"))
+    assert of(t.on_tick(11.0), SendTurn)
+    assert t.on_note() == []
+    t.on_utterance(them("Look at this line?"))
+    assert t.turn_finished() == [SendTurn("[them] Look at this line?", "manual")]
+    assert t.turn_finished() == []
+
+
+def test_a_note_skips_the_wait_of_a_pending_activation():
+    t, clock = make()
+    t.on_speech("them", True, 0.0)
+    clock.t = 3.0
+    t.on_utterance(them("Artem, about the migration"))
+    assert t.on_note() == [ActivatedContext("name")]
+
+
 def test_set_topics_replaces_the_topics():
     t, clock = make()
     t.set_topics(["DB-7"])

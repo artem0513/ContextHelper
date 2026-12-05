@@ -56,6 +56,24 @@ def test_save_and_load_round_trip(tmp_path):
     assert Settings.load(path).pause_s == 2.5
 
 
+def test_engine_is_empty_until_chosen_and_save_fields_keeps_the_rest_of_the_file(tmp_path):
+    path = tmp_path / "settings.json"
+    path.write_text(json.dumps({"my_names": ["Old"], "pause_s": 2.5, "future_option": [1]}), encoding="utf-8-sig")
+    settings = Settings.load(path)
+    assert settings.engine == "" and settings.my_names == ["Old"]
+    settings.engine, settings.my_names, settings.min_words = "claude", ["Alex", "Саша"], 99
+    assert settings.save_fields("engine", "my_names") == path
+    data = json.loads(path.read_text(encoding="utf-8"))
+    assert data == {"my_names": ["Alex", "Саша"], "pause_s": 2.5, "future_option": [1], "engine": "claude"}
+    assert Settings.load(path).engine == "claude"
+    fresh = Settings(path=tmp_path / "new" / "settings.json", engine="claude")
+    fresh.save_fields("engine")
+    assert json.loads(fresh.path.read_text(encoding="utf-8")) == {"engine": "claude"}
+    path.write_text("[1]", encoding="utf-8")
+    with pytest.raises(ValueError, match="expected a JSON object"):
+        settings.save_fields("engine")
+
+
 @pytest.mark.parametrize("value, expected", [("auto", "auto"), ("en", "en"), ("ru", "auto")])
 def test_language_is_auto_or_english_and_the_old_ru_means_auto(tmp_path, value, expected):
     path = tmp_path / "settings.json"

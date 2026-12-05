@@ -1,3 +1,5 @@
+from typing import Callable
+
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QFont, QGuiApplication, QKeySequence, QShortcut
 from PySide6.QtWidgets import (QApplication, QCheckBox, QFrame, QMainWindow, QMessageBox, QScrollArea,
@@ -13,7 +15,7 @@ from contexthelper.triggers import ASKED
 from contexthelper.ui.card import HOTKEY_ACTIONS, MeetingCard, dim, plain_label, scaled, themed
 from contexthelper.ui.hotkeys import GlobalHotkeys, key_sequence
 from contexthelper.ui.icon import app_icon
-from contexthelper.ui.setup import SetupView
+from contexthelper.ui.setup import START_TIP, SetupView
 from contexthelper.version import VERSION
 
 try:
@@ -85,12 +87,13 @@ class MainWindow(QMainWindow):
     events = Signal(object)
 
     def __init__(self, settings: Settings, bus: EventBus, engine: AgentEngine, recognizer: Recognizer | None,
-                 recognizer_error: str | None = None):
+                 recognizer_error: str | None = None,
+                 open_settings: Callable[[QWidget], tuple[Recognizer | None, str | None] | None] | None = None):
         super().__init__()
         self.settings = settings
         self.bus = bus
         self.engine = engine
-        self.recognizer = recognizer
+        self.open_settings = open_settings
         self.cards: list[MeetingCard] = []
         self.created = 0
         self.closing = False
@@ -101,10 +104,6 @@ class MainWindow(QMainWindow):
         self.resize(*WINDOW_SIZE)
 
         self.notice = plain_label()
-        if recognizer_error:
-            self.notice.setText(f"Speech recognition is off: {recognizer_error}. Prepare works; Start needs the key. "
-                                "Set it and restart the app.")
-        self.notice.setVisible(bool(recognizer_error))
         self.banner = Banner()
         self.banner.clicked.connect(self.answer_alert)
         self.banner.hide()
@@ -113,8 +112,9 @@ class MainWindow(QMainWindow):
         self.setup.prepare_clicked.connect(self.prepare)
         self.setup.start_clicked.connect(self.start)
         self.setup.finish_clicked.connect(self.finish)
-        if recognizer is None:
-            self.setup.start.setToolTip("Speech recognition is off; see the message at the top")
+        self.setup.settings_clicked.connect(self.edit_settings)
+        self.setup.settings_button.setVisible(open_settings is not None)
+        self.set_recognizer(recognizer, recognizer_error)
 
         self.placeholder = plain_label("No meeting yet. Pick a working session in Setup, then press Prepare or Start.")
         dim(self.placeholder, True)
@@ -176,6 +176,20 @@ class MainWindow(QMainWindow):
         self.restyle()
         self.update_setup()
         self.setup.load_sessions()
+
+    def set_recognizer(self, recognizer: Recognizer | None, problem: str | None) -> None:
+        self.recognizer = recognizer
+        self.notice.setText(f"Speech recognition is off: {problem}. Prepare works; Start needs the key: add it with "
+                            "Settings… in the Setup tab." if problem else "")
+        self.notice.setVisible(bool(problem))
+        self.setup.start.setToolTip(START_TIP if recognizer else
+                                    "Speech recognition is off; see the message at the top")
+
+    def edit_settings(self) -> None:
+        result = self.open_settings(self)
+        if result is not None:
+            self.set_recognizer(*result)
+            self.update_setup()
 
     def register_hotkeys(self) -> None:
         working, problems = [], []

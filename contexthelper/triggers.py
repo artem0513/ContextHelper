@@ -155,6 +155,7 @@ class Triggers:
         self.in_flight = False
         self.question = False
         self.ask = False
+        self.note = False
         self.activation: str | None = None
         self.last_relevant = clock()
         self.last_sent: float | None = None
@@ -209,6 +210,13 @@ class Triggers:
         self.last_relevant = now
         actions = self.activate("hotkey") if self.mode == PASSIVE else []
         self.ask = True
+        return actions + self.evaluate(now)
+
+    def on_note(self) -> list[Action]:
+        now = self.clock()
+        self.last_relevant = now
+        actions = self.activate("manual") if self.mode == PASSIVE else []
+        self.note = True
         return actions + self.evaluate(now)
 
     def on_toggle_active(self) -> list[Action]:
@@ -288,6 +296,8 @@ class Triggers:
         return bool(in_run) and now - start >= self.settings.monologue_s
 
     def turn_reason(self, now: float) -> str | None:
+        if self.note:
+            return "manual"
         if self.ask:
             return "hotkey"
         words = sum(word_count(u.text) for u in self.pending if u.speaker != ME)
@@ -305,7 +315,7 @@ class Triggers:
         if self.mode != ACTIVE or self.in_flight:
             return []
         if self.activation is not None:
-            if (self.ask or self.activation in IMMEDIATE_ACTIVATION
+            if (self.ask or self.note or self.activation in IMMEDIATE_ACTIVATION
                     or self.them_quiet(now, self.settings.question_pause_s) or self.monologue(now)):
                 return [self.dispatch(ActivatedContext(self.activation), now)]
             return []
@@ -313,6 +323,6 @@ class Triggers:
         return [self.dispatch(SendTurn(self.format_block(self.pending), reason), now)] if reason else []
 
     def dispatch(self, action: Action, now: float) -> Action:
-        self.pending, self.question, self.ask, self.activation = [], False, False, None
+        self.pending, self.question, self.ask, self.note, self.activation = [], False, False, False, None
         self.in_flight, self.last_sent = True, now
         return action

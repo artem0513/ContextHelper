@@ -45,7 +45,22 @@ Build the installers: `packaging\build_windows.ps1` (needs Inno Setup 6) or `pac
 .venv\Scripts\python -m contexthelper
 ```
 (macOS: `.venv/bin/python -m contexthelper`.) Options: `--settings <file>` (default
-`~/.contexthelper/settings.json`), `--engine claude`, `--self-test` (checks the install and exits; no network).
+`~/.contexthelper/settings.json`), `--engine claude` (default: the assistant chosen in the setup window),
+`--self-test` (checks the install and exits; no network, no setup window).
+
+On the first start a setup window opens before the main window. It asks for three things:
+1. The OpenAI key. It is used only for speech recognition (`gpt-transcribe`). **Check** asks OpenAI if it
+   accepts the key. The key is saved to `~/.contexthelper/secrets.env`. You can go on without a key: then
+   Start stays off and the window says why.
+2. The assistant: Claude Code (Codex comes later). It uses your own Claude subscription, not an API key. The
+   window checks that the `claude` CLI is installed and signed in, and links to the install guide if it is
+   not.
+3. Your names, as people say them on calls (for example `Alex, Алекс, Саша`). The "you are being asked"
+   alert uses them.
+
+The setup window opens again at each start until an assistant is chosen and an OpenAI key is found. To change
+the key, the assistant or the names later, press **Settings…** at the top of the Setup tab. A new key works
+at once; you do not need to restart. Details: [docs/install.md](docs/install.md#first-start).
 
 1. **Setup** tab: pick the working session to fork (only one in v1). Sessions are grouped by project
    folder, the project with the latest session first; projects with a session from the last 7 days are
@@ -63,6 +78,17 @@ Build the installers: `packaging\build_windows.ps1` (needs Inno Setup 6) or `pac
 3. **Meeting** tab: the line to say ("Say: ..."), why, and where it comes from (the decision log or the
    code). Yellow card: your topic came up. Red card, sound, Windows notification and a red bar at the top:
    you are being asked. Click the bar or the card when you have seen the line.
+   Under the line there is a note field. Type a note or a question for the assistant and press Enter or
+   **Send**, for example "Andrey asks why I added this line". To show what is on a shared screen, attach a
+   screenshot: **Screenshot** hides the window for a moment and takes the other screen (with one screen: the
+   main screen); Ctrl+V (Cmd+V on macOS) pastes a copied image, for example after Win+Shift+S; image files
+   can be dropped on the card. The images show as thumbnails; × removes one. Send gives the note, the
+   screenshots and the speech since the last answer to the assistant at once (after the running answer, if
+   there is one) and switches it to active. It reads the screenshot, finds the file and the line in the
+   repository and answers in the usual format. Screenshots are saved in the meeting folder
+   (`screenshots/001.png`, ...) and the note goes into the transcript as a "me (typed)" line, so the summary
+   sees it. On macOS the Screenshot button needs the Screen Recording permission (see
+   [docs/install.md](docs/install.md)).
 4. **Finish** writes `summary.md` in the meeting folder and copies the summary to the clipboard. Nothing
    is written into your working session.
 
@@ -76,7 +102,8 @@ Audio devices: `mic_device` and `them_device` in the settings pick an input by p
 default microphone; for the other side the speaker loopback on Windows and the first "BlackHole" input on
 macOS).
 
-Without `OPENAI_API_KEY` the window still opens and says so; Prepare works, Start is disabled.
+Without `OPENAI_API_KEY` the window still opens and says so; Prepare works, Start is disabled until you add
+the key with **Settings…**.
 
 WAV mode for testing: in Audio choose "Two WAV files (test)" and pick a `me` (microphone) and/or `them`
 (other side) WAV. They play in real time as if they were the call. The same files can be run without the
@@ -84,8 +111,8 @@ window: `.venv\Scripts\python tools\demo_meeting.py --me me.wav --them them.wav`
 
 ## Keys
 Keys go in environment variables, or in `~/.contexthelper/secrets.env` (Windows:
-`%USERPROFILE%\.contexthelper\secrets.env`) as `NAME=value` lines (the environment wins). Nothing
-is stored in the repo.
+`%USERPROFILE%\.contexthelper\secrets.env`) as `NAME=value` lines (the environment wins). The setup
+window writes the OpenAI key there and keeps the other lines. Nothing is stored in the repo.
 
 | Variable | Used for |
 |---|---|

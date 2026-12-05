@@ -1,16 +1,21 @@
 import html
+import sys
 from datetime import datetime
+from pathlib import Path
+from typing import Callable
 
 from PySide6.QtCore import Qt, QTimer, QUrl, Signal
-from PySide6.QtGui import QColor, QFont, QGuiApplication, QPalette
-from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPlainTextEdit, QPushButton, QVBoxLayout
+from PySide6.QtGui import QColor, QFont, QGuiApplication, QImage, QKeySequence, QPalette, QPixmap, QShortcut
+from PySide6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit, QPushButton, QToolButton,
+                               QVBoxLayout, QWidget)
 
 from contexthelper.events import Event
 from contexthelper.meeting import Meeting
 from contexthelper.prompts import parse_hint
-from contexthelper.transcript import ME
+from contexthelper.transcript import THEM
 from contexthelper.triggers import ACTIVE, ASKED, ATTENTION, PASSIVE
 from contexthelper.ui.background import Background
+from contexthelper.ui.images import is_blank, pick_screen, prepare_image
 
 NORMAL = "normal"
 PREPARING = "preparing…"
@@ -37,6 +42,13 @@ BORDERS = {NORMAL: "palette(mid)", ATTENTION: "#e0a800", ASKED: "#d32f2f"}
 ERROR_COLORS = ("#c62828", "#ff8a80")
 LINK_COLORS = ("#1a56c4", "#8ab4f8")
 PILL = "border-radius: 4px; padding: 2px 8px; font-weight: 600;"
+NOTE_PLACEHOLDER = "Type a note or question for the assistant…"
+THUMB_SIZE = (150, 60)
+HIDE_MS = 300
+IMAGE_SUFFIXES = (".png", ".jpg", ".jpeg", ".bmp")
+BLANK_SCREENSHOT = "screenshot: the picture came back blank" + (
+    "; allow screen capture for ContextHelper in System Settings → Privacy & Security → Screen Recording, then "
+    "restart the app" if sys.platform == "darwin" else "")
 
 
 def is_dark() -> bool:
@@ -116,6 +128,54 @@ def mixed_color(widget) -> str:
                   (text.blue() + back.blue()) // 2).name()
 
 
+def image_files(mime) -> list[str]:
+    if not mime.hasUrls():
+        return []
+    return [url.toLocalFile() for url in mime.urls()
+            if url.isLocalFile() and url.toLocalFile().lower().endswith(IMAGE_SUFFIXES)]
+
+
+def mime_image(mime) -> QImage | None:
+    data = mime.imageData() if mime.hasImage() else None
+    if isinstance(data, QPixmap):
+        data = data.toImage()
+    return data if isinstance(data, QImage) and not data.isNull() else None
+
+
+class NoteEdit(QLineEdit):
+    def __init__(self, paste_image: Callable[[], bool]):
+        super().__init__()
+        self.paste_image = paste_image
+
+    def keyPressEvent(self, event) -> None:
+        if event.matches(QKeySequence.StandardKey.Paste) and self.paste_image():
+            return
+        super().keyPressEvent(event)
+
+
+class Thumbnail(QFrame):
+    def __init__(self, png: bytes, remove: Callable[["Thumbnail"], None]):
+        super().__init__()
+        self.png = png
+        self.setObjectName("thumbnail")
+        self.setStyleSheet("QFrame#thumbnail { border: 1px solid palette(mid); border-radius: 4px; }")
+        pixmap = QPixmap()
+        pixmap.loadFromData(png, "PNG")
+        picture = QLabel()
+        picture.setPixmap(pixmap.scaled(*THUMB_SIZE, Qt.AspectRatioMode.KeepAspectRatio,
+                                        Qt.TransformationMode.SmoothTransformation))
+        self.remove_button = QToolButton()
+        self.remove_button.setText("×")
+        self.remove_button.setToolTip("Remove this screenshot")
+        self.remove_button.setAutoRaise(True)
+        self.remove_button.clicked.connect(lambda checked=False: remove(self))
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(3, 3, 0, 3)
+        layout.setSpacing(0)
+        layout.addWidget(picture)
+        layout.addWidget(self.remove_button, 0, Qt.AlignmentFlag.AlignTop)
+
+
 class MeetingCard(QFrame):
     changed = Signal()
 
@@ -142,6 +202,14 @@ class MeetingCard(QFrame):
         self.flash_timer = QTimer(self)
         self.flash_timer.setInterval(FLASH_MS)
         self.flash_timer.timeout.connect(self.flash)
+        self.attachments: list[Thumbnail] = []
+        self.grab_timer = QTimer(self)
+        self.grab_timer.setSingleShot(True)
+        self.grab_timer.setInterval(HIDE_MS)
+        self.grab_timer.timeout.connect(self.grab_screen)
+        self.paste_shortcut = QShortcut(QKeySequence(QKeySequence.StandardKey.Paste), self)
+        self.paste_shortcut.activated.connect(lambda: self.isVisible() and self.paste())
+        self.setAcceptDrops(True)
         self.setObjectName("card")
         self.build()
         self.set_mode(meeting.mode)
@@ -179,6 +247,32 @@ class MeetingCard(QFrame):
         self.stream_label.setFont(font)
         dim(self.stream_label, True)
         self.stream_label.hide()
+
+        paste_key = QKeySequence(QKeySequence.StandardKey.Paste).toString(QKeySequence.SequenceFormat.NativeText)
+        self.note = NoteEdit(self.paste)
+        self.note.setPlaceholderText(NOTE_PLACEHOLDER)
+        self.note.setToolTip(f"Enter sends. {paste_key} attaches a copied image; image files can be dropped on the "
+                             "card.")
+        self.note.setAcceptDrops(False)
+        self.note.returnPressed.connect(self.send_note)
+        self.shot_button = QPushButton("Screenshot")
+        self.shot_button.setToolTip("Hide this window for a moment and attach a screenshot of the other screen "
+                                    "(with one screen: the main screen)")
+        self.shot_button.clicked.connect(lambda checked=False: self.screenshot())
+        self.send_button = QPushButton("Send")
+        self.send_button.setToolTip("Send the note and the screenshots to the assistant now")
+        self.send_button.clicked.connect(lambda checked=False: self.send_note())
+        note_row = QHBoxLayout()
+        note_row.setSpacing(6)
+        note_row.addWidget(self.note, 1)
+        note_row.addWidget(self.shot_button)
+        note_row.addWidget(self.send_button)
+        self.thumbs = QWidget()
+        self.thumbs_layout = QHBoxLayout(self.thumbs)
+        self.thumbs_layout.setContentsMargins(0, 0, 0, 0)
+        self.thumbs_layout.setSpacing(6)
+        self.thumbs_layout.addStretch(1)
+        self.thumbs.hide()
 
         self.transcript = QPlainTextEdit()
         self.transcript.setReadOnly(True)
@@ -230,6 +324,8 @@ class MeetingCard(QFrame):
         layout.addWidget(self.hint)
         layout.addLayout(why_row)
         layout.addWidget(self.stream_label)
+        layout.addLayout(note_row)
+        layout.addWidget(self.thumbs)
         layout.addWidget(self.transcript)
         layout.addWidget(self.usage)
         layout.addLayout(first)
@@ -286,7 +382,7 @@ class MeetingCard(QFrame):
         speaker = data.get("speaker", "")
         clock = self.meeting.transcript.clock(float(data.get("start") or 0.0))[:5]
         muted = mixed_color(self)
-        who = muted if speaker == ME else self.color
+        who = self.color if speaker == THEM else muted
         self.transcript.appendHtml(f'<span style="color:{muted}">{clock}</span> '
                                    f'<b style="color:{who}">{html.escape(speaker)}</b> '
                                    f'{html.escape(data.get("text", ""))}')
@@ -459,8 +555,87 @@ class MeetingCard(QFrame):
         self.changed.emit()
 
     def set_controls(self, enabled: bool) -> None:
-        for button in (self.ask, self.toggle, self.hard, self.not_me, self.finish_button):
-            button.setEnabled(enabled)
+        for widget in (self.ask, self.toggle, self.hard, self.not_me, self.finish_button, self.note, self.shot_button,
+                       self.send_button):
+            widget.setEnabled(enabled)
+
+    def send_note(self) -> None:
+        if self.closed or self.finishing:
+            return
+        text = self.note.text().strip()
+        images = [thumb.png for thumb in self.attachments]
+        if (text or images) and self.meeting.send_note(text, images):
+            self.note.clear()
+            for thumb in list(self.attachments):
+                self.remove_attachment(thumb)
+
+    def paste(self) -> bool:
+        if self.closed or self.finishing:
+            return False
+        return self.attach_mime(QGuiApplication.clipboard().mimeData())
+
+    def attach_mime(self, mime) -> bool:
+        if mime is None:
+            return False
+        image = mime_image(mime)
+        if image is not None:
+            self.attach(image)
+            return True
+        files = image_files(mime)
+        for path in files:
+            try:
+                self.attach(Path(path).read_bytes())
+            except OSError as error:
+                self.show_error(f"image: {error}")
+        return bool(files)
+
+    def attach(self, source: QImage | bytes) -> None:
+        try:
+            png = prepare_image(source)
+        except ValueError as error:
+            self.show_error(f"image: {error}")
+            return
+        thumb = Thumbnail(png, self.remove_attachment)
+        self.attachments.append(thumb)
+        self.thumbs_layout.insertWidget(len(self.attachments) - 1, thumb)
+        self.thumbs.show()
+
+    def remove_attachment(self, thumb: Thumbnail) -> None:
+        if thumb in self.attachments:
+            self.attachments.remove(thumb)
+            self.thumbs_layout.removeWidget(thumb)
+            thumb.hide()
+            thumb.deleteLater()
+        self.thumbs.setVisible(bool(self.attachments))
+
+    def screenshot(self) -> None:
+        if self.closed or self.finishing or self.grab_timer.isActive():
+            return
+        self.window().hide()
+        self.grab_timer.start()
+
+    def grab_screen(self) -> None:
+        window = self.window()
+        try:
+            screen = pick_screen(QGuiApplication.screens(), window.screen(), QGuiApplication.primaryScreen())
+            image = screen.grabWindow(0).toImage()
+        finally:
+            window.show()
+            window.raise_()
+            window.activateWindow()
+        if is_blank(image):
+            self.show_error(BLANK_SCREENSHOT)
+        else:
+            self.attach(image)
+
+    def dragEnterEvent(self, event) -> None:
+        mime = event.mimeData()
+        if not (self.closed or self.finishing) and (mime.hasImage() or image_files(mime)):
+            event.acceptProposedAction()
+
+    def dropEvent(self, event) -> None:
+        if not (self.closed or self.finishing) and self.attach_mime(event.mimeData()):
+            event.acceptProposedAction()
 
     def mousePressEvent(self, event) -> None:
         self.acknowledge()

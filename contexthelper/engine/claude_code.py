@@ -1,3 +1,4 @@
+import base64
 import itertools
 import json
 import os
@@ -32,6 +33,7 @@ NO_HOOKS_NO_MCP = ["--setting-sources", "user", "--settings", '{"disableAllHooks
                    "--mcp-config", '{"mcpServers":{}}']
 SUBSCRIPTION_ONLY_UNSET = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "CLAUDE_CODE_USE_BEDROCK",
                            "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY", "OPENAI_API_KEY")
+IMAGE_MEDIA_TYPE = "image/png"
 SESSION_LIMIT = 50
 SCAN_LINES = 300
 TITLE_CHARS = 200
@@ -174,6 +176,14 @@ def parse_limit(info: dict) -> LimitInfo:
                      datetime.fromtimestamp(resets) if resets else None, info.get("status", ""))
 
 
+def user_content(text: str, images: list[bytes] | tuple = ()) -> str | list[dict]:
+    if not images:
+        return text
+    blocks = [{"type": "image", "source": {"type": "base64", "media_type": IMAGE_MEDIA_TYPE,
+                                           "data": base64.b64encode(image).decode("ascii")}} for image in images]
+    return blocks + [{"type": "text", "text": text}]
+
+
 def error_text(result: dict) -> str:
     errors = "; ".join(str(error) for error in result.get("errors") or [])
     return str(result.get("result") or errors or result.get("subtype") or "claude reported an error")
@@ -297,15 +307,15 @@ class ClaudeCodeSession:
             if line.strip():
                 self.stderr.append(line.strip())
 
-    def write(self, text: str) -> None:
-        line = json.dumps({"type": "user", "message": {"role": "user", "content": text}}) + "\n"
+    def write(self, text: str, images: list[bytes] | tuple = ()) -> None:
+        line = json.dumps({"type": "user", "message": {"role": "user", "content": user_content(text, images)}}) + "\n"
         try:
             self.process.stdin.write(line)
             self.process.stdin.flush()
         except (OSError, ValueError):
             return
 
-    def send(self, text: str) -> Iterator[AgentEvent]:
+    def send(self, text: str, images: list[bytes] | tuple = ()) -> Iterator[AgentEvent]:
         with self.lock:
             if self.busy:
                 raise RuntimeError("a turn is already running in this session")
@@ -316,7 +326,7 @@ class ClaudeCodeSession:
                 done = True
                 yield self.exit_error()
                 return
-            self.write(text)
+            self.write(text, images)
             while not done:
                 try:
                     event = self.events.get(timeout=self.engine.idle_timeout_s)
@@ -385,11 +395,11 @@ class ClaudeCodeSession:
         detail = " | ".join(self.stderr)[-ERROR_CHARS:]
         return EngineError(f"claude exited (code {code})" + (f": {detail}" if detail else ""), fatal=True)
 
-    def ask_once(self, text: str, role: str) -> Iterator[AgentEvent]:
+    def ask_once(self, text: str, role: str, images: list[bytes] | tuple = ()) -> Iterator[AgentEvent]:
         source = self.id if self.turns else self.source_id
         child = ClaudeCodeSession(self.engine, source, self.project_dir, role, persist=False)
         try:
-            yield from child.send(text)
+            yield from child.send(text, images)
         finally:
             child.close()
 

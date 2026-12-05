@@ -20,7 +20,7 @@ from contexthelper.engine.base import (AgentEngine, AgentSession, EngineError, L
 from contexthelper.events import Event, EventBus
 from contexthelper.listener import Listener
 from contexthelper.stt.base import Recognizer
-from contexthelper.transcript import Transcript, Utterance
+from contexthelper.transcript import TYPED, Transcript, Utterance
 from contexthelper.triggers import PASSIVE, ActivatedContext, Alert, ModeChange, SendTurn, Triggers
 from contexthelper.vad import Segmenter
 
@@ -30,9 +30,14 @@ JOIN_S = 60.0
 NOT_FOR_ME_CONTEXT_S = 60.0
 MAX_PASSIVE_CHARS = 24000
 FILTERED_REASONS = ("pause", "question", "monologue")
+SCREENSHOTS_DIR = "screenshots"
 BAD_FILENAME = re.compile(r'[<>:"/\\|?*\x00-\x1f]+')
 STOP = object()
 log = logging.getLogger(__name__)
+
+
+def spoken(items: list[Utterance]) -> list[Utterance]:
+    return [item for item in items if item.speaker != TYPED]
 
 
 def folder_name(name: str, when: datetime) -> str:
@@ -91,6 +96,8 @@ class Meeting:
         self.processed = 0
         self.seen = 0
         self.carry = ""
+        self.notes: list[tuple[str, list[bytes]]] = []
+        self.screenshots = 0
         self.last_turn_text = ""
         self.last_alert: tuple[Alert, float] | None = None
         self.totals = {"turns": 0, "input_tokens": 0, "output_tokens": 0, "cache_read_tokens": 0,
@@ -166,6 +173,30 @@ class Meeting:
 
     def toggle_active(self) -> None:
         self.post(("toggle",))
+
+    def send_note(self, text: str, images: list[bytes] | tuple = ()) -> bool:
+        text = text.strip()
+        if self.finished or not (text or images):
+            return False
+        names = self.save_screenshots(images)
+        line = " ".join(part for part in (text, f"[{', '.join(names)}]" if names else "") if part)
+        with self.append_lock:
+            at = self.now()
+            index = self.transcript.append(Utterance(TYPED, line, at, at))
+            self.post(("note", index, (text, list(images))))
+        self.publish("utterance", speaker=TYPED, text=line, start=at, end=at)
+        return True
+
+    def save_screenshots(self, images: list[bytes] | tuple) -> list[str]:
+        names = []
+        with self.file_lock:
+            for image in images:
+                self.screenshots += 1
+                name = f"{SCREENSHOTS_DIR}/{self.screenshots:03d}.png"
+                (self.folder / SCREENSHOTS_DIR).mkdir(exist_ok=True)
+                (self.folder / name).write_bytes(image)
+                names.append(name)
+        return names
 
     def not_for_me(self) -> bool:
         if self.last_alert is None:
@@ -279,6 +310,10 @@ class Meeting:
             self.apply(self.triggers.on_speech(item[1], item[2], item[3]))
         elif kind == "ask":
             self.apply(self.triggers.on_hotkey_ask())
+        elif kind == "note":
+            self.processed = max(self.processed, item[1] + 1)
+            self.notes.append(item[2])
+            self.apply(self.triggers.on_note())
         elif kind == "toggle":
             self.apply(self.triggers.on_toggle_active())
         elif kind == "turn_done":
@@ -296,16 +331,24 @@ class Meeting:
                 self.publish("alert", level=action.level, topic=action.topic)
             elif isinstance(action, SendTurn):
                 self.seen = self.processed
-                self.jobs.put(("turn", lambda a=action: self.turn_job(a.text, a.reason)))
+                notes, self.notes = self.notes, []
+                if notes:
+                    self.jobs.put(("turn", lambda a=action, n=notes: self.note_job(a.text, "", n)))
+                else:
+                    self.jobs.put(("turn", lambda a=action: self.turn_job(a.text, a.reason)))
             elif isinstance(action, ActivatedContext):
                 block, passive = self.activation_parts()
-                self.jobs.put(("turn", lambda b=block, p=passive: self.activation_job(b, p)))
+                notes, self.notes = self.notes, []
+                if notes:
+                    self.jobs.put(("turn", lambda b=block, p=passive, n=notes: self.note_job(b, p, n)))
+                else:
+                    self.jobs.put(("turn", lambda b=block, p=passive: self.activation_job(b, p)))
 
     def activation_parts(self) -> tuple[str, str]:
         items = self.transcript.utterances(0, self.processed)
         start = max(self.seen, self.transcript.recent_start(self.settings.active_context_s, self.processed))
-        passive = self.transcript.block(items[self.seen:start])[-MAX_PASSIVE_CHARS:]
-        window = self.transcript.block(items[start:])
+        passive = self.transcript.block(spoken(items[self.seen:start]))[-MAX_PASSIVE_CHARS:]
+        window = self.transcript.block(spoken(items[start:]))
         self.seen = self.processed
         return window, passive
 
@@ -339,16 +382,31 @@ class Meeting:
     def activation_job(self, block: str, passive: str) -> None:
         block = "\n".join(part for part in (self.carry, block) if part)
         self.carry = ""
-        summary = ""
-        if passive.strip():
-            try:
-                summary = self.engine.oneshot(prompts.passive_summary(passive), "filter").strip()
-            except Exception as error:
-                self.publish("error", message=f"summary of the passive part: {error}")
+        summary = self.summarize(passive)
         self.last_turn_text = block
         reply = self.converse(prompts.activated(block, summary), "activated")
         if reply is not None:
             self.publish_hint(reply, "activated")
+
+    def note_job(self, block: str, passive: str, notes: list[tuple[str, list[bytes]]]) -> None:
+        block = "\n".join(part for part in (self.carry, block) if part)
+        self.carry = ""
+        summary = self.summarize(passive)
+        note = "\n".join(text for text, _ in notes if text)
+        images = [image for _, shots in notes for image in shots]
+        self.last_turn_text = "\n".join(part for part in (block, note) if part)
+        reply = self.converse(prompts.manual(note, len(images), block, summary), "manual", images=images)
+        if reply is not None:
+            self.publish_hint(reply, "manual")
+
+    def summarize(self, passive: str) -> str:
+        if not passive.strip():
+            return ""
+        try:
+            return self.engine.oneshot(prompts.passive_summary(passive), "filter").strip()
+        except Exception as error:
+            self.publish("error", message=f"summary of the passive part: {error}")
+            return ""
 
     def hard_job(self) -> None:
         text = self.last_turn_text or self.transcript.block(
@@ -369,7 +427,7 @@ class Meeting:
         return prompts.filter_passed(answer)
 
     def converse(self, text: str, reason: str, stream: bool = True, role: str | None = None,
-                 rules: bool = True) -> str | None:
+                 rules: bool = True, images: list[bytes] | tuple = ()) -> str | None:
         with self.turn_lock:
             try:
                 agent = self.ensure_agent()
@@ -383,7 +441,7 @@ class Meeting:
             reply = None
             lost = False
             try:
-                for event in agent.ask_once(text, role) if role else agent.send(text):
+                for event in agent.ask_once(text, role) if role else agent.send(text, images):
                     if isinstance(event, TextDelta):
                         if stream:
                             self.publish("hint_delta", text=event.text, reason=reason)

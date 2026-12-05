@@ -83,6 +83,24 @@ def test_turn_activated_and_hard_carry_the_transcript():
     assert block in prompts.hard(block) and "SAY/WHY/SOURCE" in prompts.hard(block)
 
 
+def test_manual_prompt_carries_the_note_and_reads_the_screenshot_first():
+    block = "[them 12:03:05] Look at line 12"
+    text = prompts.manual("Андрей спрашивает: почему?", 1, block, "- they discussed the release")
+    assert text.startswith("The owner typed a note during the call and attached 1 screenshot from the call to this "
+                           "message")
+    for part in (block, "Андрей спрашивает: почему?", "- they discussed the release", "file name", "function",
+                 "highlighted or asked-about line", "error text", "what is missing", "SAY/WHY/SOURCE",
+                 "language of the conversation"):
+        assert part in text
+    order = [text.index(p) for p in ("first read what is visible", "Grep for the exact text", "decision log",
+                                     "`git log` and `git blame`")]
+    assert order == sorted(order)
+    plain = prompts.manual("why?", 0, "")
+    assert "screenshot" not in plain and "(no new speech)" in plain and "Summary of the earlier" not in plain
+    assert "attached 2 screenshots" in prompts.manual("", 2, block)
+    assert "(no text, see the screenshots)" in prompts.manual("", 2, block)
+
+
 def test_filter_and_passive_summary_prompts():
     check = prompts.filter_check("[them] hi", ["Artem"], ["PROJ-142"])
     assert "YES or NO" in check and "Artem" in check and "PROJ-142" in check and "[them] hi" in check
@@ -103,6 +121,6 @@ def test_summary_prompt_has_the_sections_and_the_full_transcript():
 def test_prompts_are_engine_neutral():
     texts = [prompts.prepare("x", "en"), prompts.prepare("x", "auto"), prompts.turn("a", "pause"),
              prompts.activated("a", "b"), prompts.passive_summary("a"), prompts.filter_check("a"),
-             prompts.summary("a"), prompts.hard("a")]
+             prompts.summary("a"), prompts.hard("a"), prompts.manual("a", 1, "b", "c")]
     for text in texts:
         assert not re.search(r"cl" r"aude|co" r"dex|op" r"us|son" r"net|hai" r"ku|--\w", text, re.I)

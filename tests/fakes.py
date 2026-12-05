@@ -71,14 +71,16 @@ class FakeSession:
         self.id = f"fork-{number}"
         self.model = role
         self.sent: list[str] = []
+        self.images: list[list[bytes]] = []
         self.asked: list[tuple[str, str]] = []
         self.closed = False
 
-    def send(self, text):
+    def send(self, text, images=()):
         self.sent.append(text)
+        self.images.append(list(images))
         return self.engine.reply(text)
 
-    def ask_once(self, text, role):
+    def ask_once(self, text, role, images=()):
         self.asked.append((text, role))
         return self.engine.reply(text)
 

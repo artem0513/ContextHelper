@@ -383,6 +383,102 @@ def test_file_audio_source_end_to_end(tmp_path):
     assert meeting.finish() == SUMMARY
 
 
+PNG, PNG2 = b"\x89PNG\r\n\x1a\nfirst", b"\x89PNG\r\n\x1a\nsecond"
+NOTE = "Андрей спрашивает: почему ты добавил эту строку?"
+
+
+def test_send_note_queues_one_manual_turn_with_the_note_the_images_and_the_new_transcript(tmp_path):
+    meeting, engine, events, clock = build(tmp_path)
+    meeting.prepare()
+    meeting.start()
+    meeting.toggle_active()
+    assert wait_for(lambda: len(events.of("hint")) == 1)
+    say(meeting, clock, "them", "Let me share my screen")
+    time.sleep(TICKS)
+    assert len(sends(engine)) == 2
+    assert meeting.send_note(f"  {NOTE} ", [PNG, PNG2])
+    assert wait_for(lambda: len(events.of("hint")) == 2)
+    prompt = sends(engine)[2]
+    assert prompt.startswith("The owner typed a note during the call and attached 2 screenshots")
+    assert "Let me share my screen" in prompt and NOTE in prompt and "Grep for the exact text" in prompt
+    assert "[me (typed)" not in prompt
+    assert engine.forks[0].images == [[], [], [PNG, PNG2]]
+    assert events.of("hint")[-1]["reason"] == "manual"
+    assert (meeting.folder / "screenshots" / "001.png").read_bytes() == PNG
+    assert (meeting.folder / "screenshots" / "002.png").read_bytes() == PNG2
+    line = f"{NOTE} [screenshots/001.png, screenshots/002.png]"
+    typed = events.of("utterance")[-1]
+    assert (typed["speaker"], typed["text"]) == ("me (typed)", line)
+    lines = (meeting.folder / "transcript.md").read_text(encoding="utf-8").splitlines()
+    assert lines[-1].startswith("- [me (typed) ") and lines[-1].endswith(f"] {line}")
+    clock.advance(30)
+    time.sleep(TICKS)
+    assert len(sends(engine)) == 3
+    assert meeting.finish() == SUMMARY
+    assert f"] {line}" in sends(engine)[-1]
+
+
+def test_a_note_during_a_running_turn_waits_for_it_and_keeps_the_transcript(tmp_path):
+    meeting, engine, events, clock = build(tmp_path)
+    meeting.prepare()
+    meeting.start()
+    meeting.toggle_active()
+    assert wait_for(lambda: len(events.of("hint")) == 1)
+    engine.hold.clear()
+    engine.turn_started.clear()
+    say(meeting, clock, "them", "Why is the timeout so short?")
+    assert engine.turn_started.wait(5)
+    say(meeting, clock, "them", "Here is the diff on my screen")
+    assert meeting.send_note("which line does he mean?", [PNG])
+    say(meeting, clock, "them", "And why the second retry?")
+    time.sleep(TICKS)
+    assert len(sends(engine)) == 3
+    engine.hold.set()
+    assert wait_for(lambda: len(events.of("hint")) == 3)
+    manual = sends(engine)[3]
+    assert manual.startswith("The owner typed a note") and "which line does he mean?" in manual
+    assert "Here is the diff on my screen" in manual and "And why the second retry?" in manual
+    assert "timeout so short" not in manual
+    assert engine.forks[0].images[3] == [PNG]
+    clock.advance(30)
+    time.sleep(TICKS)
+    assert len(sends(engine)) == 4
+    say(meeting, clock, "them", "Is that clear now?")
+    assert wait_for(lambda: len(events.of("hint")) == 4)
+    assert "Is that clear now?" in sends(engine)[4] and "second retry" not in sends(engine)[4]
+    assert [h["reason"] for h in events.of("hint")] == ["activated", "question", "manual", "question"]
+    meeting.finish()
+
+
+def test_a_note_in_passive_mode_activates_and_the_summary_sees_the_typed_line(tmp_path):
+    meeting, engine, events, clock = build(tmp_path)
+    meeting.prepare()
+    meeting.start()
+    say(meeting, clock, "them", "We agreed to ship on Friday", after=400)
+    say(meeting, clock, "them", "Look at line 12 of db.py", after=5)
+    assert meeting.send_note("what does he ask about?")
+    assert wait_for(lambda: len(events.of("hint")) == 1)
+    assert events.of("mode") == [{"mode": "active", "reason": "manual"}]
+    prompt = sends(engine)[1]
+    assert prompt.startswith("The owner typed a note during the call. Answer")
+    assert "- earlier: small talk" in prompt and "Look at line 12 of db.py" in prompt
+    assert "We agreed to ship on Friday" not in prompt
+    assert prompt.count("what does he ask about?") == 1 and "screenshot" not in prompt
+    assert engine.forks[0].images[1] == [] and not (meeting.folder / "screenshots").exists()
+    assert meeting.finish() == SUMMARY
+    assert "] what does he ask about?" in sends(engine)[-1]
+
+
+def test_an_empty_note_is_ignored_and_a_finished_meeting_takes_none(tmp_path):
+    meeting, engine, events, clock = build(tmp_path)
+    assert not meeting.send_note("   ")
+    assert not meeting.send_note("", [])
+    meeting.finish()
+    assert not meeting.send_note("late", [PNG])
+    assert engine.calls == [] and events.of("utterance") == []
+    assert not (meeting.folder / "screenshots").exists()
+
+
 def test_meeting_folders_are_named_by_time_and_safe_name(tmp_path):
     when = datetime(2026, 12, 5, 10, 7)
     assert folder_name('Sprint: review/1?', when) == "2026-12-05_1007_Sprint_ review_1"

@@ -1,3 +1,4 @@
+import base64
 import json
 import os
 import subprocess
@@ -10,7 +11,7 @@ import pytest
 
 from contexthelper.engine import claude_code
 from contexthelper.engine.base import EngineError, LimitInfo, LimitUpdate, SessionInfo, TextDelta, TurnDone, Usage
-from contexthelper.engine.claude_code import ClaudeCodeEngine, last_cost, parse_limit
+from contexthelper.engine.claude_code import ClaudeCodeEngine, last_cost, parse_limit, user_content
 
 FAKE = Path(__file__).resolve().parent / "fixtures" / "fake_claude.py"
 GIT_READ = ["Bash(git diff:*)", "Bash(git log:*)", "Bash(git show:*)", "Bash(git blame:*)"]
@@ -48,6 +49,7 @@ def engine(tmp_path, repo, monkeypatch):
         {"type": "cost-state", "sessionId": "base-1", "totalCostUSD": 1.5},
         {"type": "cost-state", "sessionId": "base-1", "totalCostUSD": 2.0}])
     monkeypatch.setenv("FAKE_CLAUDE_LOG", str(tmp_path / "calls.jsonl"))
+    monkeypatch.setenv("FAKE_CLAUDE_TURNS", str(tmp_path / "turns.jsonl"))
     monkeypatch.setenv("FAKE_CLAUDE_PROJECTS", str(projects))
     for name in PROVIDER_ENV:
         monkeypatch.setenv(name, "must-not-reach-claude")
@@ -61,6 +63,13 @@ def engine(tmp_path, repo, monkeypatch):
 def calls(tmp_path):
     def read():
         return [json.loads(line) for line in (tmp_path / "calls.jsonl").read_text(encoding="utf-8").splitlines()]
+    return read
+
+
+@pytest.fixture
+def turns(tmp_path):
+    def read():
+        return [json.loads(line) for line in (tmp_path / "turns.jsonl").read_text(encoding="utf-8").splitlines()]
     return read
 
 
@@ -114,6 +123,36 @@ def test_send_streams_text_then_turn_done_with_usage_and_per_turn_cost(fork, cal
     assert second.usage.cost_usd == 0.25
     assert second.denied_tools == ["Bash"]
     assert len(calls()) == 1
+
+
+def image_block(data: bytes) -> dict:
+    return {"type": "image", "source": {"type": "base64", "media_type": "image/png",
+                                        "data": base64.b64encode(data).decode("ascii")}}
+
+
+def test_user_content_is_plain_text_or_images_first_then_text():
+    assert user_content("hello") == "hello"
+    assert user_content("hello", []) == "hello"
+    assert user_content("which line?", [b"\x89PNG one", b"\x89PNG two"]) == [
+        image_block(b"\x89PNG one"), image_block(b"\x89PNG two"), {"type": "text", "text": "which line?"}]
+
+
+def test_send_with_images_writes_image_blocks_and_text_only_turns_stay_plain(fork, turns):
+    session = fork()
+    events = list(session.send("why this line?", [b"\x89PNG shot"]))
+    assert events[-1].text == "reply 1: why this line? [1 images]"
+    assert list(session.send("and now?"))[-1].text == "reply 2: and now?"
+    assert [turn["content"] for turn in turns()] == [
+        [image_block(b"\x89PNG shot"), {"type": "text", "text": "why this line?"}], "and now?"]
+
+
+def test_ask_once_passes_the_images_to_the_child(fork, turns):
+    session = fork()
+    list(session.send("hello"))
+    events = list(session.ask_once("look", "hard", [b"\x89PNG a"]))
+    assert events[-1].text == "reply 1: look [1 images]"
+    assert turns()[-1]["content"] == [image_block(b"\x89PNG a"), {"type": "text", "text": "look"}]
+    assert turns()[-1]["session"] != session.id
 
 
 def test_parse_limit_reads_kind_utilization_reset_and_status():

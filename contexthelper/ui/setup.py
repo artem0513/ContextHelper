@@ -17,6 +17,7 @@ from contexthelper.ui.card import SMALL_SCALE, dim, plain_label, scaled
 DEFAULT_NAME = "Meeting"
 LOADING = "Loading sessions…"
 NO_SESSION = "Fork: pick a session above"
+START_TIP = "Start listening"
 TITLE_COLUMN, ENGINE_COLUMN, TIME_COLUMN = 0, 1, 2
 SESSION_ROLE = Qt.ItemDataRole.UserRole
 COUNT_ROLE = Qt.ItemDataRole.UserRole + 1
@@ -62,7 +63,7 @@ def project_name(folder: Path) -> str:
 def group_sessions(sessions) -> list[tuple[Path, list[SessionInfo]]]:
     groups: dict[str, list[SessionInfo]] = {}
     for session in sorted(sessions, key=lambda s: s.updated, reverse=True):
-        groups.setdefault(os.path.normcase(str(session.project_dir)), []).append(session)
+        groups.setdefault(os.path.normcase(str(session.project_dir)).casefold(), []).append(session)
     return [(items[0].project_dir, items) for items in groups.values()]
 
 
@@ -150,6 +151,7 @@ class SetupView(QWidget):
     prepare_clicked = Signal()
     start_clicked = Signal()
     finish_clicked = Signal()
+    settings_clicked = Signal()
 
     def __init__(self, settings: Settings, engine: AgentEngine, parent=None,
                  now: Callable[[], datetime] = datetime.now):
@@ -222,15 +224,21 @@ class SetupView(QWidget):
         self.prepare = QPushButton("Prepare")
         self.prepare.setToolTip("Fork the session and get a short brief for the call")
         self.start = QPushButton("Start")
-        self.start.setToolTip("Start listening")
+        self.start.setToolTip(START_TIP)
         self.finish = QPushButton("Finish")
         self.finish.setToolTip("Stop, write the summary and copy it to the clipboard")
         self.prepare.clicked.connect(lambda checked=False: self.prepare_clicked.emit())
         self.start.clicked.connect(lambda checked=False: self.start_clicked.emit())
         self.finish.clicked.connect(lambda checked=False: self.finish_clicked.emit())
+        self.settings_button = QPushButton("Settings…")
+        self.settings_button.setToolTip("OpenAI key, assistant and your names")
+        self.settings_button.clicked.connect(lambda checked=False: self.settings_clicked.emit())
         self.fork = ForkLabel()
         self.message = plain_label()
 
+        header = QHBoxLayout()
+        header.addWidget(self.section("Session to fork (read-only)", 0), 1)
+        header.addWidget(self.settings_button)
         search = QHBoxLayout()
         search.addWidget(self.filter, 1)
         search.addWidget(self.refresh)
@@ -252,7 +260,7 @@ class SetupView(QWidget):
             buttons.addWidget(button)
         buttons.addStretch(1)
         layout = QVBoxLayout(self)
-        layout.addWidget(self.section("Session to fork (read-only)", 0))
+        layout.addLayout(header)
         layout.addLayout(search)
         layout.addWidget(self.tree, 1)
         layout.addLayout(under)

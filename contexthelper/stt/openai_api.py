@@ -10,6 +10,23 @@ from contexthelper.stt.base import Transcript
 URL = "https://api.openai.com/v1/audio/transcriptions"
 MODEL = "gpt-transcribe"
 KEY_NAME = "OPENAI_API_KEY"
+MODELS_URL = "https://api.openai.com/v1/models"
+KEY_CHECK_TIMEOUT_S = 10
+KEY_OK, KEY_REJECTED, KEY_OFFLINE = "ok", "rejected", "offline"
+
+
+def check_key(api_key: str, timeout: float = KEY_CHECK_TIMEOUT_S) -> str:
+    request = urllib.request.Request(MODELS_URL, headers={"Authorization": f"Bearer {api_key}"})
+    try:
+        with urllib.request.urlopen(request, timeout=timeout):
+            return KEY_OK
+    except urllib.error.HTTPError as error:
+        error.close()
+        return KEY_REJECTED if error.code == 401 else f"HTTP {error.code}"
+    except ValueError:
+        return KEY_REJECTED
+    except OSError:
+        return KEY_OFFLINE
 
 
 def multipart(fields: list[tuple[str, str]], wav: bytes) -> tuple[bytes, str]:

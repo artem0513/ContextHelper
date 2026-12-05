@@ -77,6 +77,25 @@ The last minutes, verbatim:
 Answer in the language of the conversation, in the SAY/WHY/SOURCE format ("SAY: -" if the owner does not need to say anything yet)."""
 
 
+def manual(note: str, images: int, transcript_block: str, passive_summary: str = "") -> str:
+    shots = f"{images} screenshot{'' if images == 1 else 's'}"
+    attached = (f" and attached {shots} from the call to this message (for example a shared screen with a diff or "
+                "code)" if images else "")
+    earlier = (f"Summary of the earlier part of the call:\n{passive_summary.strip()}\n\n"
+               if passive_summary.strip() else "")
+    reading = ("""
+For each screenshot: first read what is visible: the file name, the function, the highlighted or asked-about line, any error text. Then find it in the repository: Grep for the exact text of that line, then search the decision log for that file and function, then `git log` and `git blame` on that file. If a screenshot is unreadable or does not show what the note asks about, say in WHY what is missing.""" if images else "")
+    return f"""The owner typed a note during the call{attached}. Answer what the note asks; the transcript is the context.
+
+{earlier}New transcript since the last message:
+{transcript_block.strip() or "(no new speech)"}
+
+The owner's note:
+{note.strip() or "(no text, see the screenshots)"}
+{reading}
+Answer in the language of the conversation, in the SAY/WHY/SOURCE format."""
+
+
 def passive_summary(text: str) -> str:
     return f"""Summarize this part of a work call in at most 8 short bullet points, in the language of the call. Keep names, ticket keys, class and method names, numbers and decisions exactly as said. No introduction.
 

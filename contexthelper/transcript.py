@@ -4,6 +4,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 ME, THEM = "me", "them"
+TYPED = "me (typed)"
 
 
 @dataclass

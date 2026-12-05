@@ -16,10 +16,11 @@ are on the GitHub Releases page of the repository: `ContextHelper-Setup-<version
    An app started from Finder does not get your shell `PATH`, so on macOS `claude` must be in one of these
    folders. The native Claude Code installer puts it in `~/.local/bin`; an npm install under nvm is not found
    (and needs `node`, which a Finder app does not see), so use the native installer there. If `claude` is
-   not found, the meeting card says "Claude Code CLI (claude) was not found" as soon as Prepare or the first
-   hint needs it.
-2. **OpenAI API key** for speech recognition. Create the file `~/.contexthelper/secrets.env`
-   (Windows: `%USERPROFILE%\.contexthelper\secrets.env`) with one line:
+   not found, the setup window says so on the first start (see [First start](#first-start)), and the meeting
+   card says "Claude Code CLI (claude) was not found" as soon as Prepare or the first hint needs it.
+2. **OpenAI API key** for speech recognition. The setup window asks for it on the first start and saves it
+   to `~/.contexthelper/secrets.env` (Windows: `%USERPROFILE%\.contexthelper\secrets.env`). You can also
+   write that file yourself, with one line:
    ```
    OPENAI_API_KEY=sk-...
    ```
@@ -52,8 +53,13 @@ Silent install, for example from a script: `ContextHelper-Setup-<version>.exe /V
 3. **Microphone permission.** On the first Start macOS asks whether ContextHelper may use the microphone.
    Allow it. Without it both channels record silence. To change it later: **System Settings → Privacy &
    Security → Microphone → ContextHelper**.
-4. Set up BlackHole for the other side of the call (next section).
-5. Hotkeys are not global on macOS: they work while the ContextHelper window is focused. In the hotkey
+4. **Screen Recording permission**, only for the **Screenshot** button of the meeting card. Without it macOS
+   gives the app a blank picture (the card then says the screenshot came back blank) or only the desktop
+   background without the windows. Turn it on in **System Settings → Privacy & Security → Screen
+   Recording**: add or tick ContextHelper, then quit and start the app again. Pasting a copied image
+   (Cmd+Shift+Ctrl+4, then Cmd+V) and dropping image files on the card work without this permission.
+5. Set up BlackHole for the other side of the call (next section).
+6. Hotkeys are not global on macOS: they work while the ContextHelper window is focused. In the hotkey
    settings `ctrl` means Command (⌘), `alt` Option (⌥) and `win` Control (⌃); the status bar shows the keys
    as macOS writes them.
 
@@ -79,6 +85,32 @@ it, and ContextHelper reads it as an input. ContextHelper uses the first input d
 
 After the call you can switch the output back to your speakers or headphones.
 
+## First start
+Before the main window opens, a setup window asks for three things.
+
+1. **OpenAI key.** It is used only for speech recognition (`gpt-transcribe`). The assistant uses your own
+   Claude subscription through Claude Code and needs no API key. Paste the key; **Show** shows it.
+   **Check** asks OpenAI whether it accepts the key (this needs internet) and shows "Key OK", "Key
+   rejected" or "No connection". The link opens the OpenAI API keys page. If `OPENAI_API_KEY` is set in
+   the environment, the window says so. That key is used, so you can leave the field empty. You can also go
+   on without any key: the main window opens, Prepare works, and Start stays off and says why.
+2. **Assistant.** Claude Code; Codex comes later. The window looks for the `claude` CLI and shows its path
+   and version. It also asks `claude auth status` whether you are signed in with a Claude subscription. This
+   does not start a model. If `claude` is missing, the window links to the Claude Code install guide. Install
+   it, sign in by running `claude` once in a terminal, then press **Check again**.
+3. **Your names.** The names people call you on calls, separated by commas. Add every spelling and short
+   form you hear, for example `Alex, Алекс, Саша`. The red "You are being asked" alert uses them. Names
+   that are already in `settings.json` are filled in.
+
+**Finish** saves the key to `secrets.env` and keeps the other lines of that file. On macOS the file is then
+readable only by you. The assistant goes to `settings.json` as `engine`, and the names as `my_names`. The
+other settings in that file do not change. Then the main window opens with the sessions of the chosen
+assistant. **Cancel** opens the main window and saves nothing.
+
+The setup window opens at each start until an assistant is chosen and an OpenAI key is found, in the file
+or in the environment. To change something later, press **Settings…** at the top of the Setup tab. A new
+key works at once; you do not need to restart. `--self-test` never opens the setup window.
+
 ## Choosing devices
 Two optional settings in `~/.contexthelper/settings.json` pick an input device by part of its name
 (case does not matter):
@@ -103,7 +135,7 @@ When a name matches no device, Start says so and lists the inputs it found.
   - `secrets.env`: the OpenAI key
   - `forks.txt`: ids of the read-only forks this app created (they are hidden in the session list)
   - `meetings/<yyyy-mm-dd_hhmm>_<name>/`: `transcript.md`, `brief.md`, `glossary.json`, `summary.md`,
-    `usage.json`, `false_alarms.jsonl`
+    `usage.json`, `false_alarms.jsonl`, `screenshots/` (images sent from the note field)
 - The forks themselves are Claude Code sessions in Claude Code's own folder, `~/.claude/projects/`.
 - The app: Windows `%LOCALAPPDATA%\Programs\ContextHelper`, macOS `/Applications/ContextHelper.app`.
 
@@ -121,7 +153,8 @@ with code 0. On an error it prints the error and exits with code 1.
 - Windows: **Settings → Apps → Installed apps → ContextHelper → Uninstall**. Silent:
   `"%LOCALAPPDATA%\Programs\ContextHelper\unins000.exe" /VERYSILENT /SUPPRESSMSGBOXES`.
 - macOS: quit the app and move `/Applications/ContextHelper.app` to the Bin. To forget the microphone
-  permission: `tccutil reset Microphone io.github.artem0513.contexthelper`. If you do not need BlackHole any
+  permission: `tccutil reset Microphone io.github.artem0513.contexthelper` (the same with `ScreenCapture` for
+  the Screen Recording permission). If you do not need BlackHole any
   more, delete the Multi-Output Device in Audio MIDI Setup and remove BlackHole
   (`brew uninstall blackhole-2ch`, or the uninstaller described on the BlackHole page).
 - Both: the uninstall keeps your data. Delete `~/.contexthelper` to remove the settings, the key and the

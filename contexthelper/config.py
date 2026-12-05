@@ -22,6 +22,7 @@ def default_hotkeys() -> dict[str, str]:
 
 @dataclass
 class Settings:
+    engine: str = ""
     my_names: list[str] = field(default_factory=default_names)
     topics: list[str] = field(default_factory=list)
     pause_s: float = 1.7
@@ -73,8 +74,19 @@ class Settings:
 
     def save(self, path: Path | None = None) -> Path:
         self.path = Path(path or self.path)
+        return self.write(self.to_dict())
+
+    def save_fields(self, *names: str) -> Path:
+        data = json.loads(self.path.read_text(encoding="utf-8-sig")) if self.path.exists() else {}
+        if not isinstance(data, dict):
+            raise ValueError(f"{self.path}: expected a JSON object")
+        values = self.to_dict()
+        data.update({name: values[name] for name in names})
+        return self.write(data)
+
+    def write(self, data: dict) -> Path:
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.path.write_text(json.dumps(self.to_dict(), ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        self.path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         return self.path
 
 
