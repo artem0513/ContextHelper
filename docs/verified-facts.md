@@ -30,7 +30,7 @@ Claude Code CLI **2.1.329**, Windows 11. Tested on a throwaway git repo and a th
 
 ## Not confirmed yet
 - **Concurrent turns on the subscription**: not tested (costs limits; the tool runs one turn per meeting anyway).
-- **API-key fallback**: not run. Plan: set `ANTHROPIC_API_KEY` in the child env (or `--bare` / `apiKeyHelper`).
+- **API-key fallback**: dropped by the owner (2026-12-05): subscription only.
 - **Thinking blocks Opus → Sonnet**: only Haiku → Sonnet was tested.
 - **Codex CLI**: not installed on this machine; all Codex questions are open (resume/fork, `codex exec` streaming, sandbox read-only, usage).
 - Whether the fork shows up in the desktop app's session list: the file is in the same project folder; not checked in the app UI.
@@ -45,3 +45,5 @@ claude -p --resume <id> --fork-session --model <sonnet|opus>
   --strict-mcp-config --mcp-config '{"mcpServers":{}}'
 ```
 Run it with `cwd` = the working session's project folder (sessions are stored per folder).
+`--mcp-config` and `--allowedTools` take several values, so a prompt given as an argument must come after `--`,
+otherwise it is read as one more config value (seen: "MCP config file not found: <prompt text>").
