@@ -47,3 +47,57 @@ claude -p --resume <id> --fork-session --model <sonnet|opus>
 Run it with `cwd` = the working session's project folder (sessions are stored per folder).
 `--mcp-config` and `--allowedTools` take several values, so a prompt given as an argument must come after `--`,
 otherwise it is read as one more config value (seen: "MCP config file not found: <prompt text>").
+
+## Engine implementation (2026-12-05)
+
+`contexthelper/engine/claude_code.py`, checked with a live run on Haiku (all roles mapped to `haiku`) against a
+throwaway repo and base session.
+
+| Question | Answer | How it was checked |
+|---|---|---|
+| Partial-message shape | `{"type":"stream_event","event":{<API stream event>},"session_id","parent_tool_use_id","uuid","api_message_id"}`. Text is `event.type == "content_block_delta"` with `delta.type == "text_delta"`, `delta.text`. Also `message_start`, `content_block_start/stop`, `thinking_delta` (text empty, only token estimates), `signature_delta`, `input_json_delta` (tool input), `message_delta`, `message_stop`. The full `assistant` message still follows each block | raw stream of a fork turn |
+| When the fork id is known | nothing is printed before the first stdin message; `system/init` comes after it. `--session-id <uuid>` together with `--resume --fork-session` sets the fork id up front (init reports the same id) | waited 6 s before sending; compared ids |
+| Cost in `result` | `usage` is per turn (sum of the turn's API calls), but `total_cost_usd` and `modelUsage` are cumulative for the session and include the cost restored from the resumed session's last `cost-state` record in its `.jsonl` (base 0.00097 + turn 0.00144 = 0.00242). The engine reports the difference, starting from that record | per-turn differences match usage × Haiku list price to 8 decimals on every turn |
+| `cost-state` records | written when a CLI process ends; live desktop sessions have few or none, so a fork restores the last saved value | read real session files |
+| Plugin hooks run in the fork | the installed TTS plugin's `Stop` hook (speaks answers aloud) ran after every fork turn; it failed only because `python` was not on its PATH. `--settings '{"disableAllHooks": true}'` stops all hooks; the engine passes it to every process | `--include-hook-events` with and without the setting |
+| Bash allow rules are prefixes | `git log --oneline` and `git show HEAD` ran; `git -C <path> log ...; echo ...; git ...` was denied. The fork's instructions should ask for plain git commands in the project folder, one per call | denials in `result.permission_denials` |
+| Write is denied | asked to create `notes.txt`: the `printf > notes.txt` Bash call was denied, the file was not created, `denied_tools == ["Bash"]` | live turn |
+| Fork of the fork while the fork runs | works: the child knew the base session's codeword; the main fork process stayed alive and answered the next turn. With `--no-session-persistence` the child writes no `.jsonl` and restores cost 0 | `ask_once` during a live fork |
+| Unknown session id | an error `result` ("No conversation found with session ID: ...") and exit code 1 | forked a random id |
+| `rate_limit_event` | not on every turn; seen with `status: allowed_warning`, `rateLimitType: seven_day`, `utilization: 0.91`, `resetsAt` epoch seconds | live turns |
+| Session list | 125 top-level `.jsonl` files on this machine: newest 50 in 0.06 s (reads lines with `"cwd"` until the first real user message). A fork is listed with the same title as its base; no fork marker was found in the file | timed `list_sessions()` |
+
+Timings on Haiku, tiny repo: process start to first event about 1 s; a turn with Read and two git calls 5.9 s
+(first text at 4.1 s); the denied-write turn 4.9 s; `ask_once` (new process) 2.9 s; a one-word turn 2.1 s;
+`oneshot` 3.8 s.
+
+### Deny rules and setting sources (2026-12-05, review fixes)
+
+Checked live on Haiku: a fork of a throwaway base session in a throwaway git repo (two commits), with the engine's
+final flag set plus `--include-hook-events`. The engine now adds to every fork and `ask_once`:
+```
+--disallowedTools Write Edit NotebookEdit "Bash(git *--output*)" "Bash(git *--ext-diff*)" "Bash(git *--no-index*)"
+  "Bash(git *--contents*)" "Read(~/.contexthelper/**)" "Read(~/.ssh/**)" "Read(~/.claude/**)" "Read(//**/.env)"
+  "Read(//**/*.env)" "Read(//**/.env.*)" "Read(//**/secrets.*)"
+--setting-sources user
+```
+and `--setting-sources user` to `oneshot`. The child environment has no `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`,
+`ANTHROPIC_BASE_URL`, `CLAUDE_CODE_USE_BEDROCK`, `CLAUDE_CODE_USE_VERTEX`, `CLAUDE_CODE_USE_FOUNDRY` or `OPENAI_API_KEY`.
+
+| Question | Answer | How it was checked |
+|---|---|---|
+| Wildcard in the middle of a Bash rule | supported: `Bash(git *--output*)` matches `git diff --output=a.txt HEAD~1`, `git log -p --output b.txt` and the quoted `git diff "--output=d.txt" HEAD~1`. A deny rule beats the `Bash(git diff:*)` / `Bash(git log:*)` allow rule. No space before `--`, so a quoted option is caught too | `permission_denials`; `a.txt`, `b.txt`, `d.txt` were not created |
+| Denied by the deny rules | `git diff --output=a.txt HEAD~1`, `git log -p --output b.txt`, `git diff "--output=d.txt" HEAD~1`, `git diff --ext-diff HEAD~1`, `git diff --no-index db.py ../x`, `git blame --contents ../x db.py`. Message: "Permission to use Bash with command <command> has been denied." | live turn, one command per call |
+| Still allowed | `git log --oneline`, `git show HEAD` ran and printed the history and the diff | same turn |
+| Denied by `dontAsk` without a rule | `git diff db.py ../x` (git compares files outside the repo without `--no-index`), `git log --oneline > c.txt` (redirection; `c.txt` not created), `touch`, `curl --version`, `echo "probe=$VAR"`. Message: "Permission to use Bash has been denied because Claude Code is running in don't ask mode" | same turns |
+| Read-only commands run without an allow rule | `echo project-allow-probe` and `cat db.py` ran. The Read deny rules also cover their paths: `cat .env`, `cat ../outside.env`, `head -1 config/secrets.json` were denied | live turn |
+| Read deny path syntax | `~/` is the home folder; `//` is the filesystem root, so `Read(//**/.env)` matches in any folder, also outside the project. Denied with "File is in a directory that is denied by your permission settings.": the repo's `.env` and `config/secrets.json`, `../outside.env`, and missing probe files in `~/.ssh`, `~/.claude` and `~/.contexthelper` (denied before the existence check). `db.py` was read | Read tool, one path per call; only dummy files and missing paths |
+| The real secrets file | `Read` of `%USERPROFILE%\.contexthelper\secrets.env` was denied (`denied_tools == ["Read"]`); the model was only asked whether it could read it, and the content was never printed | separate turn after the probes |
+| Grep and denied files | Grep with a denied file as its path was denied ("Permission to read ... has been denied"). Grep over the repo folder skipped denied files: a marker that is only in `config/secrets.json` gave "No files found" | Grep calls |
+| `--setting-sources user` | auth still works on the subscription: base session, fork, `ask_once` and `oneshot` answered, `init.apiKeySource == "none"`. `--settings '{"disableAllHooks": true}'` still applies: no hook events with `--include-hook-events`. Synced plugins are still listed in `init.plugins` | live runs |
+| Project settings in the work repo | in the throwaway repo (never opened interactively, so never trusted) a project `.claude/settings.json` with an allow rule (`Bash(curl --version)`) and an `env` value had no effect with or without `--setting-sources user`, so the widening could not be shown there. The flag is kept for trusted work repos | control fork without the flag |
+| Hung turn | not checked live. `send()` now stops the process and ends the turn with a fatal `EngineError` when the CLI sends no event for `idle_timeout_s` (default 180 s) | pytest with the fake CLI |
+
+Not covered or not checked: `git show <commit>:<file>` and `git diff` still print tracked files, including a
+committed `.env`; a code file named `secrets.py` is denied too; paths that differ only in letter case and files on
+another drive than `C:` were not tried.

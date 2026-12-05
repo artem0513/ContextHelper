@@ -1,0 +1,209 @@
+import io
+import threading
+import time
+from datetime import datetime
+from pathlib import Path
+
+import numpy as np
+
+from contexthelper.audio import SAMPLE_RATE, read_wav
+from contexthelper.config import Settings
+from contexthelper.engine.base import EngineError, LimitUpdate, SessionInfo, TextDelta, TurnDone, Usage
+from contexthelper.events import EventBus
+from contexthelper.stt.base import Transcript
+
+ME_LEVEL, THEM_LEVEL = 0.2, 0.5
+HINT = "SAY: -\nWHY: nothing new\nSOURCE: none"
+BRIEF = """## PROJ-142
+- OrderService.cancelOrder retries twice.
+
+GLOSSARY: {"names": ["Maria"], "tickets": ["PROJ-142"], "terms": ["OrderService.cancelOrder"]}"""
+SUMMARY = "## Decisions\n- Keep the retry (Maria)."
+
+
+class FakeClock:
+    def __init__(self, t: float = 1000.0):
+        self.t = t
+
+    def __call__(self) -> float:
+        return self.t
+
+    def advance(self, seconds: float) -> None:
+        self.t += seconds
+
+
+class ScaledClock:
+    def __init__(self, speed: float):
+        self.speed = speed
+        self.started = time.monotonic()
+
+    def __call__(self) -> float:
+        return (time.monotonic() - self.started) * self.speed
+
+
+def energy(frame) -> float:
+    return 1.0 if np.sqrt(np.mean(frame ** 2)) > 0.01 else 0.0
+
+
+def tone(seconds: float, level: float = THEM_LEVEL) -> np.ndarray:
+    t = np.arange(int(seconds * SAMPLE_RATE)) / SAMPLE_RATE
+    return (level * np.sin(2 * np.pi * 220 * t)).astype(np.float32)
+
+
+def silence(seconds: float) -> np.ndarray:
+    return np.zeros(int(seconds * SAMPLE_RATE), dtype=np.float32)
+
+
+def wait_for(predicate, timeout: float = 5.0, step: float = 0.02) -> bool:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if predicate():
+            return True
+        time.sleep(step)
+    return predicate()
+
+
+class FakeSession:
+    def __init__(self, engine: "FakeEngine", source: SessionInfo, role: str, number: int):
+        self.engine = engine
+        self.source = source
+        self.role = role
+        self.id = f"fork-{number}"
+        self.model = role
+        self.sent: list[str] = []
+        self.asked: list[tuple[str, str]] = []
+        self.closed = False
+
+    def send(self, text):
+        self.sent.append(text)
+        return self.engine.reply(text)
+
+    def ask_once(self, text, role):
+        self.asked.append((text, role))
+        return self.engine.reply(text)
+
+    def close(self):
+        self.closed = True
+
+
+class FakeEngine:
+    name = "fake"
+
+    def __init__(self, replies=(), oneshot_replies=(), limit=None):
+        self.replies = list(replies)
+        self.oneshot_replies = list(oneshot_replies)
+        self.limit = limit
+        self.calls: list[tuple] = []
+        self.forks: list[FakeSession] = []
+        self.hold = threading.Event()
+        self.hold.set()
+        self.turn_started = threading.Event()
+        self.usage = Usage(input_tokens=100, output_tokens=10, cache_read_tokens=1000, cache_write_tokens=50,
+                           cost_usd=0.01)
+
+    def list_sessions(self):
+        self.calls.append(("list_sessions",))
+        return [session_info()]
+
+    def fork(self, session, role):
+        self.calls.append(("fork", session.id, role))
+        fork = FakeSession(self, session, role, len(self.forks) + 1)
+        self.forks.append(fork)
+        return fork
+
+    def oneshot(self, prompt, role):
+        self.calls.append(("oneshot", role, prompt))
+        if self.oneshot_replies:
+            reply = self.oneshot_replies.pop(0)
+            if isinstance(reply, Exception):
+                raise reply
+            return reply
+        return "YES" if "YES or NO" in prompt else "- earlier: small talk"
+
+    def default_reply(self, text):
+        if "GLOSSARY:" in text and "cheat sheet" in text:
+            return BRIEF
+        if text.startswith("The call is over"):
+            return SUMMARY
+        return HINT
+
+    def reply(self, text):
+        self.turn_started.set()
+        self.hold.wait(10)
+        reply = self.replies.pop(0) if self.replies else self.default_reply(text)
+        if isinstance(reply, EngineError):
+            yield reply
+            return
+        middle = len(reply) // 2
+        yield TextDelta(reply[:middle])
+        yield TextDelta(reply[middle:])
+        if self.limit is not None:
+            yield LimitUpdate(self.limit)
+        yield TurnDone(reply, Usage(**vars(self.usage)))
+
+    @property
+    def fork_session(self) -> FakeSession:
+        return self.forks[0]
+
+
+class ScriptedRecognizer:
+    name = "scripted"
+
+    def __init__(self, me=(), them=(), fail=()):
+        self.texts = {"me": list(me), "them": list(them)}
+        self.fail = set(fail)
+        self.calls: list[dict] = []
+        self.lock = threading.Lock()
+
+    def transcribe(self, wav_bytes, language=None, prompt=None, keywords=None):
+        audio = read_wav(io.BytesIO(wav_bytes))
+        speaker = "them" if np.max(np.abs(audio)) > (ME_LEVEL + THEM_LEVEL) / 2 else "me"
+        with self.lock:
+            self.calls.append({"speaker": speaker, "language": language, "prompt": prompt, "keywords": keywords})
+            number = len(self.calls)
+            if number in self.fail:
+                raise RuntimeError("HTTP 500")
+            text = self.texts[speaker].pop(0) if self.texts[speaker] else ""
+        return Transcript(text, 0.1, self.name)
+
+
+class NullSource:
+    def __init__(self):
+        self.started: list[str] = []
+        self.stopped = 0
+
+    def start(self, meeting_id, on_audio, on_error=None):
+        self.started.append(meeting_id)
+
+    def stop(self):
+        self.stopped += 1
+
+
+class Recorder:
+    def __init__(self, bus: EventBus):
+        self.events = []
+        self.lock = threading.Lock()
+        bus.subscribe(self.add)
+
+    def add(self, event):
+        with self.lock:
+            self.events.append(event)
+
+    def of(self, kind):
+        with self.lock:
+            return [e.data for e in self.events if e.kind == kind]
+
+    def kinds(self):
+        with self.lock:
+            return [e.kind for e in self.events]
+
+
+def session_info(project_dir: Path | None = None) -> SessionInfo:
+    return SessionInfo("fake", "work-session", project_dir or Path("work"), "Working session",
+                       datetime(2026, 12, 5, 10, 0))
+
+
+def settings(tmp_path: Path, **overrides) -> Settings:
+    values = {"my_names": ["Artem", "Артем", "Артём", "Тёма"], "topics": [], "meetings_dir": tmp_path / "meetings"}
+    values.update(overrides)
+    return Settings(path=tmp_path / "settings.json", **values)

@@ -1,0 +1,334 @@
+import json
+import os
+import subprocess
+import sys
+import time
+from datetime import datetime
+from pathlib import Path
+
+import pytest
+
+from contexthelper.engine import claude_code
+from contexthelper.engine.base import EngineError, LimitInfo, LimitUpdate, SessionInfo, TextDelta, TurnDone, Usage
+from contexthelper.engine.claude_code import ClaudeCodeEngine, last_cost, parse_limit
+
+FAKE = Path(__file__).resolve().parent / "fixtures" / "fake_claude.py"
+GIT_READ = ["Bash(git diff:*)", "Bash(git log:*)", "Bash(git show:*)", "Bash(git blame:*)"]
+DENIED = ["Write", "Edit", "NotebookEdit", "Bash(git *--output*)", "Bash(git *--ext-diff*)", "Bash(git *--no-index*)",
+          "Bash(git *--contents*)", "Read(~/.contexthelper/**)", "Read(~/.ssh/**)", "Read(~/.claude/**)",
+          "Read(//**/.env)", "Read(//**/*.env)", "Read(//**/.env.*)", "Read(//**/secrets.*)"]
+PROVIDER_ENV = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "CLAUDE_CODE_USE_BEDROCK",
+                "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY", "OPENAI_API_KEY")
+
+
+def write_jsonl(path: Path, records: list[dict]) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("".join(json.dumps(record, separators=(",", ":")) + "\n" for record in records), encoding="utf-8")
+    return path
+
+
+def values(argv: list[str], name: str) -> list[str]:
+    start = argv.index(name) + 1
+    end = next((i for i in range(start, len(argv)) if argv[i].startswith("--")), len(argv))
+    return argv[start:end]
+
+
+@pytest.fixture
+def repo(tmp_path):
+    path = tmp_path / "repo"
+    path.mkdir()
+    return path
+
+
+@pytest.fixture
+def engine(tmp_path, repo, monkeypatch):
+    projects = tmp_path / "projects"
+    write_jsonl(projects / "C--work-repo" / "base-1.jsonl", [
+        {"type": "user", "cwd": str(repo), "message": {"role": "user", "content": "work on db.py"}},
+        {"type": "cost-state", "sessionId": "base-1", "totalCostUSD": 1.5},
+        {"type": "cost-state", "sessionId": "base-1", "totalCostUSD": 2.0}])
+    monkeypatch.setenv("FAKE_CLAUDE_LOG", str(tmp_path / "calls.jsonl"))
+    monkeypatch.setenv("FAKE_CLAUDE_PROJECTS", str(projects))
+    for name in PROVIDER_ENV:
+        monkeypatch.setenv(name, "must-not-reach-claude")
+    monkeypatch.delenv("FAKE_CLAUDE_MODE", raising=False)
+    engine = ClaudeCodeEngine(projects_dir=projects, forks_file=tmp_path / "forks.txt")
+    engine.command = [sys.executable, str(FAKE)]
+    return engine
+
+
+@pytest.fixture
+def calls(tmp_path):
+    def read():
+        return [json.loads(line) for line in (tmp_path / "calls.jsonl").read_text(encoding="utf-8").splitlines()]
+    return read
+
+
+@pytest.fixture
+def fork(engine, repo):
+    sessions = []
+
+    def make(role="normal"):
+        session = engine.fork(SessionInfo("claude", "base-1", repo, "work on db.py", datetime.now()), role)
+        sessions.append(session)
+        return session
+    yield make
+    for session in sessions:
+        session.close()
+
+
+def test_fork_runs_in_the_project_with_read_only_tools_and_no_mcp_hooks_or_api_key(fork, calls, repo):
+    session = fork()
+    list(session.send("hello"))
+    call = calls()[0]
+    argv = call["argv"]
+    assert argv[:8] == ["-p", "--resume", "base-1", "--fork-session", "--session-id", session.id, "--model", "sonnet"]
+    assert values(argv, "--tools") == ["Read,Grep,Glob,Bash"]
+    assert values(argv, "--allowedTools") == ["Read", "Grep", "Glob"] + GIT_READ
+    assert values(argv, "--disallowedTools") == DENIED
+    assert values(argv, "--permission-mode") == ["dontAsk"]
+    assert values(argv, "--permission-prompts") == ["none"]
+    assert values(argv, "--setting-sources") == ["user"]
+    assert "--strict-mcp-config" in argv and values(argv, "--mcp-config") == ['{"mcpServers":{}}']
+    assert json.loads(values(argv, "--settings")[0]) == {"disableAllHooks": True}
+    assert values(argv, "--input-format") == ["stream-json"] and values(argv, "--output-format") == ["stream-json"]
+    assert "--verbose" in argv and "--include-partial-messages" in argv
+    granted = [arg for arg in argv if arg not in DENIED]
+    assert not [arg for arg in granted if any(word in arg for word in
+                                              ("Write", "Edit", "mcp__", "bypass", "dangerously", "acceptEdits"))]
+    assert "hello" not in argv
+    assert Path(call["cwd"]) == repo
+    assert call["env"] == dict.fromkeys(PROVIDER_ENV)
+
+
+def test_send_streams_text_then_turn_done_with_usage_and_per_turn_cost(fork, calls):
+    session = fork()
+    events = list(session.send("hello"))
+    assert [type(event) for event in events] == [TextDelta, TextDelta, LimitUpdate, TurnDone]
+    assert "".join(event.text for event in events[:2]) == "reply 1: hello"
+    assert events[2].info == LimitInfo("seven_day", 0.9, datetime.fromtimestamp(1796684400), "allowed_warning")
+    assert events[3] == TurnDone("reply 1: hello", Usage(3, 7, 100, 20, 0.25, "claude-fake-1"), [])
+    assert session.model == "claude-fake-1"
+    second = list(session.send("please create a file"))[-1]
+    assert second.text == "reply 2: please create a file"
+    assert second.usage.cost_usd == 0.25
+    assert second.denied_tools == ["Bash"]
+    assert len(calls()) == 1
+
+
+def test_parse_limit_reads_kind_utilization_reset_and_status():
+    info = parse_limit({"status": "rejected", "resetsAt": 1796684400, "rateLimitType": "five_hour",
+                        "utilization": 1.0, "overageStatus": "rejected"})
+    assert info == LimitInfo("five_hour", 1.0, datetime.fromtimestamp(1796684400), "rejected")
+    assert parse_limit({"status": "allowed"}) == LimitInfo("", None, None, "allowed")
+
+
+def test_second_send_during_a_turn_is_rejected(fork):
+    session = fork()
+    first = session.send("one")
+    assert isinstance(next(first), TextDelta)
+    with pytest.raises(RuntimeError):
+        next(session.send("two"))
+    assert list(first)[-1].text == "reply 1: one"
+    assert list(session.send("three"))[-1].text == "reply 2: three"
+
+
+def test_abandoned_turn_does_not_leak_into_the_next_one(fork):
+    session = fork()
+    first = session.send("one")
+    next(first)
+    first.close()
+    events = list(session.send("two"))
+    assert "".join(event.text for event in events if isinstance(event, TextDelta)) == "reply 2: two"
+    assert events[-1].text == "reply 2: two"
+
+
+@pytest.mark.parametrize("mode, expected", [("die", "claude exited (code 3): boom: lost connection"),
+                                            ("exit", "claude exited (code 1): No conversation found")])
+def test_process_death_gives_engine_error(fork, monkeypatch, mode, expected):
+    monkeypatch.setenv("FAKE_CLAUDE_MODE", mode)
+    session = fork()
+    events = list(session.send("hello"))
+    assert len(events) == 1 and isinstance(events[0], EngineError) and events[0].fatal
+    assert events[0].message.startswith(expected)
+    again = list(session.send("again"))
+    assert len(again) == 1 and again[0].fatal and again[0].message.startswith(expected)
+
+
+def test_a_turn_with_no_events_times_out_stops_the_process_and_the_session_stays_dead(fork, monkeypatch, engine):
+    monkeypatch.setenv("FAKE_CLAUDE_MODE", "hang")
+    engine.idle_timeout_s = 0.5
+    session = fork()
+    started = time.monotonic()
+    events = list(session.send("hello"))
+    assert time.monotonic() - started < 10
+    assert len(events) == 1 and events[0].fatal
+    assert events[0].message.startswith("claude sent nothing for 0.5 s")
+    assert session.process.poll() is not None
+    again = list(session.send("again"))
+    assert len(again) == 1 and again[0].fatal and again[0].message.startswith("claude exited")
+
+
+def test_error_result_gives_engine_error(fork, monkeypatch):
+    monkeypatch.setenv("FAKE_CLAUDE_MODE", "error")
+    session = fork()
+    events = list(session.send("hello"))
+    assert events[-1] == EngineError("model overloaded")
+    assert not events[-1].fatal
+    assert session.turns == 0
+
+
+def test_assistant_text_is_used_when_there_are_no_partial_messages(fork, monkeypatch):
+    monkeypatch.setenv("FAKE_CLAUDE_MODE", "nopartial")
+    events = list(fork().send("hello"))
+    assert [event for event in events if isinstance(event, TextDelta)] == [TextDelta("reply 1: hello")]
+
+
+def test_ask_once_forks_the_fork_on_the_role_model_and_leaves_the_main_fork_running(fork, calls):
+    session = fork()
+    list(session.send("hello"))
+    events = list(session.ask_once("hard question", "hard"))
+    assert events[-1] == TurnDone("reply 1: hard question", Usage(3, 7, 100, 20, 0.25, "claude-fake-1"), [])
+    child = calls()[1]["argv"]
+    assert child[:4] == ["-p", "--resume", session.id, "--fork-session"]
+    assert values(child, "--model") == ["opus"]
+    assert "--no-session-persistence" in child
+    assert values(child, "--tools") == ["Read,Grep,Glob,Bash"]
+    assert values(child, "--allowedTools") == ["Read", "Grep", "Glob"] + GIT_READ
+    assert values(child, "--disallowedTools") == DENIED
+    assert values(child, "--setting-sources") == ["user"]
+    assert session.process.poll() is None
+    assert list(session.send("after"))[-1].text == "reply 2: after"
+
+
+def test_ask_once_before_the_first_turn_forks_the_working_session(fork, calls):
+    session = fork()
+    assert list(session.ask_once("quick", "filter"))[-1].text == "reply 1: quick"
+    assert calls()[0]["argv"][:3] == ["-p", "--resume", "base-1"]
+
+
+def test_oneshot_has_no_tools_no_session_and_runs_in_an_empty_folder(engine, calls, repo, monkeypatch):
+    assert engine.oneshot("summarise this", "filter") == "summary of 14 chars"
+    call = calls()[0]
+    argv = call["argv"]
+    assert argv[:3] == ["-p", "--model", "haiku"]
+    assert "--no-session-persistence" in argv and "--resume" not in argv
+    assert values(argv, "--tools") == [""]
+    assert values(argv, "--setting-sources") == ["user"]
+    assert "--strict-mcp-config" in argv and values(argv, "--mcp-config") == ['{"mcpServers":{}}']
+    assert json.loads(values(argv, "--settings")[0]) == {"disableAllHooks": True}
+    assert values(argv, "--output-format") == ["json"]
+    assert call["stdin"] == "summarise this"
+    assert call["files"] == [] and Path(call["cwd"]) != repo and not Path(call["cwd"]).exists()
+    assert call["env"] == dict.fromkeys(PROVIDER_ENV)
+    monkeypatch.setenv("FAKE_CLAUDE_MODE", "error")
+    with pytest.raises(RuntimeError):
+        engine.oneshot("summarise this", "filter")
+
+
+def test_close_ends_the_process(fork):
+    session = fork()
+    session.close()
+    assert session.process.poll() is not None
+
+
+class StuckProcess:
+    def __init__(self, real, killable):
+        self.real = real
+        self.stdin = real.stdin
+        self.killable = killable
+        self.calls = []
+
+    def wait(self, timeout=None):
+        if self.killable and "kill" in self.calls:
+            return self.real.wait(timeout)
+        raise subprocess.TimeoutExpired("claude", timeout)
+
+    def terminate(self):
+        self.calls.append("terminate")
+
+    def kill(self):
+        self.calls.append("kill")
+        if not self.killable:
+            raise OSError("access denied")
+        self.real.kill()
+
+
+@pytest.mark.parametrize("killable", [True, False])
+def test_close_kills_a_process_that_ignores_terminate_and_never_raises(fork, monkeypatch, killable):
+    monkeypatch.setattr(claude_code, "CLOSE_WAIT_S", 0.01)
+    session = fork()
+    real = session.process
+    session.process = StuckProcess(real, killable)
+    session.close()
+    assert session.process.calls == ["terminate", "kill"]
+    session.process = real
+
+
+def test_last_cost_reads_the_last_record_from_the_tail_and_survives_a_missing_file(tmp_path, monkeypatch):
+    monkeypatch.setattr(claude_code, "COST_TAIL_BYTES", 300)
+    path = write_jsonl(tmp_path / "s.jsonl", [
+        {"type": "cost-state", "totalCostUSD": 9.0}, {"type": "user", "text": "x" * 400},
+        {"type": "cost-state", "totalCostUSD": 1.5}, {"type": "cost-state", "totalCostUSD": 2.0}])
+    with path.open("ab") as data:
+        data.write(b'{"type":"cost-state",broken\n')
+    assert last_cost(path) == 2.0
+    old = write_jsonl(tmp_path / "old.jsonl", [{"type": "cost-state", "totalCostUSD": 9.0},
+                                               {"type": "user", "text": "x" * 400}])
+    assert last_cost(old) == 0.0
+    assert last_cost(tmp_path / "missing.jsonl") == 0.0
+    assert last_cost(tmp_path) == 0.0
+    assert last_cost(None) == 0.0
+
+
+def test_list_sessions_reads_project_folder_and_first_real_user_message(tmp_path):
+    projects = tmp_path / "projects"
+
+    def user(content, **extra):
+        return {"type": "user", "cwd": "C:\\work\\a", "message": {"role": "user", "content": content}, **extra}
+    wrapped = write_jsonl(projects / "C--work-a" / "s-wrapped.jsonl", [
+        {"type": "queue-operation", "operation": "enqueue"},
+        user("<command-name>/model</command-name>\n<command-args>haiku</command-args>"),
+        user("<local-command-caveat>Caveat: generated by local commands</local-command-caveat>"),
+        user("Base directory for this skill", isMeta=True),
+        user([{"type": "tool_result", "tool_use_id": "t1", "content": "ok"}]),
+        user("<system-reminder>\nLinked sessions now\n</system-reminder>"),
+        user([{"type": "text", "text": "<system-reminder>\nscratch folder\n</system-reminder>"},
+              {"type": "text", "text": "\ufeff<pasted_content id=\"1\">\nFix the  login\nbug</pasted_content>"}]),
+        user("second message")])
+    plain = write_jsonl(projects / "C--work-b" / "s-plain.jsonl", [
+        {"type": "user", "cwd": "C:\\work\\b", "message": {"role": "user", "content": "Plain question"}}])
+    write_jsonl(projects / "C--work-b" / "s-no-user.jsonl", [
+        {"type": "assistant", "cwd": "C:\\work\\b", "message": {"content": [{"type": "text", "text": "hi"}]}}])
+    write_jsonl(projects / "C--work-b" / "s-no-cwd.jsonl", [
+        {"type": "user", "message": {"role": "user", "content": "no folder"}}])
+    write_jsonl(projects / "C--work-b" / "s-late.jsonl", [
+        {"type": "attachment", "cwd": "C:\\work\\b"}] * 400 + [user("too late")])
+    write_jsonl(projects / "C--work-b" / "s-plain" / "subagents" / "agent-1.jsonl", [user("nested agent")])
+    os.utime(wrapped, (1_000_000, 1_000_000))
+    for path in projects.rglob("*.jsonl"):
+        if path not in (wrapped, plain):
+            os.utime(path, (3_000_000, 3_000_000))
+    os.utime(plain, (2_000_000, 2_000_000))
+    engine = ClaudeCodeEngine(projects_dir=projects, forks_file=tmp_path / "forks.txt")
+    sessions = engine.list_sessions()
+    assert [(s.engine, s.id, s.project_dir, s.title) for s in sessions] == [
+        ("claude", "s-plain", Path("C:\\work\\b"), "Plain question"),
+        ("claude", "s-wrapped", Path("C:\\work\\a"), "Fix the login bug")]
+    assert sessions[0].updated == datetime.fromtimestamp(2_000_000)
+    assert [s.id for s in engine.list_sessions(limit=1)] == ["s-plain"]
+
+
+def test_list_sessions_prefers_app_title_and_hides_own_forks(tmp_path):
+    projects = tmp_path / "projects"
+    write_jsonl(projects / "C--work" / "named.jsonl", [
+        {"type": "user", "cwd": "C:\\work", "message": {"role": "user", "content": "first message"}},
+        {"type": "custom-title", "customTitle": "Old name", "sessionId": "named"},
+        {"type": "custom-title", "customTitle": "Ревью \"PROJ-142\"", "sessionId": "named"}])
+    write_jsonl(projects / "C--work" / "fork-1.jsonl", [
+        {"type": "user", "cwd": "C:\\work", "message": {"role": "user", "content": "first message"}}])
+    engine = ClaudeCodeEngine(projects_dir=projects, forks_file=tmp_path / "forks.txt")
+    assert {s.id: s.title for s in engine.list_sessions()} == {"named": "Ревью \"PROJ-142\"",
+                                                                "fork-1": "first message"}
+    engine.remember_fork("fork-1")
+    assert [s.id for s in engine.list_sessions()] == ["named"]

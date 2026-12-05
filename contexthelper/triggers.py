@@ -1,0 +1,318 @@
+import re
+from dataclasses import dataclass
+from typing import Callable
+
+from contexthelper.transcript import ME, THEM, Utterance
+
+PASSIVE, ACTIVE = "passive", "active"
+ATTENTION, ASKED = "attention", "asked"
+ASK_WINDOW_S = 15.0
+ALERT_REPEAT_S = 60.0
+ME_TALK_WORDS = 3
+MIN_TERM_CHARS = 3
+IMMEDIATE_ACTIVATION = ("hotkey",)
+
+CYRILLIC = "а-яёіїєґ"
+CYRILLIC_VOWELS = "аяоёеэыиуюйьіїє"
+NAME_ENDINGS = {
+    "а": ("а", "ы", "и", "е", "у", "ой", "ою", "о"),
+    "я": ("я", "и", "е", "ю", "ей", "ею"),
+    "й": ("й", "я", "ю", "ем", "е", "і"),
+    "ь": ("ь", "я", "ю", "ем", "е"),
+}
+CONSONANT_ENDINGS = ("", "а", "у", "ом", "е", "ові")
+
+TICKET = re.compile(r"([A-Za-z][A-Za-z0-9]*)-(\d+)")
+IDENTIFIER_MARKS = re.compile(r"[._:#/]|[a-z][A-Z]|[A-Z]{2,}[a-z]|\(\)")
+IDENTIFIER_PART = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|\d+")
+IDENTIFIER_SEGMENTS = re.compile(r"[.:#/]+|\(\)")
+IDENTIFIER_GAP = r"[\s._:/#-]{0,2}"
+
+FILLERS = r"(?:(?:so|and|but|ok|okay|well|then|а|и|но|ну|так|і|але|то)[\s,]+){0,2}"
+QUESTION_WORDS = (
+    r"why|what\s+if|what\s+about|how|could\s+you|can\s+you|would\s+you|do\s+you|did\s+you|have\s+you|are\s+you"
+    r"|is\s+it|is\s+there"
+    r"|почему|зачем|как(?!\s+(?:раз|бы|будто|и|всегда|обычно|правило|минимум)(?!\w))|что\s+если|а\s+если|разве"
+    r"|неужели|чому|навіщо|як(?!\s+(?:і|завжди|правило)(?!\w))|що\s+якщо|а\s+якщо|чи|хіба")
+QUESTION = re.compile(rf"\?|(?<!\w)ли(?!\w)|(?:^|[.!?,;:—–])\s*{FILLERS}(?:{QUESTION_WORDS})(?![\w-])", re.I)
+NOT_QUESTION = re.compile(r"(?<!\w)так\s+как(?!\w)", re.I)
+
+
+@dataclass
+class ModeChange:
+    mode: str
+    reason: str
+
+
+@dataclass
+class Alert:
+    level: str
+    topic: str
+
+
+@dataclass
+class SendTurn:
+    text: str
+    reason: str
+
+
+@dataclass
+class ActivatedContext:
+    reason: str
+
+
+Action = ModeChange | Alert | SendTurn | ActivatedContext
+
+
+def is_question(text: str) -> bool:
+    return bool(QUESTION.search(NOT_QUESTION.sub(" ", text)))
+
+
+def word_count(text: str) -> int:
+    return len(text.split())
+
+
+def bounded(pattern: str) -> re.Pattern:
+    return re.compile(rf"(?<!\w)(?:{pattern})(?!\w)", re.I)
+
+
+def has_cyrillic(text: str) -> bool:
+    return bool(re.search(f"[{CYRILLIC}]", text, re.I))
+
+
+def name_pattern(name: str) -> str:
+    if not has_cyrillic(name):
+        return re.escape(name)
+    last = name[-1].lower()
+    if last in NAME_ENDINGS:
+        return re.escape(name[:-1]) + "(?:" + "|".join(NAME_ENDINGS[last]) + ")"
+    if last in CYRILLIC_VOWELS:
+        return re.escape(name)
+    return re.escape(name) + "(?:" + "|".join(CONSONANT_ENDINGS) + ")"
+
+
+def identifier_pattern(term: str) -> str:
+    return IDENTIFIER_GAP.join(re.escape(part.lower()) for part in IDENTIFIER_PART.findall(term))
+
+
+def word_pattern(word: str) -> str:
+    word = word.lower()
+    if re.fullmatch(f"[{CYRILLIC}]{{4,}}", word):
+        stem = word[:-1] if word[-1] in CYRILLIC_VOWELS else word
+        return re.escape(stem) + f"[{CYRILLIC}]{{0,3}}"
+    if re.fullmatch("[a-z]{3,}", word):
+        return re.escape(word) + "(?:e?s)?"
+    return re.escape(word)
+
+
+def term_patterns(term: str) -> list[str]:
+    term = term.strip()
+    if len(term) < MIN_TERM_CHARS:
+        return []
+    ticket = TICKET.fullmatch(term)
+    if ticket:
+        return [rf"{re.escape(ticket[1])}[\s_-]?{ticket[2]}"]
+    if IDENTIFIER_MARKS.search(term):
+        patterns = [identifier_pattern(term)]
+        patterns += [identifier_pattern(s) for s in IDENTIFIER_SEGMENTS.split(term)
+                     if s != term and len(IDENTIFIER_PART.findall(s)) >= 2]
+        return [p for p in dict.fromkeys(patterns) if p]
+    return [r"\s+".join(word_pattern(w) for w in term.split())]
+
+
+def compile_names(names: list[str]) -> list[tuple[str, re.Pattern]]:
+    return [(n.strip(), bounded(name_pattern(n.strip()))) for n in names if n.strip()]
+
+
+def compile_topics(topics: list[str]) -> list[tuple[str, re.Pattern]]:
+    compiled = []
+    for topic in dict.fromkeys(t.strip() for t in topics):
+        patterns = term_patterns(topic)
+        if patterns:
+            compiled.append((topic, bounded("|".join(patterns))))
+    return compiled
+
+
+def find(compiled: list[tuple[str, re.Pattern]], text: str) -> str | None:
+    return next((label for label, pattern in compiled if pattern.search(text)), None)
+
+
+def plain_block(utterances: list[Utterance]) -> str:
+    return "\n".join(f"[{u.speaker}] {u.text}" for u in utterances)
+
+
+class Triggers:
+    def __init__(self, settings, clock: Callable[[], float], topics: list[str] | None = None,
+                 format_block: Callable[[list[Utterance]], str] | None = None):
+        self.settings = settings
+        self.clock = clock
+        self.format_block = format_block or plain_block
+        self.names = compile_names(settings.my_names)
+        self.topics: list[tuple[str, re.Pattern]] = []
+        self.set_topics(settings.topics if topics is None else topics)
+        self.mode = PASSIVE
+        self.pending: list[Utterance] = []
+        self.in_flight = False
+        self.question = False
+        self.ask = False
+        self.activation: str | None = None
+        self.last_relevant = clock()
+        self.last_sent: float | None = None
+        self.speaking = {ME: False, THEM: False}
+        self.silent_since: dict[str, float | None] = {ME: None, THEM: None}
+        self.vad = {ME: False, THEM: False}
+        self.run_start: float | None = None
+        self.heard = 0
+        self.name_seen: tuple[str, float, int] | None = None
+        self.topic_seen: tuple[str, float, int] | None = None
+        self.alerted: dict[str, float] = {}
+
+    def set_topics(self, topics: list[str]) -> None:
+        self.topics = compile_topics(topics)
+
+    def on_utterance(self, utterance: Utterance) -> list[Action]:
+        now = self.clock()
+        speaker = utterance.speaker
+        if not self.vad.get(speaker) and not self.speaking.get(speaker):
+            self.silent_since[speaker] = now
+        question = is_question(utterance.text)
+        if speaker == ME:
+            actions = self.hear_me(utterance, now)
+        else:
+            actions = self.hear_them(utterance, question, now)
+        if self.mode == ACTIVE:
+            self.pending.append(utterance)
+            self.question = self.question or (speaker != ME and question)
+        return actions + self.evaluate(now)
+
+    def on_speech(self, speaker: str, active: bool, now: float | None = None) -> list[Action]:
+        now = self.clock() if now is None else now
+        self.vad[speaker] = True
+        if active and not self.speaking.get(speaker):
+            since = self.silent_since.get(speaker)
+            if speaker == THEM and (self.run_start is None or since is None or now - since >= self.settings.pause_s):
+                self.run_start = now
+        elif not active and self.speaking.get(speaker):
+            self.silent_since[speaker] = now
+        self.speaking[speaker] = active
+        return self.evaluate(now)
+
+    def on_tick(self, now: float | None = None) -> list[Action]:
+        now = self.clock() if now is None else now
+        actions = []
+        if self.mode == ACTIVE and now - self.last_relevant >= self.settings.passive_timeout_s:
+            actions += self.deactivate("timeout")
+        return actions + self.evaluate(now)
+
+    def on_hotkey_ask(self) -> list[Action]:
+        now = self.clock()
+        self.last_relevant = now
+        actions = self.activate("hotkey") if self.mode == PASSIVE else []
+        self.ask = True
+        return actions + self.evaluate(now)
+
+    def on_toggle_active(self) -> list[Action]:
+        now = self.clock()
+        if self.mode == ACTIVE:
+            return self.deactivate("hotkey")
+        self.last_relevant = now
+        return self.activate("hotkey") + self.evaluate(now)
+
+    def turn_finished(self) -> list[Action]:
+        self.in_flight = False
+        return self.evaluate(self.clock())
+
+    def hear_me(self, utterance: Utterance, now: float) -> list[Action]:
+        if word_count(utterance.text) < ME_TALK_WORDS:
+            return []
+        self.last_relevant = now
+        return self.activate("me") if self.mode == PASSIVE else []
+
+    def hear_them(self, utterance: Utterance, question: bool, now: float) -> list[Action]:
+        self.heard += 1
+        name, topic = find(self.names, utterance.text), find(self.topics, utterance.text)
+        actions = []
+        if name:
+            self.name_seen = (name, now, self.heard)
+        if topic:
+            self.topic_seen = (topic, now, self.heard)
+        if name or topic:
+            self.last_relevant = now
+            if self.mode == PASSIVE:
+                actions += self.activate("name" if name else "topic")
+        if question:
+            about = self.recent(self.topic_seen, now) or self.recent(self.name_seen, now)
+            if about:
+                self.name_seen = self.topic_seen = None
+                self.alerted[about.lower()] = now
+                return actions + [Alert(ASKED, about)]
+        about = topic or name
+        if about and self.alert_due(about, now):
+            actions.append(Alert(ATTENTION, about))
+        return actions
+
+    def recent(self, seen: tuple[str, float, int] | None, now: float) -> str | None:
+        if seen is None:
+            return None
+        what, at, heard = seen
+        return what if self.heard - heard <= 1 and now - at <= ASK_WINDOW_S else None
+
+    def alert_due(self, about: str, now: float) -> bool:
+        last = self.alerted.get(about.lower())
+        if last is not None and now - last < ALERT_REPEAT_S:
+            return False
+        self.alerted[about.lower()] = now
+        return True
+
+    def activate(self, reason: str) -> list[Action]:
+        self.mode = ACTIVE
+        self.pending, self.question = [], False
+        self.activation = reason
+        return [ModeChange(ACTIVE, reason)]
+
+    def deactivate(self, reason: str) -> list[Action]:
+        self.mode = PASSIVE
+        self.pending, self.question, self.ask, self.activation = [], False, False, None
+        return [ModeChange(PASSIVE, reason)]
+
+    def them_quiet(self, now: float, seconds: float) -> bool:
+        since = self.silent_since.get(THEM)
+        return not self.speaking.get(THEM) and (since is None or now - since >= seconds)
+
+    def monologue(self, now: float) -> bool:
+        if self.run_start is None:
+            return False
+        since = self.silent_since.get(THEM)
+        in_run = self.speaking.get(THEM) or (since is not None and now - since < self.settings.pause_s)
+        start = self.run_start if self.last_sent is None else max(self.run_start, self.last_sent)
+        return bool(in_run) and now - start >= self.settings.monologue_s
+
+    def turn_reason(self, now: float) -> str | None:
+        if self.ask:
+            return "hotkey"
+        words = sum(word_count(u.text) for u in self.pending if u.speaker != ME)
+        if not words:
+            return None
+        if self.question and self.them_quiet(now, self.settings.question_pause_s):
+            return "question"
+        if words >= self.settings.min_words and self.them_quiet(now, self.settings.pause_s):
+            return "pause"
+        if self.monologue(now):
+            return "monologue"
+        return None
+
+    def evaluate(self, now: float) -> list[Action]:
+        if self.mode != ACTIVE or self.in_flight:
+            return []
+        if self.activation is not None:
+            if (self.ask or self.activation in IMMEDIATE_ACTIVATION
+                    or self.them_quiet(now, self.settings.question_pause_s) or self.monologue(now)):
+                return [self.dispatch(ActivatedContext(self.activation), now)]
+            return []
+        reason = self.turn_reason(now)
+        return [self.dispatch(SendTurn(self.format_block(self.pending), reason), now)] if reason else []
+
+    def dispatch(self, action: Action, now: float) -> Action:
+        self.pending, self.question, self.ask, self.activation = [], False, False, None
+        self.in_flight, self.last_sent = True, now
+        return action

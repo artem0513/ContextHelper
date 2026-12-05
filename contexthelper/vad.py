@@ -65,6 +65,10 @@ class Segmenter:
         self.before = deque(maxlen=self.pad_frames)
         self.reset_chunk()
 
+    @property
+    def speaking(self) -> bool:
+        return bool(self.frames)
+
     def reset_chunk(self) -> None:
         self.frames, self.quiet = [], []
         self.start_frame = self.silence = 0

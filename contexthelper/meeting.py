@@ -1,0 +1,486 @@
+import json
+import logging
+import queue
+import re
+import threading
+import time
+import uuid
+from datetime import datetime
+from pathlib import Path
+from typing import Callable
+
+import numpy as np
+
+from contexthelper import prompts
+from contexthelper.audio_source import AudioSource
+from contexthelper.config import Settings
+from contexthelper.decisions import log_path
+from contexthelper.engine.base import (AgentEngine, AgentSession, EngineError, LimitInfo, LimitUpdate, SessionInfo,
+                                       TextDelta, TurnDone)
+from contexthelper.events import Event, EventBus
+from contexthelper.listener import Listener
+from contexthelper.stt.base import Recognizer
+from contexthelper.transcript import Transcript, Utterance
+from contexthelper.triggers import PASSIVE, ActivatedContext, Alert, ModeChange, SendTurn, Triggers
+from contexthelper.vad import Segmenter
+
+TICK_S = 0.25
+DRAIN_S = 60.0
+JOIN_S = 60.0
+NOT_FOR_ME_CONTEXT_S = 60.0
+MAX_PASSIVE_CHARS = 24000
+FILTERED_REASONS = ("pause", "question", "monologue")
+LANGUAGES = ("en", "ru")
+BAD_FILENAME = re.compile(r'[<>:"/\\|?*\x00-\x1f]+')
+STOP = object()
+log = logging.getLogger(__name__)
+
+
+def folder_name(name: str, when: datetime) -> str:
+    safe = BAD_FILENAME.sub("_", name).strip(" ._")[:60] or "meeting"
+    return f"{when:%Y-%m-%d_%H%M}_{safe}"
+
+
+def create_folder(root: Path, name: str, when: datetime) -> Path:
+    root.mkdir(parents=True, exist_ok=True)
+    base = folder_name(name, when)
+    for number in range(1, 1000):
+        folder = root / (base if number == 1 else f"{base}-{number}")
+        try:
+            folder.mkdir()
+            return folder
+        except FileExistsError:
+            continue
+    raise RuntimeError(f"cannot create a meeting folder in {root}")
+
+
+class Meeting:
+    def __init__(self, settings: Settings, bus: EventBus, engine: AgentEngine, recognizer: Recognizer,
+                 source: AudioSource, session: SessionInfo, name: str, role: str = "normal", language: str = "ru",
+                 color: str | None = None, clock: Callable[[], float] = time.monotonic,
+                 segmenter_factory: Callable[[], Segmenter] | None = None):
+        if language not in LANGUAGES:
+            raise ValueError(f"language must be one of {LANGUAGES}")
+        self.settings = settings
+        self.bus = bus
+        self.engine = engine
+        self.recognizer = recognizer
+        self.source = source
+        self.session_info = session
+        self.name = name
+        self.role = role
+        self.language = language
+        self.color = color
+        self.clock = clock
+        self.t0 = clock()
+        self.id = uuid.uuid4().hex[:12]
+        started = datetime.now()
+        self.folder_path = create_folder(Path(settings.meetings_dir), name, started)
+        self.transcript = Transcript(self.folder_path / "transcript.md", started,
+                                     f"{name} ({started:%Y-%m-%d %H:%M})")
+        self.triggers = Triggers(settings, self.now, format_block=self.transcript.block)
+        self.listener = Listener(recognizer, self.on_utterance, self.on_speech, self.on_error, segmenter_factory,
+                                 self.now, language, settings.my_names)
+        self.inbox: queue.Queue = queue.Queue()
+        self.jobs: queue.Queue = queue.Queue()
+        self.turn_lock = threading.Lock()
+        self.append_lock = threading.Lock()
+        self.file_lock = threading.Lock()
+        self.threads_lock = threading.Lock()
+        self.agent: AgentSession | None = None
+        self.rules_sent = False
+        self.glossary: dict[str, list[str]] = {key: [] for key in prompts.GLOSSARY_KEYS}
+        self.mode = PASSIVE
+        self.processed = 0
+        self.seen = 0
+        self.carry = ""
+        self.last_turn_text = ""
+        self.last_alert: tuple[Alert, float] | None = None
+        self.totals = {"turns": 0, "input_tokens": 0, "output_tokens": 0, "cache_read_tokens": 0,
+                       "cache_write_tokens": 0, "cost_usd": 0.0}
+        self.limit: LimitInfo | None = None
+        self.listening = False
+        self.finished = False
+        self.loop_thread: threading.Thread | None = None
+        self.worker_thread: threading.Thread | None = None
+
+    @property
+    def folder(self) -> Path:
+        return self.folder_path
+
+    def now(self) -> float:
+        return self.clock() - self.t0
+
+    def publish(self, kind: str, **data) -> None:
+        try:
+            self.bus.publish(Event(self.id, kind, data))
+        except Exception:
+            log.exception("event handler failed for %s", kind)
+
+    def status(self, text: str) -> None:
+        self.publish("status", text=text)
+
+    def prepare(self) -> bool:
+        if self.finished:
+            return False
+        self.ensure_threads()
+        self.status("preparing the brief")
+        reply = self.converse(prompts.prepare(self.name, self.language, self.decision_log()), "prepare",
+                              stream=False, rules=False)
+        if reply is None:
+            return False
+        self.rules_sent = True
+        self.glossary = prompts.parse_glossary(reply)
+        brief = prompts.without_glossary(reply)
+        brief_path = self.folder / "brief.md"
+        brief_path.write_text(brief + "\n", encoding="utf-8")
+        (self.folder / "glossary.json").write_text(json.dumps(self.glossary, ensure_ascii=False, indent=2) + "\n",
+                                                   encoding="utf-8")
+        self.inbox.put(("topics", self.topics()))
+        self.listener.set_keywords(self.keywords())
+        self.publish("brief", path=str(brief_path), text=brief, glossary=self.glossary)
+        return True
+
+    def start(self) -> None:
+        if self.finished or self.listening:
+            return
+        self.ensure_threads()
+        try:
+            self.source.start(self.id, self.on_audio, self.on_error)
+        except Exception as error:
+            self.publish("error", message=f"audio: {error}")
+            return
+        self.listening = True
+        self.status("listening")
+
+    def stop(self) -> None:
+        if not self.listening:
+            return
+        self.listening = False
+        try:
+            self.source.stop()
+        except Exception as error:
+            self.publish("error", message=f"audio: {error}")
+        self.listener.flush()
+        self.status("stopped")
+
+    def ask_now(self) -> None:
+        self.post(("ask",))
+
+    def toggle_active(self) -> None:
+        self.post(("toggle",))
+
+    def not_for_me(self) -> bool:
+        if self.last_alert is None:
+            return False
+        alert, at = self.last_alert
+        record = {"at": datetime.now().isoformat(timespec="seconds"), "meeting": self.name, "level": alert.level,
+                  "topic": alert.topic, "alert_at_s": round(at, 1), "mode": self.mode,
+                  "context": self.transcript.block(self.transcript.last_seconds(NOT_FOR_ME_CONTEXT_S))}
+        with self.file_lock, (self.folder / "false_alarms.jsonl").open("a", encoding="utf-8") as out:
+            out.write(json.dumps(record, ensure_ascii=False) + "\n")
+        self.status("recorded as not for me")
+        return True
+
+    def ask_hard(self) -> None:
+        if self.finished:
+            return
+        self.ensure_threads()
+        self.jobs.put(("hard", self.hard_job))
+
+    def set_language(self, language: str) -> None:
+        if language not in LANGUAGES:
+            raise ValueError(f"language must be one of {LANGUAGES}")
+        self.language = language
+        self.listener.set_language(language)
+        self.status(f"language: {language}")
+
+    def finish(self) -> str | None:
+        if self.finished:
+            return None
+        self.finished = True
+        self.stop()
+        if not self.listener.close(DRAIN_S):
+            self.publish("error", message="recognition did not finish in time; the summary may miss the last words")
+        if self.stop_threads():
+            text = self.write_summary()
+        else:
+            self.publish("error", message="agent: the running turn did not stop; no summary was written")
+            text = None
+        self.drop_agent(self.agent)
+        self.publish_usage()
+        self.status("finished")
+        return text
+
+    def on_audio(self, channel: str, audio: np.ndarray) -> None:
+        self.listener.feed(channel, audio)
+
+    def on_utterance(self, utterance: Utterance) -> None:
+        with self.append_lock:
+            index = self.transcript.append(utterance)
+            self.inbox.put(("utterance", index, utterance))
+        self.publish("utterance", speaker=utterance.speaker, text=utterance.text, start=utterance.start,
+                     end=utterance.end)
+
+    def on_speech(self, speaker: str, active: bool, at: float) -> None:
+        self.inbox.put(("speech", speaker, active, at))
+
+    def on_error(self, message: str) -> None:
+        self.publish("error", message=message)
+
+    def post(self, item: tuple) -> None:
+        if self.finished:
+            return
+        self.ensure_threads()
+        self.inbox.put(item)
+
+    def ensure_threads(self) -> None:
+        with self.threads_lock:
+            if self.loop_thread is None:
+                self.loop_thread = threading.Thread(target=self.loop, name=f"meeting-{self.id}", daemon=True)
+                self.loop_thread.start()
+            if self.worker_thread is None:
+                self.worker_thread = threading.Thread(target=self.work, name=f"agent-{self.id}", daemon=True)
+                self.worker_thread.start()
+
+    def stop_threads(self) -> bool:
+        with self.threads_lock:
+            loop_thread, worker_thread = self.loop_thread, self.worker_thread
+        if loop_thread is not None:
+            self.inbox.put(STOP)
+            loop_thread.join(JOIN_S)
+        if worker_thread is None:
+            return True
+        while True:
+            try:
+                self.jobs.get_nowait()
+            except queue.Empty:
+                break
+        self.jobs.put(None)
+        worker_thread.join(JOIN_S)
+        if worker_thread.is_alive():
+            self.publish("error", message="agent: the running turn did not finish in time; stopping it")
+            self.drop_agent(self.agent)
+            worker_thread.join(JOIN_S)
+        return not worker_thread.is_alive()
+
+    def loop(self) -> None:
+        while True:
+            try:
+                item = self.inbox.get(timeout=TICK_S)
+            except queue.Empty:
+                item = None
+            if item is STOP:
+                return
+            try:
+                if item is not None:
+                    self.handle(item)
+                self.apply(self.triggers.on_tick(self.now()))
+            except Exception as error:
+                log.exception("meeting loop")
+                self.publish("error", message=f"meeting: {error}")
+
+    def handle(self, item: tuple) -> None:
+        kind = item[0]
+        if kind == "utterance":
+            self.processed = max(self.processed, item[1] + 1)
+            self.apply(self.triggers.on_utterance(item[2]))
+        elif kind == "speech":
+            self.apply(self.triggers.on_speech(item[1], item[2], item[3]))
+        elif kind == "ask":
+            self.apply(self.triggers.on_hotkey_ask())
+        elif kind == "toggle":
+            self.apply(self.triggers.on_toggle_active())
+        elif kind == "turn_done":
+            self.apply(self.triggers.turn_finished())
+        elif kind == "topics":
+            self.triggers.set_topics(item[1])
+
+    def apply(self, actions: list) -> None:
+        for action in actions:
+            if isinstance(action, ModeChange):
+                self.mode = action.mode
+                self.publish("mode", mode=action.mode, reason=action.reason)
+            elif isinstance(action, Alert):
+                self.last_alert = (action, self.now())
+                self.publish("alert", level=action.level, topic=action.topic)
+            elif isinstance(action, SendTurn):
+                self.seen = self.processed
+                self.jobs.put(("turn", lambda a=action: self.turn_job(a.text, a.reason)))
+            elif isinstance(action, ActivatedContext):
+                block, passive = self.activation_parts()
+                self.jobs.put(("turn", lambda b=block, p=passive: self.activation_job(b, p)))
+
+    def activation_parts(self) -> tuple[str, str]:
+        items = self.transcript.utterances(0, self.processed)
+        start = max(self.seen, self.transcript.recent_start(self.settings.active_context_s, self.processed))
+        passive = self.transcript.block(items[self.seen:start])[-MAX_PASSIVE_CHARS:]
+        window = self.transcript.block(items[start:])
+        self.seen = self.processed
+        return window, passive
+
+    def work(self) -> None:
+        while True:
+            item = self.jobs.get()
+            if item is None:
+                return
+            kind, job = item
+            try:
+                job()
+            except Exception as error:
+                log.exception("agent job")
+                self.publish("error", message=f"agent: {error}")
+            finally:
+                if kind == "turn":
+                    self.inbox.put(("turn_done",))
+
+    def turn_job(self, text: str, reason: str) -> None:
+        text = "\n".join(part for part in (self.carry, text) if part)
+        self.carry = ""
+        if self.settings.filter_enabled and reason in FILTERED_REASONS and not self.relevant(text):
+            self.carry = text
+            self.status(f"skipped by the filter ({reason})")
+            return
+        self.last_turn_text = text
+        reply = self.converse(prompts.turn(text, reason), reason)
+        if reply is not None:
+            self.publish_hint(reply, reason)
+
+    def activation_job(self, block: str, passive: str) -> None:
+        block = "\n".join(part for part in (self.carry, block) if part)
+        self.carry = ""
+        summary = ""
+        if passive.strip():
+            try:
+                summary = self.engine.oneshot(prompts.passive_summary(passive), "filter").strip()
+            except Exception as error:
+                self.publish("error", message=f"summary of the passive part: {error}")
+        self.last_turn_text = block
+        reply = self.converse(prompts.activated(block, summary), "activated")
+        if reply is not None:
+            self.publish_hint(reply, "activated")
+
+    def hard_job(self) -> None:
+        text = self.last_turn_text or self.transcript.block(
+            self.transcript.last_seconds(self.settings.active_context_s))
+        if not text:
+            self.status("nothing to ask yet")
+            return
+        reply = self.converse(prompts.hard(text), "hard", role="hard")
+        if reply is not None:
+            self.publish_hint(reply, "hard")
+
+    def relevant(self, text: str) -> bool:
+        try:
+            answer = self.engine.oneshot(prompts.filter_check(text, self.settings.my_names, self.topics()), "filter")
+        except Exception as error:
+            self.publish("error", message=f"filter: {error}")
+            return True
+        return prompts.filter_passed(answer)
+
+    def converse(self, text: str, reason: str, stream: bool = True, role: str | None = None,
+                 rules: bool = True) -> str | None:
+        with self.turn_lock:
+            try:
+                agent = self.ensure_agent()
+            except Exception as error:
+                self.publish("error", message=f"agent: {error}")
+                return None
+            with_rules = rules and not self.rules_sent
+            if with_rules:
+                text = prompts.rules(self.language, self.decision_log()) + "\n\n" + text
+            self.publish("turn_started", chars=len(text), reason=reason)
+            reply = None
+            lost = False
+            try:
+                for event in agent.ask_once(text, role) if role else agent.send(text):
+                    if isinstance(event, TextDelta):
+                        if stream:
+                            self.publish("hint_delta", text=event.text, reason=reason)
+                    elif isinstance(event, TurnDone):
+                        reply = event.text
+                        self.add_usage(event)
+                    elif isinstance(event, LimitUpdate):
+                        self.limit = event.info
+                        self.publish_usage()
+                    elif isinstance(event, EngineError):
+                        self.publish("error", message=f"agent: {event.message}")
+                        lost = lost or event.fatal
+            except Exception as error:
+                self.publish("error", message=f"agent: {error}")
+            if lost and not role:
+                self.drop_agent(agent)
+                self.status("the agent session ended; the next turn forks it again")
+            if reply is not None and with_rules and not role and agent is self.agent:
+                self.rules_sent = True
+            return reply
+
+    def ensure_agent(self) -> AgentSession:
+        if self.agent is None:
+            self.status("forking the session")
+            self.agent = self.engine.fork(self.session_info, self.role)
+        return self.agent
+
+    def drop_agent(self, agent: AgentSession | None) -> None:
+        if agent is None:
+            return
+        if agent is self.agent:
+            self.agent = None
+            self.rules_sent = False
+        try:
+            agent.close()
+        except Exception as error:
+            self.publish("error", message=f"agent: {error}")
+
+    def add_usage(self, done: TurnDone) -> None:
+        usage = done.usage
+        self.totals["turns"] += 1
+        self.totals["input_tokens"] += usage.input_tokens
+        self.totals["output_tokens"] += usage.output_tokens
+        self.totals["cache_read_tokens"] += usage.cache_read_tokens
+        self.totals["cache_write_tokens"] += usage.cache_write_tokens
+        self.totals["cost_usd"] = round(self.totals["cost_usd"] + usage.cost_usd, 6)
+        if done.denied_tools:
+            self.status("denied: " + ", ".join(done.denied_tools))
+        self.publish_usage()
+
+    def usage(self) -> dict:
+        limit = self.limit
+        return {**self.totals,
+                "limit_kind": limit.kind if limit else None,
+                "limit_utilization": limit.utilization if limit else None,
+                "limit_resets_at": limit.resets_at.isoformat() if limit and limit.resets_at else None,
+                "limit_status": limit.status if limit else None}
+
+    def publish_usage(self) -> None:
+        payload = self.usage()
+        with self.file_lock:
+            (self.folder / "usage.json").write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+        self.publish("usage", **payload)
+
+    def publish_hint(self, reply: str, reason: str) -> None:
+        say, why, source = prompts.parse_hint(reply)
+        self.publish("hint", say=say, why=why, source=source, raw=reply, reason=reason)
+
+    def write_summary(self) -> str | None:
+        items = self.transcript.utterances()
+        if items:
+            text = self.converse(prompts.summary(self.transcript.block(items)), "summary", stream=False, rules=False)
+            if text is None:
+                return None
+        else:
+            text = "No speech was recorded."
+        path = self.folder / "summary.md"
+        path.write_text(text.strip() + "\n", encoding="utf-8")
+        self.publish("summary", path=str(path), text=text.strip())
+        return text.strip()
+
+    def decision_log(self) -> str:
+        return str(log_path(Path(self.session_info.project_dir)))
+
+    def topics(self) -> list[str]:
+        return list(dict.fromkeys(self.settings.topics + self.glossary["tickets"] + self.glossary["terms"]))
+
+    def keywords(self) -> list[str]:
+        return (self.settings.my_names + self.glossary["names"] + self.glossary["tickets"]
+                + self.glossary["terms"])

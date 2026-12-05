@@ -1,0 +1,111 @@
+import json
+from dataclasses import dataclass, field, fields
+from pathlib import Path
+
+HOME = Path.home() / ".contexthelper"
+SETTINGS_FILE = HOME / "settings.json"
+
+
+def default_names() -> list[str]:
+    return []
+
+
+def default_roles() -> dict[str, dict[str, str]]:
+    return {"claude": {"review": "opus", "normal": "sonnet", "filter": "haiku", "hard": "opus"}}
+
+
+def default_hotkeys() -> dict[str, str]:
+    return {"ask_now": "ctrl+alt+space", "toggle_active": "ctrl+alt+a"}
+
+
+@dataclass
+class Settings:
+    my_names: list[str] = field(default_factory=default_names)
+    topics: list[str] = field(default_factory=list)
+    pause_s: float = 1.7
+    question_pause_s: float = 1.0
+    min_words: int = 12
+    monologue_s: float = 45.0
+    passive_timeout_s: float = 240.0
+    active_context_s: float = 150.0
+    filter_enabled: bool = False
+    sound: bool = True
+    language: str = "ru"
+    roles: dict[str, dict[str, str]] = field(default_factory=default_roles)
+    meetings_dir: Path = HOME / "meetings"
+    hotkeys: dict[str, str] = field(default_factory=default_hotkeys)
+    path: Path = field(default=SETTINGS_FILE, repr=False, compare=False)
+
+    @classmethod
+    def load(cls, path: Path | None = None) -> "Settings":
+        path = Path(path or SETTINGS_FILE)
+        settings = cls(path=path)
+        if not path.exists():
+            return settings
+        try:
+            data = json.loads(path.read_text(encoding="utf-8-sig"))
+        except json.JSONDecodeError as error:
+            raise ValueError(f"{path}: {error}") from None
+        if not isinstance(data, dict):
+            raise ValueError(f"{path}: expected a JSON object")
+        for f in fields(cls):
+            if f.name != "path" and f.name in data:
+                try:
+                    setattr(settings, f.name, convert(getattr(settings, f.name), data[f.name]))
+                except (TypeError, ValueError) as error:
+                    raise ValueError(f"{path}: {f.name}: {error}") from None
+        return settings
+
+    def models(self, engine: str) -> dict[str, str]:
+        return dict(self.roles.get(engine, {}))
+
+    def to_dict(self) -> dict:
+        data = {f.name: getattr(self, f.name) for f in fields(self) if f.name != "path"}
+        data["meetings_dir"] = str(self.meetings_dir)
+        return data
+
+    def save(self, path: Path | None = None) -> Path:
+        self.path = Path(path or self.path)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.path.write_text(json.dumps(self.to_dict(), ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        return self.path
+
+
+def convert(default, value):
+    if isinstance(default, bool):
+        if not isinstance(value, bool):
+            raise TypeError("expected true or false")
+        return value
+    if isinstance(default, (int, float)):
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise TypeError("expected a number")
+        if isinstance(default, int) and value != int(value):
+            raise ValueError("expected a whole number")
+        return type(default)(value)
+    if isinstance(default, Path):
+        if not isinstance(value, str) or not value.strip():
+            raise TypeError("expected a folder path")
+        return Path(value).expanduser()
+    if isinstance(default, str):
+        if not isinstance(value, str):
+            raise TypeError("expected a string")
+        return value
+    if isinstance(default, list):
+        if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
+            raise TypeError("expected a list of strings")
+        return list(value)
+    if isinstance(default, dict):
+        if not isinstance(value, dict):
+            raise TypeError("expected an object")
+        return merge(default, value)
+    return value
+
+
+def merge(default: dict, value: dict) -> dict:
+    result = dict(default)
+    for key, item in value.items():
+        if isinstance(result.get(key), dict) and isinstance(item, dict):
+            result[key] = merge(result[key], item)
+        else:
+            result[key] = item
+    return result

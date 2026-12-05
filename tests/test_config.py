@@ -1,0 +1,73 @@
+import json
+from pathlib import Path
+
+import pytest
+
+from contexthelper import config
+from contexthelper.config import Settings
+
+
+def test_missing_file_gives_defaults(tmp_path):
+    settings = Settings.load(tmp_path / "settings.json")
+    assert settings.my_names == []
+    assert settings.topics == []
+    assert (settings.pause_s, settings.question_pause_s, settings.min_words, settings.monologue_s) == (1.7, 1.0, 12, 45)
+    assert (settings.passive_timeout_s, settings.active_context_s) == (240, 150)
+    assert settings.filter_enabled is False and settings.sound is True and settings.language == "ru"
+    assert settings.roles == config.default_roles()
+    assert set(next(iter(settings.roles.values()))) == {"review", "normal", "filter", "hard"}
+    assert settings.meetings_dir == Path.home() / ".contexthelper" / "meetings"
+    assert settings.hotkeys == {"ask_now": "ctrl+alt+space", "toggle_active": "ctrl+alt+a"}
+    assert settings.path == tmp_path / "settings.json"
+
+
+def test_partial_file_keeps_defaults_merges_dicts_and_ignores_unknown_keys(tmp_path):
+    engine = next(iter(config.default_roles()))
+    path = tmp_path / "settings.json"
+    path.write_text(json.dumps({"topics": ["PROJ-142"], "pause_s": 2, "min_words": 8, "filter_enabled": True,
+                                "meetings_dir": str(tmp_path / "m"), "unknown": 1,
+                                "roles": {engine: {"review": "custom"}, "other": {"normal": "x"}},
+                                "hotkeys": {"ask_now": "ctrl+shift+space"}}), encoding="utf-8")
+    settings = Settings.load(path)
+    assert settings.topics == ["PROJ-142"]
+    assert settings.pause_s == 2.0 and isinstance(settings.pause_s, float)
+    assert settings.min_words == 8 and settings.filter_enabled is True
+    assert settings.meetings_dir == tmp_path / "m"
+    assert settings.roles[engine] == {**config.default_roles()[engine], "review": "custom"}
+    assert settings.models("other") == {"normal": "x"} and settings.models("missing") == {}
+    assert settings.hotkeys == {"ask_now": "ctrl+shift+space", "toggle_active": "ctrl+alt+a"}
+    assert settings.my_names == config.default_names()
+    assert not hasattr(settings, "unknown")
+
+
+def test_save_and_load_round_trip(tmp_path):
+    settings = Settings(topics=["DB-7", "миграция"], language="en", sound=False, meetings_dir=tmp_path / "m")
+    path = settings.save(tmp_path / "sub" / "settings.json")
+    assert path == tmp_path / "sub" / "settings.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    assert "path" not in data and data["meetings_dir"] == str(tmp_path / "m") and data["topics"][1] == "миграция"
+    loaded = Settings.load(path)
+    assert loaded == settings
+    loaded.pause_s = 2.5
+    loaded.save()
+    assert Settings.load(path).pause_s == 2.5
+
+
+def test_defaults_are_not_shared_between_instances():
+    first, second = Settings(), Settings()
+    first.my_names.append("X")
+    first.roles[next(iter(first.roles))]["review"] = "changed"
+    assert second.my_names == config.default_names() and second.roles == config.default_roles()
+
+
+@pytest.mark.parametrize("content, key", [
+    ("{not json", ""), ("[1, 2]", ""), ('{"pause_s": "slow"}', "pause_s"), ('{"min_words": 2.5}', "min_words"),
+    ('{"sound": 1}', "sound"), ('{"my_names": ["a", 1]}', "my_names"), ('{"roles": []}', "roles"),
+    ('{"pause_s": true}', "pause_s"), ('{"meetings_dir": ""}', "meetings_dir"),
+])
+def test_invalid_file_is_reported_with_the_path(tmp_path, content, key):
+    path = tmp_path / "settings.json"
+    path.write_text(content, encoding="utf-8")
+    with pytest.raises(ValueError) as error:
+        Settings.load(path)
+    assert str(path) in str(error.value) and key in str(error.value)

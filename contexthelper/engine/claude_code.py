@@ -1,0 +1,374 @@
+import itertools
+import json
+import os
+import queue
+import re
+import shutil
+import subprocess
+import tempfile
+import threading
+import uuid
+from collections import deque
+from datetime import datetime
+from pathlib import Path
+from typing import Iterator
+
+from contexthelper.engine.base import (AgentEvent, EngineError, LimitInfo, LimitUpdate, SessionInfo, TextDelta,
+                                       TurnDone, Usage)
+
+DEFAULT_MODELS = {"review": "opus", "normal": "sonnet", "filter": "haiku", "hard": "opus"}
+STREAM_JSON = ["--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
+               "--include-partial-messages"]
+READ_ONLY_TOOLS = ["--tools", "Read,Grep,Glob,Bash",
+                   "--allowedTools", "Read", "Grep", "Glob", "Bash(git diff:*)", "Bash(git log:*)",
+                   "Bash(git show:*)", "Bash(git blame:*)",
+                   "--disallowedTools", "Write", "Edit", "NotebookEdit", "Bash(git *--output*)",
+                   "Bash(git *--ext-diff*)", "Bash(git *--no-index*)", "Bash(git *--contents*)",
+                   "Read(~/.contexthelper/**)", "Read(~/.ssh/**)", "Read(~/.claude/**)", "Read(//**/.env)",
+                   "Read(//**/*.env)", "Read(//**/.env.*)", "Read(//**/secrets.*)",
+                   "--permission-mode", "dontAsk", "--permission-prompts", "none"]
+NO_HOOKS_NO_MCP = ["--setting-sources", "user", "--settings", '{"disableAllHooks": true}', "--strict-mcp-config",
+                   "--mcp-config", '{"mcpServers":{}}']
+SUBSCRIPTION_ONLY_UNSET = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "CLAUDE_CODE_USE_BEDROCK",
+                           "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY", "OPENAI_API_KEY")
+SESSION_LIMIT = 50
+SCAN_LINES = 300
+TITLE_CHARS = 200
+WRAPPERS = ("<command-", "<local-command-", "<task-notification>", "<bash-", "<user-prompt-submit-hook>",
+            "[Request interrupted", "Caveat:")
+REMINDER = re.compile(r"<system-reminder>.*?</system-reminder>", re.DOTALL)
+TAG = re.compile(r"<[^<>\n]+>")
+COST_STATE = b'{"type":"cost-state"'
+CUSTOM_TITLE = re.compile(rb'"type":"custom-title","customTitle":("(?:[^"\\]|\\.)*")')
+TITLE_TAIL_BYTES = 262144
+COST_TAIL_BYTES = 2 * 1024 * 1024
+FORKS_FILE = Path.home() / ".contexthelper" / "forks.txt"
+CLOSE_WAIT_S = 5
+IDLE_TIMEOUT_S = 180
+ONESHOT_TIMEOUT_S = 600
+STDERR_LINES = 20
+ERROR_CHARS = 500
+NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+
+def find_claude() -> str:
+    return shutil.which("claude") or str(Path.home() / ".local" / "bin" / "claude.exe")
+
+
+def subscription_env() -> dict[str, str]:
+    env = dict(os.environ)
+    for name in SUBSCRIPTION_ONLY_UNSET:
+        env.pop(name, None)
+    return env
+
+
+def user_title(record: dict) -> str | None:
+    if record.get("type") != "user" or record.get("isMeta") or record.get("isSidechain"):
+        return None
+    content = (record.get("message") or {}).get("content")
+    if isinstance(content, str):
+        parts = [content]
+    else:
+        parts = [part.get("text", "") for part in content or []
+                 if isinstance(part, dict) and part.get("type") == "text"]
+    for part in parts:
+        text = REMINDER.sub(" ", part).replace("﻿", "").strip()
+        if text.startswith(WRAPPERS):
+            continue
+        title = " ".join(TAG.sub(" ", text).split())[:TITLE_CHARS]
+        if title:
+            return title
+    return None
+
+
+def session_start(path: Path) -> tuple[str, str] | None:
+    cwd = title = None
+    try:
+        with path.open(encoding="utf-8", errors="replace") as lines:
+            for line in itertools.islice(lines, SCAN_LINES):
+                if '"cwd"' not in line:
+                    continue
+                try:
+                    record = json.loads(line)
+                except ValueError:
+                    continue
+                cwd = cwd or record.get("cwd")
+                title = title or user_title(record)
+                if cwd and title:
+                    return cwd, title
+    except OSError:
+        return None
+    return None
+
+
+def custom_title(path: Path) -> str | None:
+    try:
+        with path.open("rb") as data:
+            data.seek(max(0, path.stat().st_size - TITLE_TAIL_BYTES))
+            found = CUSTOM_TITLE.findall(data.read())
+    except OSError:
+        return None
+    if not found:
+        return None
+    try:
+        return json.loads(found[-1]).strip() or None
+    except ValueError:
+        return None
+
+
+def last_cost(path: Path | None) -> float:
+    if not path:
+        return 0.0
+    try:
+        with path.open("rb") as data:
+            data.seek(max(0, path.stat().st_size - COST_TAIL_BYTES))
+            lines = data.read().splitlines()
+    except OSError:
+        return 0.0
+    for line in reversed(lines):
+        if line.startswith(COST_STATE):
+            try:
+                return float(json.loads(line).get("totalCostUSD") or 0)
+            except ValueError:
+                continue
+    return 0.0
+
+
+def parse_limit(info: dict) -> LimitInfo:
+    resets = info.get("resetsAt")
+    return LimitInfo(info.get("rateLimitType", ""), info.get("utilization"),
+                     datetime.fromtimestamp(resets) if resets else None, info.get("status", ""))
+
+
+def error_text(result: dict) -> str:
+    errors = "; ".join(str(error) for error in result.get("errors") or [])
+    return str(result.get("result") or errors or result.get("subtype") or "claude reported an error")
+
+
+class ClaudeCodeEngine:
+    name = "claude"
+
+    def __init__(self, models: dict[str, str] | None = None, executable: str | None = None,
+                 projects_dir: Path | None = None, forks_file: Path | None = None,
+                 idle_timeout_s: float = IDLE_TIMEOUT_S):
+        self.models = {**DEFAULT_MODELS, **(models or {})}
+        self.command = [executable or find_claude()]
+        self.projects_dir = Path(projects_dir) if projects_dir else Path.home() / ".claude" / "projects"
+        self.forks_file = Path(forks_file) if forks_file else FORKS_FILE
+        self.idle_timeout_s = idle_timeout_s
+
+    def own_forks(self) -> set[str]:
+        try:
+            return set(self.forks_file.read_text(encoding="utf-8").split())
+        except OSError:
+            return set()
+
+    def remember_fork(self, session_id: str) -> None:
+        self.forks_file.parent.mkdir(parents=True, exist_ok=True)
+        with self.forks_file.open("a", encoding="utf-8") as forks:
+            forks.write(session_id + "\n")
+
+    def session_file(self, session_id: str) -> Path | None:
+        return next(self.projects_dir.glob(f"*/{session_id}.jsonl"), None)
+
+    def list_sessions(self, limit: int = SESSION_LIMIT) -> list[SessionInfo]:
+        stamped = []
+        for path in self.projects_dir.glob("*/*.jsonl"):
+            try:
+                stamped.append((path.stat().st_mtime, path))
+            except OSError:
+                continue
+        sessions = []
+        forks = self.own_forks()
+        for mtime, path in sorted(stamped, reverse=True):
+            if path.stem in forks:
+                continue
+            found = session_start(path)
+            if found:
+                sessions.append(SessionInfo(self.name, path.stem, Path(found[0]), custom_title(path) or found[1],
+                                            datetime.fromtimestamp(mtime)))
+                if len(sessions) >= limit:
+                    break
+        return sessions
+
+    def fork(self, session: SessionInfo, role: str) -> "ClaudeCodeSession":
+        return ClaudeCodeSession(self, session.id, Path(session.project_dir), role)
+
+    def oneshot(self, prompt: str, role: str) -> str:
+        args = self.command + ["-p", "--model", self.models[role], "--no-session-persistence", "--tools", "",
+                               *NO_HOOKS_NO_MCP, "--output-format", "json"]
+        with tempfile.TemporaryDirectory(prefix="contexthelper-oneshot-", ignore_cleanup_errors=True) as neutral:
+            try:
+                done = subprocess.run(args, cwd=neutral, input=prompt, capture_output=True, encoding="utf-8",
+                                      errors="replace", creationflags=NO_WINDOW, env=subscription_env(),
+                                      timeout=ONESHOT_TIMEOUT_S)
+            except subprocess.TimeoutExpired:
+                raise RuntimeError(f"claude did not answer within {ONESHOT_TIMEOUT_S} s") from None
+        lines = done.stdout.strip().splitlines()
+        try:
+            result = json.loads(lines[-1])
+        except (IndexError, ValueError):
+            detail = done.stderr.strip()[-ERROR_CHARS:]
+            raise RuntimeError(f"claude exited (code {done.returncode}): {detail}") from None
+        if result.get("is_error") or result.get("subtype") != "success":
+            raise RuntimeError(error_text(result))
+        return result.get("result") or ""
+
+
+class ClaudeCodeSession:
+    def __init__(self, engine: ClaudeCodeEngine, source_id: str, project_dir: Path, role: str, persist: bool = True):
+        self.engine = engine
+        self.source_id = source_id
+        self.project_dir = project_dir
+        self.id = str(uuid.uuid4())
+        self.model = engine.models[role]
+        self.cost = last_cost(engine.session_file(source_id))
+        self.turns = 0
+        self.partial = False
+        self.busy = False
+        self.dead = False
+        self.stale = 0
+        self.lock = threading.Lock()
+        self.events = queue.Queue()
+        self.stderr = deque(maxlen=STDERR_LINES)
+        args = engine.command + ["-p", "--resume", source_id, "--fork-session", "--session-id", self.id,
+                                 "--model", self.model, *STREAM_JSON, *READ_ONLY_TOOLS, *NO_HOOKS_NO_MCP]
+        if persist:
+            engine.remember_fork(self.id)
+        else:
+            args.append("--no-session-persistence")
+        self.process = subprocess.Popen(args, cwd=project_dir, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                        stderr=subprocess.PIPE, encoding="utf-8", errors="replace",
+                                        creationflags=NO_WINDOW, env=subscription_env())
+        threading.Thread(target=self.read_stdout, daemon=True).start()
+        self.stderr_reader = threading.Thread(target=self.read_stderr, daemon=True)
+        self.stderr_reader.start()
+
+    def read_stdout(self) -> None:
+        for line in self.process.stdout:
+            if line.startswith("{"):
+                try:
+                    self.events.put(json.loads(line))
+                except ValueError:
+                    continue
+        self.events.put(None)
+
+    def read_stderr(self) -> None:
+        for line in self.process.stderr:
+            if line.strip():
+                self.stderr.append(line.strip())
+
+    def write(self, text: str) -> None:
+        line = json.dumps({"type": "user", "message": {"role": "user", "content": text}}) + "\n"
+        try:
+            self.process.stdin.write(line)
+            self.process.stdin.flush()
+        except (OSError, ValueError):
+            return
+
+    def send(self, text: str) -> Iterator[AgentEvent]:
+        with self.lock:
+            if self.busy:
+                raise RuntimeError("a turn is already running in this session")
+            self.busy = True
+        done = False
+        try:
+            if self.dead:
+                done = True
+                yield self.exit_error()
+                return
+            self.write(text)
+            while not done:
+                try:
+                    event = self.events.get(timeout=self.engine.idle_timeout_s)
+                except queue.Empty:
+                    done = self.dead = True
+                    self.end_process()
+                    yield EngineError(f"claude sent nothing for {self.engine.idle_timeout_s:g} s; the session was "
+                                      "stopped", fatal=True)
+                    break
+                if event is None:
+                    done = self.dead = True
+                    yield self.exit_error()
+                elif self.stale:
+                    if event.get("type") == "result":
+                        self.stale -= 1
+                else:
+                    for item in self.parse(event):
+                        done = done or isinstance(item, (TurnDone, EngineError))
+                        yield item
+        finally:
+            if not done:
+                self.stale += 1
+            self.busy = False
+
+    def parse(self, event: dict) -> Iterator[AgentEvent]:
+        kind = event.get("type")
+        if event.get("parent_tool_use_id"):
+            return
+        if kind == "system" and event.get("subtype") == "init":
+            self.id = event.get("session_id") or self.id
+            self.model = event.get("model") or self.model
+        elif kind == "stream_event":
+            self.partial = True
+            data = event.get("event") or {}
+            delta = data.get("delta") or {}
+            if data.get("type") == "content_block_delta" and delta.get("type") == "text_delta" and delta.get("text"):
+                yield TextDelta(delta["text"])
+        elif kind == "assistant" and not self.partial:
+            for block in (event.get("message") or {}).get("content") or []:
+                if block.get("type") == "text" and block.get("text"):
+                    yield TextDelta(block["text"])
+        elif kind == "rate_limit_event":
+            yield LimitUpdate(parse_limit(event.get("rate_limit_info") or {}))
+        elif kind == "result":
+            yield self.finish(event)
+
+    def finish(self, result: dict) -> AgentEvent:
+        total = float(result.get("total_cost_usd") or 0)
+        cost, self.cost = max(total - self.cost, 0.0), max(total, self.cost)
+        if result.get("is_error") or result.get("subtype") != "success":
+            return EngineError(error_text(result))
+        self.turns += 1
+        usage = result.get("usage") or {}
+        return TurnDone(result.get("result") or "",
+                        Usage(usage.get("input_tokens", 0), usage.get("output_tokens", 0),
+                              usage.get("cache_read_input_tokens", 0), usage.get("cache_creation_input_tokens", 0),
+                              cost, self.model),
+                        [denial.get("tool_name", "") for denial in result.get("permission_denials") or []])
+
+    def exit_error(self) -> EngineError:
+        try:
+            code = self.process.wait(CLOSE_WAIT_S)
+        except subprocess.TimeoutExpired:
+            code = None
+        self.stderr_reader.join(CLOSE_WAIT_S)
+        detail = " | ".join(self.stderr)[-ERROR_CHARS:]
+        return EngineError(f"claude exited (code {code})" + (f": {detail}" if detail else ""), fatal=True)
+
+    def ask_once(self, text: str, role: str) -> Iterator[AgentEvent]:
+        source = self.id if self.turns else self.source_id
+        child = ClaudeCodeSession(self.engine, source, self.project_dir, role, persist=False)
+        try:
+            yield from child.send(text)
+        finally:
+            child.close()
+
+    def end_process(self) -> None:
+        for stop in (self.process.terminate, self.process.kill):
+            try:
+                stop()
+                self.process.wait(CLOSE_WAIT_S)
+                return
+            except (OSError, subprocess.TimeoutExpired):
+                continue
+
+    def close(self) -> None:
+        try:
+            self.process.stdin.close()
+        except (OSError, ValueError):
+            pass
+        try:
+            self.process.wait(CLOSE_WAIT_S)
+        except subprocess.TimeoutExpired:
+            self.end_process()
