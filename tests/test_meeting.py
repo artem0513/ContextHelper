@@ -350,7 +350,7 @@ def test_first_turn_without_prepare_forks_lazily_and_carries_the_rules(tmp_path)
 
 def test_audio_feed_end_to_end_with_a_recognition_error(tmp_path):
     recognizer = ScriptedRecognizer(them=["Artem, why two retries?"], me=["I can explain that part"], fail={1})
-    meeting, engine, events, clock = build(tmp_path, recognizer=recognizer, language="ru")
+    meeting, engine, events, clock = build(tmp_path, recognizer=recognizer, language="auto")
     meeting.prepare()
     meeting.start()
     them = np.concatenate([silence(0.5), tone(1.5), silence(1.0), tone(2.0), silence(3.0)])
@@ -362,15 +362,12 @@ def test_audio_feed_end_to_end_with_a_recognition_error(tmp_path):
     assert events.of("error") == [{"message": "recognition (them): HTTP 500"}]
     assert events.of("alert") == [{"level": "asked", "topic": "Artem"}]
     assert recognizer.calls[1]["language"] is None and "PROJ-142" in recognizer.calls[1]["keywords"]
-    meeting.set_language("en")
     me = np.concatenate([tone(1.5, ME_LEVEL), silence(1.0)])
     for start in range(0, len(me), block):
         clock.advance(0.1)
         meeting.on_audio("me", me[start:start + block])
     assert wait_for(lambda: len(events.of("utterance")) == 2)
-    assert recognizer.calls[-1]["language"] == "en" and events.of("utterance")[-1]["speaker"] == "me"
-    with pytest.raises(ValueError):
-        meeting.set_language("de")
+    assert recognizer.calls[-1]["language"] is None and events.of("utterance")[-1]["speaker"] == "me"
     meeting.finish()
 
 
@@ -398,6 +395,15 @@ def test_meeting_folders_are_named_by_time_and_safe_name(tmp_path):
     second.finish()
 
 
-def test_unknown_language_is_rejected(tmp_path):
-    with pytest.raises(ValueError):
-        build(tmp_path, language="de")
+@pytest.mark.parametrize("language, expected", [("en", "en"), ("auto", "auto"), ("ru", "auto"), ("de", "auto")])
+def test_only_english_pins_the_language_everything_else_is_automatic(tmp_path, language, expected):
+    recognizer = ScriptedRecognizer(them=["Hello"])
+    meeting, engine, events, clock = build(tmp_path, recognizer=recognizer, language=language)
+    assert (meeting.language, meeting.listener.language) == (expected, expected)
+    them = np.concatenate([tone(1.5), silence(1.0)])
+    for start in range(0, len(them), SAMPLE_RATE // 10):
+        clock.advance(0.1)
+        meeting.on_audio("them", them[start:start + SAMPLE_RATE // 10])
+    assert wait_for(lambda: events.of("utterance"))
+    assert recognizer.calls[0]["language"] == (expected if expected == "en" else None)
+    meeting.finish()

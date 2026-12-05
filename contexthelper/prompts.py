@@ -2,8 +2,9 @@ import json
 import re
 
 DEFAULT_DECISION_LOG = ".contexthelper/decisions.md"
-CALL_LANGUAGES = {"en": "English", "ru": "Russian or Ukrainian, with English technical terms"}
-BRIEF_LANGUAGES = {"en": "English", "ru": "Russian"}
+CALL_LANGUAGES = {"en": "English",
+                  "auto": "Russian, Ukrainian or English (it may switch between them), with English technical terms"}
+BRIEF_LANGUAGES = {"en": "English", "auto": "Russian"}
 REASONS = {
     "pause": "the other side paused",
     "question": "a question was asked",
@@ -19,7 +20,7 @@ EDGE_MARKS = " \t\"'«»“”*`"
 
 
 def rules(language_mode: str, decision_log: str = DEFAULT_DECISION_LOG) -> str:
-    language = CALL_LANGUAGES.get(language_mode, CALL_LANGUAGES["ru"])
+    language = CALL_LANGUAGES.get(language_mode, CALL_LANGUAGES["auto"])
     return f"""Meeting rules (they apply to every message from now on):
 - You are a read-only copy of the owner's working session. Use only the file search and read tools and the commands git diff, git log, git show and git blame. Never edit, create or delete files, never commit, never run any other command, and never contact anything outside (no messages, tickets or web requests).
 - Run each git command on its own, from the project folder: plain `git diff ...`, `git log ...`, `git show ...` or `git blame ...`, one command per call, without -C, cd, pipes, redirection or chaining with ; && ||. Anything else is refused.
@@ -40,7 +41,7 @@ SOURCE: log | code | none
 
 
 def prepare(meeting_name: str, language_mode: str, decision_log: str = DEFAULT_DECISION_LOG) -> str:
-    language = BRIEF_LANGUAGES.get(language_mode, BRIEF_LANGUAGES["ru"])
+    language = BRIEF_LANGUAGES.get(language_mode, BRIEF_LANGUAGES["auto"])
     return f"""The owner is about to join a live call: "{meeting_name}". This is a read-only copy of their working session; during the call you will prompt them with what to say.
 
 First write a cheat sheet in {language} for every ticket in progress in this session:

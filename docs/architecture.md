@@ -13,8 +13,12 @@ from `contexthelper/engine/base.py` and never names Claude, Codex, models or CLI
 
 ## Flow
 audio source → per channel ("me" = mic, "them" = system sound) → VAD segmenter (cut on pauses) →
-recognizer (language mode, glossary keywords, tail of the previous chunk as prompt) → transcript →
+recognizer (glossary keywords, tail of the previous chunk as prompt) → transcript →
 trigger engine → at most one agent turn at a time per meeting → hint in the window.
+
+The recognizer gets no language, so it detects the language of each phrase and a call can switch between
+Russian, Ukrainian and English. There is no language choice in the window; only `language` in the settings
+can pin English (`"en"`; default `"auto"`; an old `"ru"` reads as `"auto"`).
 
 ## Agent engine contract (`engine/base.py`)
 - `list_sessions()` → `SessionInfo(engine, id, project_dir, title, updated)` for the picker.
@@ -73,7 +77,7 @@ SOURCE: log | code | none
 
 ## Files
 - Settings: `%USERPROFILE%\.contexthelper\settings.json` (all numbers above, names, topics, role mapping,
-  sound, hotkeys). Secrets: `%USERPROFILE%\.contexthelper\secrets.env`.
+  sound, hotkeys, language). Secrets: `%USERPROFILE%\.contexthelper\secrets.env`.
 - Meeting folder: `%USERPROFILE%\.contexthelper\meetings\<yyyy-mm-dd_hhmm>_<name>\` with `transcript.md`,
   `brief.md`, `glossary.json`, `summary.md`, `usage.json`, `false_alarms.jsonl`.
 - The summary is never written into the working session: it goes to the clipboard and to `summary.md`.

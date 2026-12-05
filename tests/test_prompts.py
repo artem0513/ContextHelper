@@ -65,8 +65,10 @@ def test_prepare_states_the_brief_glossary_and_meeting_rules():
         assert part in text
     order = [text.index(p) for p in ("1. the decision log", "2. `git show", "3. the current code", "4. `git blame`")]
     assert order == sorted(order)
-    assert "cheat sheet in Russian" in prompts.prepare("Daily", "ru")
-    assert prompts.DEFAULT_DECISION_LOG in prompts.prepare("Daily", "ru")
+    assert "cheat sheet in Russian" in prompts.prepare("Daily", "auto")
+    assert prompts.DEFAULT_DECISION_LOG in prompts.prepare("Daily", "auto")
+    assert "The call is in English." in prompts.rules("en")
+    assert "Russian, Ukrainian or English (it may switch between them)" in prompts.rules("auto")
 
 
 def test_turn_activated_and_hard_carry_the_transcript():
@@ -99,7 +101,7 @@ def test_summary_prompt_has_the_sections_and_the_full_transcript():
 
 
 def test_prompts_are_engine_neutral():
-    texts = [prompts.prepare("x", "en"), prompts.prepare("x", "ru"), prompts.turn("a", "pause"),
+    texts = [prompts.prepare("x", "en"), prompts.prepare("x", "auto"), prompts.turn("a", "pause"),
              prompts.activated("a", "b"), prompts.passive_summary("a"), prompts.filter_check("a"),
              prompts.summary("a"), prompts.hard("a")]
     for text in texts:

@@ -13,7 +13,7 @@ def test_missing_file_gives_defaults(tmp_path):
     assert settings.topics == []
     assert (settings.pause_s, settings.question_pause_s, settings.min_words, settings.monologue_s) == (1.7, 1.0, 12, 45)
     assert (settings.passive_timeout_s, settings.active_context_s) == (240, 150)
-    assert settings.filter_enabled is False and settings.sound is True and settings.language == "ru"
+    assert settings.filter_enabled is False and settings.sound is True and settings.language == "auto"
     assert settings.roles == config.default_roles()
     assert set(next(iter(settings.roles.values()))) == {"review", "normal", "filter", "hard"}
     assert settings.meetings_dir == Path.home() / ".contexthelper" / "meetings"
@@ -53,6 +53,16 @@ def test_save_and_load_round_trip(tmp_path):
     assert Settings.load(path).pause_s == 2.5
 
 
+@pytest.mark.parametrize("value, expected", [("auto", "auto"), ("en", "en"), ("ru", "auto")])
+def test_language_is_auto_or_english_and_the_old_ru_means_auto(tmp_path, value, expected):
+    path = tmp_path / "settings.json"
+    path.write_text(json.dumps({"language": value, "sound": False}), encoding="utf-8")
+    settings = Settings.load(path)
+    assert settings.language == expected and settings.sound is False
+    settings.save()
+    assert json.loads(path.read_text(encoding="utf-8"))["language"] == expected
+
+
 def test_defaults_are_not_shared_between_instances():
     first, second = Settings(), Settings()
     first.my_names.append("X")
@@ -63,7 +73,8 @@ def test_defaults_are_not_shared_between_instances():
 @pytest.mark.parametrize("content, key", [
     ("{not json", ""), ("[1, 2]", ""), ('{"pause_s": "slow"}', "pause_s"), ('{"min_words": 2.5}', "min_words"),
     ('{"sound": 1}', "sound"), ('{"my_names": ["a", 1]}', "my_names"), ('{"roles": []}', "roles"),
-    ('{"pause_s": true}', "pause_s"), ('{"meetings_dir": ""}', "meetings_dir"),
+    ('{"pause_s": true}', "pause_s"), ('{"meetings_dir": ""}', "meetings_dir"), ('{"language": "de"}', "language"),
+    ('{"language": 1}', "language"),
 ])
 def test_invalid_file_is_reported_with_the_path(tmp_path, content, key):
     path = tmp_path / "settings.json"

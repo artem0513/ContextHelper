@@ -49,7 +49,7 @@ class Listener:
     def __init__(self, recognizer: Recognizer, on_utterance: Callable[[Utterance], None],
                  on_speech: Callable[[str, bool, float], None], on_error: Callable[[str], None],
                  segmenter_factory: Callable[[], Segmenter] | None = None, clock: Callable[[], float] = time.monotonic,
-                 language: str = "ru", keywords=()):
+                 language: str = "auto", keywords=()):
         self.recognizer = recognizer
         self.on_utterance = on_utterance
         self.on_speech = on_speech
@@ -63,9 +63,6 @@ class Listener:
         self.idle = threading.Condition()
         self.busy = 0
         self.closed = False
-
-    def set_language(self, mode: str) -> None:
-        self.language = mode
 
     def set_keywords(self, words) -> None:
         self.keywords = clean_keywords(words)

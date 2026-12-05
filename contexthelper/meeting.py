@@ -30,7 +30,6 @@ JOIN_S = 60.0
 NOT_FOR_ME_CONTEXT_S = 60.0
 MAX_PASSIVE_CHARS = 24000
 FILTERED_REASONS = ("pause", "question", "monologue")
-LANGUAGES = ("en", "ru")
 BAD_FILENAME = re.compile(r'[<>:"/\\|?*\x00-\x1f]+')
 STOP = object()
 log = logging.getLogger(__name__)
@@ -56,11 +55,9 @@ def create_folder(root: Path, name: str, when: datetime) -> Path:
 
 class Meeting:
     def __init__(self, settings: Settings, bus: EventBus, engine: AgentEngine, recognizer: Recognizer,
-                 source: AudioSource, session: SessionInfo, name: str, role: str = "normal", language: str = "ru",
+                 source: AudioSource, session: SessionInfo, name: str, role: str = "normal", language: str = "auto",
                  color: str | None = None, clock: Callable[[], float] = time.monotonic,
                  segmenter_factory: Callable[[], Segmenter] | None = None):
-        if language not in LANGUAGES:
-            raise ValueError(f"language must be one of {LANGUAGES}")
         self.settings = settings
         self.bus = bus
         self.engine = engine
@@ -69,7 +66,7 @@ class Meeting:
         self.session_info = session
         self.name = name
         self.role = role
-        self.language = language
+        self.language = "en" if language == "en" else "auto"
         self.color = color
         self.clock = clock
         self.t0 = clock()
@@ -80,7 +77,7 @@ class Meeting:
                                      f"{name} ({started:%Y-%m-%d %H:%M})")
         self.triggers = Triggers(settings, self.now, format_block=self.transcript.block)
         self.listener = Listener(recognizer, self.on_utterance, self.on_speech, self.on_error, segmenter_factory,
-                                 self.now, language, settings.my_names)
+                                 self.now, self.language, settings.my_names)
         self.inbox: queue.Queue = queue.Queue()
         self.jobs: queue.Queue = queue.Queue()
         self.turn_lock = threading.Lock()
@@ -187,13 +184,6 @@ class Meeting:
             return
         self.ensure_threads()
         self.jobs.put(("hard", self.hard_job))
-
-    def set_language(self, language: str) -> None:
-        if language not in LANGUAGES:
-            raise ValueError(f"language must be one of {LANGUAGES}")
-        self.language = language
-        self.listener.set_language(language)
-        self.status(f"language: {language}")
 
     def finish(self) -> str | None:
         if self.finished:

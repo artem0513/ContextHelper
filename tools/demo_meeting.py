@@ -134,7 +134,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--speed", type=float, default=1.0, help="playback speed; the meeting clock runs at the same "
                         "speed so pauses keep their meaning (default 1)")
     parser.add_argument("--name", default="Demo meeting")
-    parser.add_argument("--language", choices=("en", "ru"), default=None, help="default: from settings")
+    parser.add_argument("--language", choices=("auto", "en"), default=None, help="default: from settings")
     parser.add_argument("--role", choices=("review", "normal"), default="normal")
     parser.add_argument("--settings", type=Path, help="settings.json (default: %%USERPROFILE%%\\.contexthelper)")
     parser.add_argument("--out", type=Path, help="meetings folder (default: from settings)")

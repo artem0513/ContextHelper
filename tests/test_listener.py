@@ -48,6 +48,7 @@ def play(listener, clock, speaker, audio, block=0.1):
 
 def test_language_mode_maps_to_the_recognizer_language():
     assert recognition_language("en") == "en"
+    assert recognition_language("auto") is None
     assert recognition_language("ru") is None
 
 
@@ -79,16 +80,15 @@ def test_chunks_become_utterances_with_clock_times_language_keywords_and_previou
     assert events.errors == []
 
 
-def test_set_language_applies_to_the_next_chunk():
+@pytest.mark.parametrize("options, expected", [({}, None), ({"language": "auto"}, None), ({"language": "en"}, "en")])
+def test_only_english_pins_the_recognizer_language(options, expected):
     clock = FakeClock(0.0)
     recognizer = ScriptedRecognizer(them=["one", "two"])
-    listener, events = make(recognizer, clock, language="ru")
-    play(listener, clock, "them", np.concatenate([tone(1), silence(1)]))
-    assert listener.wait_idle(5)
-    listener.set_language("en")
-    play(listener, clock, "them", np.concatenate([tone(1), silence(1)]))
-    assert listener.wait_idle(5)
-    assert [c["language"] for c in recognizer.calls] == [None, "en"]
+    listener, events = make(recognizer, clock, **options)
+    for _ in range(2):
+        play(listener, clock, "them", np.concatenate([tone(1), silence(1)]))
+        assert listener.wait_idle(5)
+    assert [c["language"] for c in recognizer.calls] == [expected, expected]
 
 
 def test_each_channel_keeps_its_own_previous_text():

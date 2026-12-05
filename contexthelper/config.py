@@ -4,6 +4,8 @@ from pathlib import Path
 
 HOME = Path.home() / ".contexthelper"
 SETTINGS_FILE = HOME / "settings.json"
+LANGUAGES = ("auto", "en")
+LEGACY_LANGUAGES = {"ru": "auto"}
 
 
 def default_names() -> list[str]:
@@ -30,7 +32,7 @@ class Settings:
     active_context_s: float = 150.0
     filter_enabled: bool = False
     sound: bool = True
-    language: str = "ru"
+    language: str = "auto"
     roles: dict[str, dict[str, str]] = field(default_factory=default_roles)
     meetings_dir: Path = HOME / "meetings"
     hotkeys: dict[str, str] = field(default_factory=default_hotkeys)
@@ -54,6 +56,9 @@ class Settings:
                     setattr(settings, f.name, convert(getattr(settings, f.name), data[f.name]))
                 except (TypeError, ValueError) as error:
                     raise ValueError(f"{path}: {f.name}: {error}") from None
+        settings.language = LEGACY_LANGUAGES.get(settings.language, settings.language)
+        if settings.language not in LANGUAGES:
+            raise ValueError(f"{path}: language: expected one of {', '.join(LANGUAGES)}")
         return settings
 
     def models(self, engine: str) -> dict[str, str]:

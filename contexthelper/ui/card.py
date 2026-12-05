@@ -3,7 +3,7 @@ from datetime import datetime
 
 from PySide6.QtCore import Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QColor, QFont, QGuiApplication, QPalette
-from PySide6.QtWidgets import QButtonGroup, QFrame, QHBoxLayout, QLabel, QPlainTextEdit, QPushButton, QVBoxLayout
+from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPlainTextEdit, QPushButton, QVBoxLayout
 
 from contexthelper.events import Event
 from contexthelper.meeting import Meeting
@@ -18,14 +18,11 @@ WAITING = "Waiting for a question"
 NOTHING = "Nothing to say"
 BUSY_TEXT = {"prepare": "preparing the brief…", "summary": "writing the summary…"}
 SOURCE_TAGS = {"log": "from the log", "code": "my reading of the code"}
-LANGUAGES = (("ru", "Auto", "Recognition detects the language of each phrase (Russian, Ukrainian, English)"),
-             ("en", "EN only", "Recognition pinned to English (the client speaks English)"))
 HOTKEY_ACTIONS = ("ask_now", "toggle_active", "ask_hard", "not_for_me")
 AGENT_ERROR = "agent"
 STREAM_TAIL = 160
 TRANSCRIPT_LINES = 300
 TRANSCRIPT_HEIGHT = 104
-LANGUAGE_PADDING = 24
 FLASH_MS = 350
 FLASHES = 10
 HINT_SCALE = 1.7
@@ -162,18 +159,6 @@ class MeetingCard(QFrame):
         header.addWidget(self.dot)
         header.addWidget(self.title, 1)
         header.addWidget(self.mode_label)
-        self.language_group = QButtonGroup(self)
-        self.language_buttons = []
-        for code, text, tip in LANGUAGES:
-            button = QPushButton(text)
-            button.setCheckable(True)
-            button.setChecked(code == self.meeting.language)
-            button.setToolTip(tip)
-            button.setFixedWidth(button.fontMetrics().horizontalAdvance(text) + LANGUAGE_PADDING)
-            button.clicked.connect(lambda checked=False, c=code: self.set_language(c))
-            self.language_group.addButton(button)
-            self.language_buttons.append(button)
-            header.addWidget(button)
 
         self.hint = plain_label(WAITING)
         scaled(self.hint, HINT_SCALE, QFont.Weight.DemiBold)
@@ -296,10 +281,6 @@ class MeetingCard(QFrame):
         actions = {"ask_now": self.meeting.ask_now, "toggle_active": self.meeting.toggle_active,
                    "ask_hard": self.meeting.ask_hard, "not_for_me": self.not_for_me}
         actions[action]()
-
-    def set_language(self, code: str) -> None:
-        if not self.closed and not self.finishing:
-            self.meeting.set_language(code)
 
     def add_line(self, data: dict) -> None:
         speaker = data.get("speaker", "")
@@ -478,7 +459,7 @@ class MeetingCard(QFrame):
         self.changed.emit()
 
     def set_controls(self, enabled: bool) -> None:
-        for button in [self.ask, self.toggle, self.hard, self.not_me, self.finish_button, *self.language_buttons]:
+        for button in (self.ask, self.toggle, self.hard, self.not_me, self.finish_button):
             button.setEnabled(enabled)
 
     def mousePressEvent(self, event) -> None:

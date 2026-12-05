@@ -304,7 +304,7 @@ class MainWindow(QMainWindow):
         try:
             source = self.make_source()
             meeting = Meeting(self.settings, self.bus, self.engine, self.recognizer, source, session,
-                              self.setup.meeting_name(), self.setup.role(), self.setup.language(),
+                              self.setup.meeting_name(), self.setup.role(), self.settings.language,
                               color=MEETING_COLORS[self.created % len(MEETING_COLORS)])
         except (OSError, ValueError, RuntimeError) as error:
             self.setup.say(str(error))

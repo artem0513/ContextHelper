@@ -12,13 +12,15 @@ from datetime import datetime
 from pathlib import Path
 
 import pytest
-from PySide6.QtCore import QCoreApplication
+from PySide6.QtCore import QCoreApplication, QPoint, Qt
 from PySide6.QtGui import QGuiApplication
-from PySide6.QtWidgets import QApplication
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QAbstractButton, QApplication
 
 from contexthelper import app as app_module
 from contexthelper.audio import write_wav
 from contexthelper.audio_source import FileAudioSource
+from contexthelper.engine.base import SessionInfo
 from contexthelper.events import Event, EventBus
 from contexthelper.meeting import Meeting
 from contexthelper.transcript import Utterance
@@ -27,11 +29,20 @@ from contexthelper.ui import window as window_module
 from contexthelper.ui.card import (BACKGROUNDS, FLASH_BACKGROUND, NORMAL, NOTHING, PREPARING, WAITING, MeetingCard,
                                    themed, usage_text)
 from contexthelper.ui.hotkeys import WM_HOTKEY
+from contexthelper.ui.setup import (COUNT_ROLE, ENGINE_COLUMN, NO_SESSION, PATH_ROLE, TIME_COLUMN, TITLE_COLUMN,
+                                    SetupView, friendly_time, group_sessions)
 from contexthelper.ui.window import MainWindow
 from fakes import SUMMARY, FakeEngine, NullSource, ScriptedRecognizer, session_info, settings, silence
 
 APP = QApplication.instance() or QApplication([])
 ROOT = Path(__file__).resolve().parent.parent
+NOW = datetime(2026, 12, 5, 23, 0)
+BILLING, TOOLS, ARCHIVE = Path("D:/Work/billing"), Path("D:/Tools/ContextHelper"), Path("D:/Archive/crm")
+SESSIONS = [SessionInfo("fake", "c2", ARCHIVE, "Старый отчёт", datetime(2026, 10, 1, 10, 0)),
+            SessionInfo("fake", "a2", BILLING, "Ревью PR #318", datetime(2026, 12, 3, 9, 0)),
+            SessionInfo("fake", "b1", TOOLS, "Setup screen", datetime(2026, 12, 4, 18, 40)),
+            SessionInfo("fake", "a1", BILLING, "PROJ-142 retry policy", datetime(2026, 12, 5, 22, 33)),
+            SessionInfo("fake", "c1", ARCHIVE, "Export contacts", datetime(2026, 11, 2, 10, 0))]
 HINT = {"say": "We retry twice because the gateway times out.", "why": "decision log, PROJ-142", "source": "log",
         "raw": "", "reason": "question"}
 USAGE = {"turns": 3, "input_tokens": 1234, "output_tokens": 312, "cache_read_tokens": 45210,
@@ -70,6 +81,12 @@ def make_window(tmp_path, bus=None, engine=None, recognizer="scripted", problem=
     window = MainWindow(config(tmp_path, **overrides), bus or EventBus(), engine or FakeEngine(), recognizer, problem)
     assert pump(lambda: window.setup.refresh.isEnabled())
     return window
+
+
+def picker(tmp_path, sessions):
+    view = SetupView(config(tmp_path), FakeEngine(), now=lambda: NOW)
+    view.sessions_loaded(sessions, None)
+    return view
 
 
 def test_hint_is_shown_big_with_why_and_source_tag(tmp_path):
@@ -215,10 +232,6 @@ def test_buttons_drive_the_meeting(tmp_path):
     card.hard.click()
     assert calls == ["ask", "toggle", "hard"]
     assert "big-model" in card.hard.toolTip() and "ctrl+alt+space" in card.ask.toolTip()
-    card.language_buttons[1].click()
-    assert meeting.language == "en" and meeting.listener.language == "en"
-    card.language_buttons[0].click()
-    assert meeting.language == "ru" and meeting.listener.language == "ru"
     card.not_me.click()
     assert card.status.text() == "no alert to mark as not for me"
     meeting.last_alert = (Alert(ASKED, "PROJ-142"), 12.0)
@@ -315,20 +328,20 @@ def test_setup_creates_the_meeting_prepares_the_brief_starts_and_finishes(tmp_pa
     write_wav(them, silence(0.3))
     bus = EventBus()
     engine = FakeEngine()
-    window = make_window(tmp_path, bus, engine)
+    window = make_window(tmp_path, bus, engine, language="en")
     assert window.setup.tree.topLevelItemCount() == 1
     assert window.setup.selected_session().id == "work-session"
+    assert window.setup.fork.full_text == "Fork: Working session — work"
     assert not window.setup.finish.isEnabled()
     window.setup.name.setText("Standup")
     window.setup.review.setChecked(True)
-    window.setup.en.setChecked(True)
     window.setup.files.setChecked(True)
     window.setup.me_file.setText(str(me))
     window.setup.them_file.setText(str(them))
     window.setup.prepare.click()
     card = window.current_card()
     assert card is not None and card.meeting.name == "Standup"
-    assert (card.meeting.role, card.meeting.language) == ("review", "en")
+    assert (card.meeting.role, card.meeting.language, card.meeting.listener.language) == ("review", "en", "en")
     assert isinstance(card.meeting.source, FileAudioSource)
     assert pump(lambda: card.prepared and window.brief.toPlainText())
     assert "OrderService.cancelOrder retries twice." in window.brief.toPlainText()
@@ -351,13 +364,16 @@ def test_setup_creates_the_meeting_prepares_the_brief_starts_and_finishes(tmp_pa
 
 def test_setup_reports_missing_wav_files_and_missing_session(tmp_path):
     window = make_window(tmp_path)
+    assert window.setup.me_row.isHidden() and window.setup.them_row.isHidden()
     window.setup.files.setChecked(True)
+    assert not window.setup.me_row.isHidden() and not window.setup.them_row.isHidden()
     window.setup.prepare.click()
     assert window.cards == [] and window.setup.message.text() == "Pick at least one WAV file (me or them)."
     window.setup.me_file.setText(str(tmp_path / "missing.wav"))
     window.setup.prepare.click()
     assert window.cards == [] and window.setup.message.text().startswith("WAV file not found")
     window.setup.tree.clearSelection()
+    assert window.setup.fork.full_text == NO_SESSION
     window.setup.prepare.click()
     assert window.setup.message.text() == "Pick a working session first."
 
@@ -380,13 +396,119 @@ def test_brief_links_do_not_open_anything(tmp_path):
     assert not window.brief.openExternalLinks() and not window.brief.openLinks()
 
 
-def test_session_filter(tmp_path):
+def test_friendly_time():
+    now = datetime(2026, 12, 5, 23, 0)
+    assert friendly_time(datetime(2026, 12, 5, 22, 33), now) == "today 22:33"
+    assert friendly_time(datetime(2026, 12, 5, 0, 5), now) == "today 00:05"
+    assert friendly_time(datetime(2026, 12, 4, 18, 40), now) == "yesterday 18:40"
+    assert friendly_time(datetime(2026, 12, 4, 23, 50), datetime(2026, 12, 5, 0, 10)) == "yesterday 23:50"
+    assert friendly_time(datetime(2026, 12, 3, 9, 0), now) == "Thu 3 Dec"
+    assert friendly_time(datetime(2026, 11, 29, 9, 0), now) == "Sun 29 Nov"
+    assert friendly_time(datetime(2026, 11, 28, 9, 0), now) == "28 Nov 2026"
+    assert friendly_time(datetime(2025, 12, 31, 9, 0), now) == "31 Dec 2025"
+
+
+def test_sessions_are_grouped_by_project_newest_first():
+    groups = group_sessions(SESSIONS)
+    assert [folder for folder, _ in groups] == [BILLING, TOOLS, ARCHIVE]
+    assert [[session.id for session in sessions] for _, sessions in groups] == [["a1", "a2"], ["b1"], ["c1", "c2"]]
+    assert [len(sessions) for _, sessions in group_sessions(SESSIONS + [
+        SessionInfo("fake", "a3", Path(str(BILLING).upper()), "Same folder", datetime(2026, 12, 1))])] == [3, 1, 2]
+
+
+def test_session_picker_shows_projects_with_their_sessions(tmp_path):
+    view = picker(tmp_path, SESSIONS)
+    tree = view.tree
+    projects = [tree.topLevelItem(number) for number in range(tree.topLevelItemCount())]
+    assert [project.text(TITLE_COLUMN) for project in projects] == ["billing", "ContextHelper", "crm"]
+    assert [project.data(TITLE_COLUMN, COUNT_ROLE) for project in projects] == ["2 sessions", "1 session", "2 sessions"]
+    assert projects[0].data(TITLE_COLUMN, PATH_ROLE) == str(BILLING) and projects[0].toolTip(TITLE_COLUMN) == str(BILLING)
+    assert [project.isExpanded() for project in projects] == [True, True, False]
+    rows = [[project.child(n).text(TITLE_COLUMN) for n in range(project.childCount())] for project in projects]
+    assert rows == [["PROJ-142 retry policy", "Ревью PR #318"], ["Setup screen"], ["Export contacts", "Старый отчёт"]]
+    first = projects[0].child(0)
+    assert first.text(TIME_COLUMN) == "today 22:33" and projects[1].child(0).text(TIME_COLUMN) == "yesterday 18:40"
+    assert projects[2].child(1).text(TIME_COLUMN) == "1 Oct 2026"
+    assert first.toolTip(TITLE_COLUMN) == "PROJ-142 retry policy\na1"
+    assert tree.isColumnHidden(ENGINE_COLUMN)
+    assert view.selected_session().id == "a1" and first.isSelected()
+    assert view.fork.full_text == "Fork: PROJ-142 retry policy — billing"
+    assert view.count.text() == "5 sessions in 3 projects"
+    view.sessions_loaded(SESSIONS + [SessionInfo("other", "x1", TOOLS, "Other engine", datetime(2026, 12, 5, 8))], None)
+    assert not tree.isColumnHidden(ENGINE_COLUMN) and tree.topLevelItem(1).child(0).text(ENGINE_COLUMN) == "other"
+    assert view.selected_session().id == "a1"
+    view.sessions_loaded([], None)
+    assert tree.topLevelItemCount() == 0 and view.count.text() == "No sessions found"
+    assert view.selected_session() is None and view.fork.full_text == NO_SESSION
+
+
+def test_session_filter_expands_matching_projects_and_selects_a_match(tmp_path):
+    view = picker(tmp_path, SESSIONS)
+    billing, tools, archive = (view.tree.topLevelItem(number) for number in range(3))
+    view.filter.setText("archive")
+    assert billing.isHidden() and tools.isHidden() and not archive.isHidden() and archive.isExpanded()
+    assert not archive.child(0).isHidden() and not archive.child(1).isHidden()
+    assert view.selected_session().id == "c1"
+    assert view.fork.full_text == "Fork: Export contacts — crm"
+    view.filter.setText("c2")
+    assert archive.child(0).isHidden() and not archive.child(1).isHidden() and view.selected_session().id == "c2"
+    view.filter.setText("ОТЧЁТ")
+    assert view.selected_session().id == "c2"
+    view.filter.setText("retry proj-142")
+    assert not billing.isHidden() and billing.child(1).isHidden() and view.selected_session().id == "a1"
+    view.filter.setText("nothing like this")
+    assert all(project.isHidden() for project in (billing, tools, archive)) and view.selected_session() is None
+    assert view.fork.full_text == NO_SESSION
+    view.filter.setText("")
+    assert not any(project.isHidden() for project in (billing, tools, archive))
+    assert billing.isExpanded() and tools.isExpanded() and view.selected_session().id == "a1"
+    view.filter.setText("c1")
+    view.filter.setText("")
+    assert view.selected_session().id == "c1" and archive.isExpanded()
+
+
+def test_project_rows_are_not_sessions_and_a_double_click_picks_a_session(tmp_path):
+    view = picker(tmp_path, SESSIONS)
+    view.resize(600, 600)
+    view.show()
+    view.activateWindow()
+    assert pump(lambda: view.isActiveWindow())
+    tree = view.tree
+    billing, tools = tree.topLevelItem(0), tree.topLevelItem(1)
+    assert not billing.flags() & Qt.ItemFlag.ItemIsSelectable
+    tree.setCurrentItem(tools)
+    assert view.selected_session().id == "a1"
+    QTest.mouseClick(tree.viewport(), Qt.MouseButton.LeftButton, pos=tree.visualItemRect(billing).center())
+    assert view.selected_session().id == "a1" and not billing.isExpanded()
+    QTest.mouseClick(tree.viewport(), Qt.MouseButton.LeftButton, pos=tree.visualItemRect(billing).center())
+    assert billing.isExpanded()
+    arrow = QPoint(tree.indentation() // 2, tree.visualItemRect(billing).center().y())
+    QTest.mouseClick(tree.viewport(), Qt.MouseButton.LeftButton, pos=arrow)
+    assert not billing.isExpanded() and view.selected_session().id == "a1"
+    QTest.mouseClick(tree.viewport(), Qt.MouseButton.LeftButton, pos=arrow)
+    assert billing.isExpanded()
+    point =tree.visualItemRect(tools.child(0)).center()
+    QTest.mouseClick(tree.viewport(), Qt.MouseButton.LeftButton, pos=point)
+    assert view.selected_session().id == "b1" and not view.name.hasFocus()
+    QTest.mouseDClick(tree.viewport(), Qt.MouseButton.LeftButton, pos=point)
+    QTest.mouseRelease(tree.viewport(), Qt.MouseButton.LeftButton, pos=point)
+    assert view.selected_session().id == "b1" and view.name.hasFocus()
+    assert view.fork.full_text == "Fork: Setup screen — ContextHelper"
+    view.close()
+
+
+def test_there_is_no_language_choice_and_recognition_is_automatic(tmp_path):
     window = make_window(tmp_path)
-    item = window.setup.tree.topLevelItem(0)
-    window.setup.filter.setText("working")
-    assert not item.isHidden()
-    window.setup.filter.setText("nothing like this")
-    assert item.isHidden() and window.setup.selected_session() is None
+    words = ("language", "english", "auto", "ru/ua", "en only")
+    texts = [button.text().lower() for button in window.setup.findChildren(QAbstractButton)]
+    assert texts and not [text for text in texts if any(word in text for word in words)]
+    window.setup.prepare.click()
+    card = window.current_card()
+    assert (card.meeting.language, card.meeting.listener.language) == ("auto", "auto")
+    texts = [button.text().lower() for button in card.findChildren(QAbstractButton)]
+    assert texts and not [text for text in texts if any(word in text for word in words)]
+    assert pump(lambda: card.prepared)
+    card.meeting.finish()
 
 
 def test_missing_recognizer_shows_a_message_and_disables_start(tmp_path):
