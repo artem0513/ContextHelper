@@ -4,8 +4,8 @@ Goal: before building the live pipeline, record one real 3–5 minute call and s
 names, ticket keys, class/method names, Russian with English terms, latency and cost.
 
 ## Setup
-- Python: the project venv `.venv\Scripts\python.exe` (3.13) with numpy, soundcard, onnxruntime and
-  `silero-vad` (installed with `--no-deps`, no torch; only its ONNX model file is used).
+- Python: the project venv `.venv\Scripts\python.exe` (3.13) with numpy, soundcard and onnxruntime. The Silero VAD
+  ONNX model is in the package (`contexthelper/models`); no torch.
 - Key: `OPENAI_API_KEY` in the environment, or a line `OPENAI_API_KEY=...` in
   `%USERPROFILE%\.contexthelper\secrets.env` (no quotes, `#` comments allowed). The environment wins.
 - Tests (no network): `.venv\Scripts\python.exe -m pytest -q`

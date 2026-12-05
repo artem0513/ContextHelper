@@ -1,0 +1,4 @@
+certifi==2026.11.20
+pillow==13.0.0
+pyinstaller==6.22.3
+pyinstaller-hooks-contrib==2026.10

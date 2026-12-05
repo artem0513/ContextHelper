@@ -5,6 +5,7 @@ import queue
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 import uuid
@@ -50,16 +51,45 @@ ONESHOT_TIMEOUT_S = 600
 STDERR_LINES = 20
 ERROR_CHARS = 500
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+WINDOWS = sys.platform == "win32"
+CLAUDE = "claude"
+CLAUDE_NAMES = ("claude.exe", "claude.cmd") if WINDOWS else ("claude",)
+SYSTEM_DIRS = () if WINDOWS else ("/usr/bin", "/bin")
+NOT_FOUND = ("Claude Code CLI (claude) was not found. Install it, run claude once in a terminal to log in, then "
+             "restart the app. See docs/install.md.")
 
 
-def find_claude() -> str:
-    return shutil.which("claude") or str(Path.home() / ".local" / "bin" / "claude.exe")
+def claude_dirs() -> list[Path]:
+    home = Path.home()
+    if WINDOWS:
+        appdata = os.environ.get("APPDATA")
+        return [home / ".local" / "bin"] + ([Path(appdata) / "npm"] if appdata else [])
+    return [home / ".local" / "bin", home / ".claude" / "local", Path("/opt/homebrew/bin"), Path("/usr/local/bin"),
+            home / ".npm-global" / "bin"]
+
+
+def find_claude() -> str | None:
+    found = shutil.which(CLAUDE)
+    if found:
+        return found
+    for folder in claude_dirs():
+        for name in CLAUDE_NAMES:
+            if (folder / name).is_file():
+                return str(folder / name)
+    return None
+
+
+def child_path(path: str) -> str:
+    parts = [part for part in path.split(os.pathsep) if part]
+    extra = [str(folder) for folder in claude_dirs()] + list(SYSTEM_DIRS)
+    return os.pathsep.join(parts + [folder for folder in extra if folder not in parts])
 
 
 def subscription_env() -> dict[str, str]:
     env = dict(os.environ)
     for name in SUBSCRIPTION_ONLY_UNSET:
         env.pop(name, None)
+    env["PATH"] = child_path(env.get("PATH", ""))
     return env
 
 
@@ -156,10 +186,15 @@ class ClaudeCodeEngine:
                  projects_dir: Path | None = None, forks_file: Path | None = None,
                  idle_timeout_s: float = IDLE_TIMEOUT_S):
         self.models = {**DEFAULT_MODELS, **(models or {})}
-        self.command = [executable or find_claude()]
+        self.command = [executable or find_claude() or CLAUDE]
         self.projects_dir = Path(projects_dir) if projects_dir else Path.home() / ".claude" / "projects"
         self.forks_file = Path(forks_file) if forks_file else FORKS_FILE
         self.idle_timeout_s = idle_timeout_s
+
+    def args(self, *options: str) -> list[str]:
+        if not shutil.which(self.command[0]):
+            raise RuntimeError(NOT_FOUND)
+        return self.command + list(options)
 
     def own_forks(self) -> set[str]:
         try:
@@ -199,8 +234,8 @@ class ClaudeCodeEngine:
         return ClaudeCodeSession(self, session.id, Path(session.project_dir), role)
 
     def oneshot(self, prompt: str, role: str) -> str:
-        args = self.command + ["-p", "--model", self.models[role], "--no-session-persistence", "--tools", "",
-                               *NO_HOOKS_NO_MCP, "--output-format", "json"]
+        args = self.args("-p", "--model", self.models[role], "--no-session-persistence", "--tools", "",
+                         *NO_HOOKS_NO_MCP, "--output-format", "json")
         with tempfile.TemporaryDirectory(prefix="contexthelper-oneshot-", ignore_cleanup_errors=True) as neutral:
             try:
                 done = subprocess.run(args, cwd=neutral, input=prompt, capture_output=True, encoding="utf-8",
@@ -235,8 +270,8 @@ class ClaudeCodeSession:
         self.lock = threading.Lock()
         self.events = queue.Queue()
         self.stderr = deque(maxlen=STDERR_LINES)
-        args = engine.command + ["-p", "--resume", source_id, "--fork-session", "--session-id", self.id,
-                                 "--model", self.model, *STREAM_JSON, *READ_ONLY_TOOLS, *NO_HOOKS_NO_MCP]
+        args = engine.args("-p", "--resume", source_id, "--fork-session", "--session-id", self.id,
+                           "--model", self.model, *STREAM_JSON, *READ_ONLY_TOOLS, *NO_HOOKS_NO_MCP)
         if persist:
             engine.remember_fork(self.id)
         else:

@@ -346,3 +346,54 @@ def test_list_sessions_hides_headless_sessions_unless_asked(tmp_path):
     engine = ClaudeCodeEngine(projects_dir=projects, forks_file=tmp_path / "forks.txt")
     assert sorted(s.id for s in engine.list_sessions()) == ["desk", "old"]
     assert sorted(s.id for s in engine.list_sessions(include_headless=True)) == ["desk", "old", "script"]
+
+
+@pytest.mark.parametrize("windows", [True, False])
+def test_claude_is_searched_in_the_known_install_folders(tmp_path, monkeypatch, windows):
+    monkeypatch.setattr(claude_code, "WINDOWS", windows)
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setenv("APPDATA", str(tmp_path / "Roaming"))
+    if windows:
+        expected = [tmp_path / ".local" / "bin", tmp_path / "Roaming" / "npm"]
+    else:
+        expected = [tmp_path / ".local" / "bin", tmp_path / ".claude" / "local", Path("/opt/homebrew/bin"),
+                    Path("/usr/local/bin"), tmp_path / ".npm-global" / "bin"]
+    assert claude_code.claude_dirs() == expected
+
+
+def test_find_claude_prefers_path_then_the_first_known_folder(tmp_path, monkeypatch):
+    first, second = tmp_path / "first", tmp_path / "second"
+    monkeypatch.setattr(claude_code, "claude_dirs", lambda: [first, second])
+    monkeypatch.setattr(claude_code.shutil, "which", lambda name: None)
+    assert claude_code.find_claude() is None
+    second.mkdir()
+    (second / claude_code.CLAUDE_NAMES[-1]).write_text("")
+    assert claude_code.find_claude() == str(second / claude_code.CLAUDE_NAMES[-1])
+    first.mkdir()
+    (first / claude_code.CLAUDE_NAMES[0]).write_text("")
+    assert claude_code.find_claude() == str(first / claude_code.CLAUDE_NAMES[0])
+    monkeypatch.setattr(claude_code.shutil, "which", lambda name: "/on/path/claude")
+    assert claude_code.find_claude() == "/on/path/claude"
+
+
+def test_the_child_path_keeps_the_path_and_adds_the_claude_and_system_folders(tmp_path, monkeypatch):
+    tools = str(tmp_path / "tools")
+    monkeypatch.setattr(claude_code, "claude_dirs", lambda: [tmp_path / "tools"])
+    monkeypatch.setattr(claude_code, "SYSTEM_DIRS", ("/usr/bin", "/bin"))
+    join = os.pathsep.join
+    assert claude_code.child_path(join(["/usr/bin", "/custom"])) == join(["/usr/bin", "/custom", tools, "/bin"])
+    assert claude_code.child_path("") == join([tools, "/usr/bin", "/bin"])
+    monkeypatch.setenv("PATH", join(["/custom", tools]))
+    assert claude_code.subscription_env()["PATH"] == join(["/custom", tools, "/usr/bin", "/bin"])
+
+
+def test_a_missing_claude_gives_a_clear_error_and_starts_nothing(tmp_path, repo, monkeypatch):
+    monkeypatch.setattr(claude_code, "find_claude", lambda: None)
+    engine = ClaudeCodeEngine(projects_dir=tmp_path / "projects", forks_file=tmp_path / "forks.txt")
+    assert engine.command == ["claude"]
+    engine.command = [str(tmp_path / "missing" / "claude")]
+    with pytest.raises(RuntimeError, match=r"Claude Code CLI \(claude\) was not found.*docs/install.md"):
+        engine.fork(SessionInfo("claude", "base-1", repo, "work on db.py", datetime.now()), "normal")
+    with pytest.raises(RuntimeError, match="was not found"):
+        engine.oneshot("summarise this", "filter")
+    assert not (tmp_path / "forks.txt").exists()

@@ -38,7 +38,7 @@ class OpenAIRecognizer:
     def __init__(self, api_key: str | None = None, timeout: float = 120):
         self.api_key = api_key or get_secret(KEY_NAME)
         if not self.api_key:
-            raise RuntimeError(f"{KEY_NAME} is not set (environment or %USERPROFILE%\\.contexthelper\\secrets.env)")
+            raise RuntimeError(f"{KEY_NAME} is not set (environment or ~/.contexthelper/secrets.env)")
         self.timeout = timeout
 
     def post(self, fields: list[tuple[str, str]], wav: bytes) -> dict:

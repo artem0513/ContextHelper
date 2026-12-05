@@ -1,3 +1,5 @@
+from pathlib import Path
+
 import numpy as np
 import pytest
 
@@ -91,3 +93,9 @@ def test_silero_model_runs_and_ignores_silence_and_quiet_noise():
     rng = np.random.default_rng(2)
     audio = np.concatenate([silence(2), (rng.standard_normal(SAMPLE_RATE * 2) * 0.002).astype(np.float32)])
     assert vad.split(audio) == []
+
+
+def test_the_model_ships_inside_the_package_with_its_license():
+    models = Path(__file__).resolve().parent.parent / "contexthelper" / "models"
+    assert vad.MODEL_PATH == models / "silero_vad.onnx" and vad.MODEL_PATH.is_file()
+    assert "Copyright (c) 2020-present Silero Team" in (models / "LICENSE-silero-vad.txt").read_text(encoding="utf-8")

@@ -1,8 +1,8 @@
 # ContextHelper
 
-A desktop prompter for live calls (Windows 11, Python). It listens to a meeting and shows a ready line
-to say. The line comes from a **read-only fork of your own Claude Code working session**, so it can
-check its answer against the code.
+A desktop prompter for live calls (Windows 11 and macOS 14+, Python). It listens to a meeting and shows a
+ready line to say. The line comes from a **read-only fork of your own Claude Code working session**, so it
+can check its answer against the code.
 
 ## Status
 - Step 1, fact check of the Claude Code CLI: [docs/verified-facts.md](docs/verified-facts.md)
@@ -15,29 +15,45 @@ check its answer against the code.
   `gpt-transcribe` and a Haiku fork: hint 4 s after the question, in the language of the question), real
   microphone and loopback capture, and the native window. Not yet used on a real call.
   Design: [docs/architecture.md](docs/architecture.md)
+- Step 5, macOS and installers: a Windows installer and a macOS dmg built by GitHub Actions on `v*` tags.
+  Install, BlackHole setup on macOS and uninstall: [docs/install.md](docs/install.md)
 
-## Setup
-Python 3.13 (onnxruntime has no wheels for newer Python yet):
+## Install
+Installers for Windows and macOS: [docs/install.md](docs/install.md).
+
+## Setup (from source)
+Python 3.13 (onnxruntime has no wheels for newer Python yet). Windows:
 ```
 py -3.13 -m venv .venv
 .venv\Scripts\python -m pip install -r requirements.txt
-.venv\Scripts\python -m pip install --no-deps silero-vad==6.3
 .venv\Scripts\python -m pytest
 ```
-`silero-vad` is installed without dependencies: only its ONNX model is used, through onnxruntime, without torch.
+macOS:
+```
+python3.13 -m venv .venv
+.venv/bin/python -m pip install -r requirements.txt
+.venv/bin/python -m pytest
+```
+The Silero VAD model is in the package (`contexthelper/models/silero_vad.onnx`, from `silero-vad` 6.3, MIT,
+see `LICENSE-silero-vad.txt`); it runs through onnxruntime, without torch.
+
+Build the installers: `packaging\build_windows.ps1` (needs Inno Setup 6) or `packaging/build_macos.sh`, after
+`pip install -r packaging/requirements-build.txt`. The same scripts run in CI (`.github/workflows/ci.yml`).
 
 ## Run
 ```
 .venv\Scripts\python -m contexthelper
 ```
-Options: `--settings <file>` (default `%USERPROFILE%\.contexthelper\settings.json`), `--engine claude`.
+(macOS: `.venv/bin/python -m contexthelper`.) Options: `--settings <file>` (default
+`~/.contexthelper/settings.json`), `--engine claude`, `--self-test` (checks the install and exits; no network).
 
 1. **Setup** tab: pick the working session to fork (only one in v1). Sessions are grouped by project
    folder, the project with the latest session first; projects with a session from the last 7 days are
    open. The search box filters by title, folder or id; a double-click picks a session and moves to the
    meeting name. The line above the buttons shows which session will be forked. Then name the meeting
-   and choose the mode (Normal, or Review when you defend your code; it uses the stronger model) and the
-   audio (system sound + microphone).
+   and choose the mode (Review, the default: you defend your code, it uses the stronger model; or Normal, cheaper) and the
+   audio (system sound + microphone; on macOS the system sound comes from BlackHole, see
+   [docs/install.md](docs/install.md)).
    There is no language to choose: recognition detects the language of each phrase, so a call can start
    in Ukrainian or Russian and switch to English when an English speaker joins. The fork answers in the
    language of the question. For calls that are only in English, `"language": "en"` in the settings pins
@@ -52,7 +68,13 @@ Options: `--settings <file>` (default `%USERPROFILE%\.contexthelper\settings.jso
 
 Hotkeys come from `hotkeys` in the settings: `ask_now` (default `ctrl+alt+q`, "What do I answer?"),
 `toggle_active` (default `ctrl+alt+a`); `ask_hard` and `not_for_me` can be added. A hotkey that another
-program already uses is shown in the status bar and the button still works.
+program already uses is shown in the status bar and the button still works. On Windows they are global.
+On macOS they work while the window is focused, and `ctrl` means Command, `alt` Option and `win` Control;
+the status bar shows them as macOS writes them.
+
+Audio devices: `mic_device` and `them_device` in the settings pick an input by part of its name (empty: the
+default microphone; for the other side the speaker loopback on Windows and the first "BlackHole" input on
+macOS).
 
 Without `OPENAI_API_KEY` the window still opens and says so; Prepare works, Start is disabled.
 
@@ -61,8 +83,9 @@ WAV mode for testing: in Audio choose "Two WAV files (test)" and pick a `me` (mi
 window: `.venv\Scripts\python tools\demo_meeting.py --me me.wav --them them.wav` (see `--help`).
 
 ## Keys
-Keys go in environment variables, or in `%USERPROFILE%\.contexthelper\secrets.env` as `NAME=value` lines
-(the environment wins). Nothing is stored in the repo.
+Keys go in environment variables, or in `~/.contexthelper/secrets.env` (Windows:
+`%USERPROFILE%\.contexthelper\secrets.env`) as `NAME=value` lines (the environment wins). Nothing
+is stored in the repo.
 
 | Variable | Used for |
 |---|---|

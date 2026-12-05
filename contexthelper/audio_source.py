@@ -1,3 +1,4 @@
+import sys
 import threading
 import time
 from pathlib import Path
@@ -10,6 +11,9 @@ from contexthelper.audio import SAMPLE_RATE, read_wav
 ME, THEM = "me", "them"
 BLOCK = SAMPLE_RATE // 10
 JOIN_S = 2.0
+LOOPBACK = sys.platform != "darwin"
+VIRTUAL_INPUT = "BlackHole"
+INSTALL_DOC = "docs/install.md"
 
 OnAudio = Callable[[str, np.ndarray], None]
 OnError = Callable[[str], None]
@@ -21,19 +25,39 @@ class AudioSource(Protocol):
     def stop(self) -> None: ...
 
 
+def find_input(devices, part: str, advice: str):
+    for device in devices:
+        if part.lower() in device.name.lower():
+            return device
+    names = ", ".join(device.name for device in devices) or "none"
+    raise RuntimeError(f"no input device matches {part!r}; {advice}. Inputs: {names}. See {INSTALL_DOC}.")
+
+
 class SystemAudioSource:
-    def __init__(self, mic: str | None = None, speaker: str | None = None):
+    def __init__(self, mic: str | None = None, them: str | None = None, loopback: bool = LOOPBACK):
         self.mic = mic
-        self.speaker = speaker
+        self.them = them
+        self.loopback = loopback
         self.stop_event = threading.Event()
         self.threads: list[threading.Thread] = []
 
     def devices(self):
         import soundcard
 
-        mic = soundcard.get_microphone(self.mic) if self.mic else soundcard.default_microphone()
-        speaker = soundcard.get_speaker(self.speaker) if self.speaker else soundcard.default_speaker()
-        return mic, soundcard.get_microphone(speaker.id, include_loopback=True)
+        mic = find_input(soundcard.all_microphones(), self.mic, "check mic_device in the settings") if self.mic \
+            else soundcard.default_microphone()
+        if self.them:
+            them = find_input(soundcard.all_microphones(include_loopback=self.loopback), self.them,
+                              "check them_device in the settings")
+        elif self.loopback:
+            them = soundcard.get_microphone(soundcard.default_speaker().id, include_loopback=True)
+        else:
+            them = find_input(soundcard.all_microphones(), VIRTUAL_INPUT, "install BlackHole 2ch and send the call "
+                              "sound to it, or name another input in them_device in the settings")
+        if them.id == mic.id:
+            raise RuntimeError(f"the microphone and the other side are the same device ({mic.name}); set mic_device "
+                               f"or them_device in the settings. See {INSTALL_DOC}.")
+        return mic, them
 
     def start(self, meeting_id: str, on_audio: OnAudio, on_error: OnError | None = None) -> None:
         self.stop()

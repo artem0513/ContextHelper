@@ -12,7 +12,8 @@ from `contexthelper/engine/base.py` and never names Claude, Codex, models or CLI
   (`contexthelper/config.py`).
 
 ## Flow
-audio source → per channel ("me" = mic, "them" = system sound) → VAD segmenter (cut on pauses) →
+audio source → per channel ("me" = mic, "them" = system sound: the speaker loopback on Windows, a BlackHole
+input on macOS) → VAD segmenter (cut on pauses) →
 recognizer (glossary keywords, tail of the previous chunk as prompt) → transcript →
 trigger engine → at most one agent turn at a time per meeting → hint in the window.
 
@@ -76,8 +77,18 @@ SOURCE: log | code | none
   right after my topic. "Not for me" records the case in the meeting folder.
 
 ## Files
-- Settings: `%USERPROFILE%\.contexthelper\settings.json` (all numbers above, names, topics, role mapping,
-  sound, hotkeys, language). Secrets: `%USERPROFILE%\.contexthelper\secrets.env`.
-- Meeting folder: `%USERPROFILE%\.contexthelper\meetings\<yyyy-mm-dd_hhmm>_<name>\` with `transcript.md`,
+- Settings: `~/.contexthelper/settings.json` (all numbers above, names, topics, role mapping,
+  sound, hotkeys, language, audio devices). Secrets: `~/.contexthelper/secrets.env`. `~` is `%USERPROFILE%` on Windows.
+- Meeting folder: `~/.contexthelper/meetings/<yyyy-mm-dd_hhmm>_<name>/` with `transcript.md`,
   `brief.md`, `glossary.json`, `summary.md`, `usage.json`, `false_alarms.jsonl`.
 - The summary is never written into the working session: it goes to the clipboard and to `summary.md`.
+
+## Platforms and packaging
+- Windows and macOS share all code. Differences: the "them" channel (speaker loopback on Windows, a virtual
+  input such as BlackHole on macOS, `them_device` / `mic_device` in the settings), global hotkeys (Windows only;
+  the same keys are window shortcuts everywhere), the alert sound, and where the engine looks for its CLI.
+- `--self-test` checks an installation without network: settings, VAD model, HTTPS certificates, audio
+  backend (lists devices, records nothing) and the window.
+- `packaging/`: PyInstaller spec, Inno Setup script, build scripts and the icon. `.github/workflows/ci.yml`
+  runs the tests on Windows and macOS and builds the installers on `v*` tags. Install guide:
+  [install.md](install.md).

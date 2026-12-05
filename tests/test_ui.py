@@ -8,18 +8,19 @@ import subprocess
 import sys
 import threading
 import time
+import types
 from datetime import datetime
 from pathlib import Path
 
 import pytest
-from PySide6.QtCore import QCoreApplication, QPoint, Qt
-from PySide6.QtGui import QGuiApplication
+from PySide6.QtCore import QCoreApplication, QPoint, QSize, Qt
+from PySide6.QtGui import QGuiApplication, QImage, QKeySequence
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QAbstractButton, QApplication
 
 from contexthelper import app as app_module
 from contexthelper.audio import write_wav
-from contexthelper.audio_source import FileAudioSource
+from contexthelper.audio_source import FileAudioSource, SystemAudioSource
 from contexthelper.engine.base import SessionInfo
 from contexthelper.events import Event, EventBus
 from contexthelper.meeting import Meeting
@@ -28,10 +29,12 @@ from contexthelper.triggers import ASKED, ATTENTION, Alert
 from contexthelper.ui import window as window_module
 from contexthelper.ui.card import (BACKGROUNDS, FLASH_BACKGROUND, NORMAL, NOTHING, PREPARING, WAITING, MeetingCard,
                                    themed, usage_text)
-from contexthelper.ui.hotkeys import WM_HOTKEY
+from contexthelper.ui.hotkeys import WM_HOTKEY, GlobalHotkeys
+from contexthelper.ui.icon import CANVAS, app_icon, icon_image
 from contexthelper.ui.setup import (COUNT_ROLE, ENGINE_COLUMN, NO_SESSION, PATH_ROLE, TIME_COLUMN, TITLE_COLUMN,
                                     SetupView, friendly_time, group_sessions)
-from contexthelper.ui.window import MainWindow
+from contexthelper.ui.window import GLOBAL_ONLY_ON_WINDOWS, MainWindow
+from contexthelper.version import VERSION
 from fakes import SUMMARY, FakeEngine, NullSource, ScriptedRecognizer, session_info, settings, silence
 
 APP = QApplication.instance() or QApplication([])
@@ -288,6 +291,14 @@ def test_asked_alert_beeps_notifies_and_shows_the_banner_until_answered(tmp_path
     assert window.tabs.currentWidget() is window.cards_scroll
 
 
+def test_beep_uses_the_system_sound_where_there_is_no_winsound(monkeypatch):
+    calls = []
+    monkeypatch.setattr(window_module, "winsound", None)
+    monkeypatch.setattr(window_module, "QApplication", types.SimpleNamespace(beep=lambda: calls.append("beep")))
+    window_module.beep()
+    assert calls == ["beep"]
+
+
 def test_asked_alert_without_sound_still_notifies(tmp_path, monkeypatch):
     calls = []
     monkeypatch.setattr(window_module, "beep", lambda: calls.append("beep"))
@@ -537,6 +548,61 @@ def test_window_hotkeys_drive_the_current_meeting_and_report_problems(tmp_path):
         APP.removeNativeEventFilter(window.hotkeys)
 
 
+def test_window_shortcuts_work_where_global_hotkeys_do_not(tmp_path, monkeypatch):
+    monkeypatch.setattr(GlobalHotkeys, "available", property(lambda self: False))
+    monkeypatch.setattr(GlobalHotkeys, "register", lambda self, text, action: pytest.fail("global hotkey registered"))
+    window = make_window(tmp_path, hotkeys={"ask_now": "ctrl+alt+q", "toggle_active": "ctrl+bogus"})
+    native = QKeySequence("Ctrl+Alt+Q").toString(QKeySequence.SequenceFormat.NativeText)
+    text = window.hotkey_label.text()
+    assert text.startswith(f"Shortcuts in this window: {native} ask · not set: ")
+    assert "unknown key 'bogus'" in text and text.endswith(GLOBAL_ONLY_ON_WINDOWS)
+    assert [shortcut.key() for shortcut in window.shortcuts] == [QKeySequence("Ctrl+Alt+Q")]
+    meeting = make_meeting(tmp_path, window.bus)
+    calls = []
+    meeting.ask_now = lambda: calls.append("ask")
+    window.add_card(meeting)
+    window.show()
+    window.activateWindow()
+    assert pump(lambda: QApplication.activeWindow() is window)
+    QTest.keyClick(window, Qt.Key.Key_Q, Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.AltModifier)
+    assert pump(lambda: calls == ["ask"], timeout=2)
+    window.hide()
+
+
+def test_window_title_shows_the_version(tmp_path):
+    assert make_window(tmp_path).windowTitle() == f"ContextHelper {VERSION}"
+
+
+def test_system_audio_uses_the_devices_from_the_settings(tmp_path):
+    window = make_window(tmp_path)
+    source = window.make_source()
+    assert isinstance(source, SystemAudioSource) and (source.mic, source.them) == (None, None)
+    window = make_window(tmp_path, mic_device="Headset", them_device="BlackHole 16ch")
+    source = window.make_source()
+    assert (source.mic, source.them) == ("Headset", "BlackHole 16ch")
+
+
+def test_app_icon_is_a_speech_bubble_with_a_check_mark():
+    image = icon_image(CANVAS)
+    assert image.pixelColor(20, 20).alpha() == 0 and image.pixelColor(1000, 1000).alpha() == 0
+    assert image.pixelColor(150, 512).name() != "#ffffff" and image.pixelColor(150, 512).alpha() == 255
+    assert image.pixelColor(300, 620).name() == "#ffffff"
+    assert image.pixelColor(482, 560).name() == "#2f6de0"
+    sizes = app_icon().availableSizes()
+    assert QSize(16, 16) in sizes and QSize(256, 256) in sizes
+
+
+def test_the_committed_icon_png_matches_the_drawing():
+    committed = QImage(str(ROOT / "packaging" / "icon.png")).convertToFormat(QImage.Format.Format_ARGB32)
+    drawn = icon_image(CANVAS).convertToFormat(QImage.Format.Format_ARGB32)
+    assert committed.size() == drawn.size() == QSize(CANVAS, CANVAS)
+    for x in range(0, CANVAS, 32):
+        for y in range(0, CANVAS, 32):
+            a, b = committed.pixelColor(x, y), drawn.pixelColor(x, y)
+            assert max(abs(a.red() - b.red()), abs(a.green() - b.green()), abs(a.blue() - b.blue()),
+                       abs(a.alpha() - b.alpha())) <= 2, (x, y)
+
+
 def test_ui_package_never_names_the_claude_engine():
     for path in (ROOT / "contexthelper" / "ui").glob("*.py"):
         assert "claude" not in path.read_text(encoding="utf-8").lower(), path
@@ -579,3 +645,41 @@ def test_python_m_contexthelper_starts():
                           text=True, timeout=60)
     assert done.returncode == 0, done.stderr
     assert "--engine" in done.stdout and "--settings" in done.stdout
+
+
+def fake_audio_backend(monkeypatch):
+    module = types.SimpleNamespace(all_microphones=lambda: ["mic", "BlackHole 2ch"], all_speakers=lambda: ["speakers"])
+    monkeypatch.setitem(sys.modules, "soundcard", module)
+    monkeypatch.setattr(app_module, "ENGINES", {"claude": lambda models: FakeEngine()})
+    monkeypatch.setattr(app_module, "trusted_certificates", lambda: 120)
+
+
+def test_self_test_checks_the_model_the_audio_backend_and_the_window(tmp_path, monkeypatch, capsys):
+    fake_audio_backend(monkeypatch)
+    path = tmp_path / "settings.json"
+    path.write_text(json.dumps({"hotkeys": {"ask_now": "", "toggle_active": ""}}), encoding="utf-8")
+    assert app_module.main(["--self-test", "--settings", str(path)]) == 0
+    out = capsys.readouterr().out
+    assert "120 CA certificates; audio: 2 inputs, 1 outputs; window: ContextHelper " + VERSION in out
+    assert out.endswith(f"self-test ok {VERSION}\n")
+
+
+def test_self_test_fails_with_the_error(tmp_path, monkeypatch, capsys):
+    fake_audio_backend(monkeypatch)
+    path = tmp_path / "settings.json"
+    path.write_text('{"pause_s": "slow"}', encoding="utf-8")
+    assert app_module.main(["--self-test", "--settings", str(path)]) == 1
+    captured = capsys.readouterr()
+    assert "self-test ok" not in captured.out
+    assert captured.err.startswith("self-test failed: ValueError: ") and "pause_s: expected a number" in captured.err
+
+
+def test_self_test_fails_without_trusted_certificates(tmp_path, monkeypatch, capsys):
+    fake_audio_backend(monkeypatch)
+    monkeypatch.setattr(app_module, "trusted_certificates", lambda: 0)
+    assert app_module.main(["--self-test", "--settings", str(tmp_path / "settings.json")]) == 1
+    assert "no trusted CA certificates" in capsys.readouterr().err
+
+
+def test_trusted_certificates_are_counted():
+    assert app_module.trusted_certificates() >= 0

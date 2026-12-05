@@ -18,6 +18,7 @@ def test_missing_file_gives_defaults(tmp_path):
     assert set(next(iter(settings.roles.values()))) == {"review", "normal", "filter", "hard"}
     assert settings.meetings_dir == Path.home() / ".contexthelper" / "meetings"
     assert settings.hotkeys == {"ask_now": "ctrl+alt+q", "toggle_active": "ctrl+alt+a"}
+    assert settings.mic_device == "" and settings.them_device == ""
     assert settings.path == tmp_path / "settings.json"
 
 
@@ -27,8 +28,10 @@ def test_partial_file_keeps_defaults_merges_dicts_and_ignores_unknown_keys(tmp_p
     path.write_text(json.dumps({"topics": ["PROJ-142"], "pause_s": 2, "min_words": 8, "filter_enabled": True,
                                 "meetings_dir": str(tmp_path / "m"), "unknown": 1,
                                 "roles": {engine: {"review": "custom"}, "other": {"normal": "x"}},
-                                "hotkeys": {"ask_now": "ctrl+shift+space"}}), encoding="utf-8")
+                                "hotkeys": {"ask_now": "ctrl+shift+space"}, "them_device": "BlackHole 16ch"}),
+                    encoding="utf-8")
     settings = Settings.load(path)
+    assert settings.them_device == "BlackHole 16ch" and settings.mic_device == ""
     assert settings.topics == ["PROJ-142"]
     assert settings.pause_s == 2.0 and isinstance(settings.pause_s, float)
     assert settings.min_words == 8 and settings.filter_enabled is True

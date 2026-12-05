@@ -9,7 +9,11 @@ import pytest
 from PySide6.QtCore import QCoreApplication
 from PySide6.QtWidgets import QApplication
 
-from contexthelper.ui.hotkeys import MOD_ALT, MOD_CONTROL, MOD_SHIFT, MOD_WIN, WM_HOTKEY, GlobalHotkeys, parse_hotkey
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QKeySequence
+
+from contexthelper.ui.hotkeys import (F_KEYS, KEYS, MOD_ALT, MOD_CONTROL, MOD_SHIFT, MOD_WIN, WM_HOTKEY, GlobalHotkeys,
+                                      key_sequence, parse_hotkey)
 
 APP = QApplication.instance() or QApplication([])
 UNUSED = "ctrl+alt+shift+f24"
@@ -34,6 +38,32 @@ def test_parse_hotkey(text, expected):
 def test_parse_hotkey_rejects_bad_strings(text):
     with pytest.raises(ValueError):
         parse_hotkey(text)
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("ctrl+alt+q", "Ctrl+Alt+Q"),
+    (" Control + Shift + 7 ", "Ctrl+Shift+7"),
+    ("win+f9", "Meta+F9"),
+    ("alt+pageup", "Alt+PgUp"),
+    ("ctrl+pagedown", "Ctrl+PgDown"),
+    ("escape", "Esc"),
+    ("f8", "F8"),
+])
+def test_key_sequence_for_window_shortcuts(text, expected):
+    assert key_sequence(text) == QKeySequence(expected)
+
+
+@pytest.mark.parametrize("key", sorted(KEYS) + [f"f{number}" for number in range(1, F_KEYS + 1)] + ["a", "z", "0", "9"])
+def test_every_hotkey_key_is_a_known_qt_key(key):
+    sequence = key_sequence(f"ctrl+alt+{key}")
+    assert sequence.count() == 1 and sequence[0].key() != Qt.Key.Key_unknown
+    assert sequence[0].keyboardModifiers() == Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.AltModifier
+
+
+@pytest.mark.parametrize("text", ["", "ctrl+", "hyper+a", "ctrl+f25", "ctrl+spacebar"])
+def test_key_sequence_rejects_bad_strings(text):
+    with pytest.raises(ValueError):
+        key_sequence(text)
 
 
 def test_bad_hotkey_string_is_reported_not_raised():

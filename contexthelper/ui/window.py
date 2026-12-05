@@ -1,5 +1,5 @@
 from PySide6.QtCore import Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QFont, QGuiApplication, QIcon, QPainter, QPixmap
+from PySide6.QtGui import QFont, QGuiApplication, QKeySequence, QShortcut
 from PySide6.QtWidgets import (QApplication, QCheckBox, QFrame, QMainWindow, QMessageBox, QScrollArea,
                                QSizePolicy, QSystemTrayIcon, QTabWidget, QTextBrowser, QVBoxLayout, QWidget)
 
@@ -11,8 +11,10 @@ from contexthelper.meeting import Meeting
 from contexthelper.stt.base import Recognizer
 from contexthelper.triggers import ASKED
 from contexthelper.ui.card import HOTKEY_ACTIONS, MeetingCard, dim, plain_label, scaled, themed
-from contexthelper.ui.hotkeys import GlobalHotkeys
+from contexthelper.ui.hotkeys import GlobalHotkeys, key_sequence
+from contexthelper.ui.icon import app_icon
 from contexthelper.ui.setup import SetupView
+from contexthelper.version import VERSION
 
 try:
     import winsound
@@ -29,29 +31,14 @@ BANNER_SCALE = 1.2
 WINDOW_SIZE = (600, 720)
 NOTIFY_MS = 10000
 MESSAGE_MS = 4000
+GLOBAL_ONLY_ON_WINDOWS = "global hotkeys work only on Windows"
 
 
 def beep() -> None:
     if winsound is not None:
         winsound.MessageBeep(winsound.MB_ICONEXCLAMATION)
-
-
-def app_icon() -> QIcon:
-    pixmap = QPixmap(64, 64)
-    pixmap.fill(Qt.GlobalColor.transparent)
-    painter = QPainter(pixmap)
-    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-    painter.setPen(Qt.PenStyle.NoPen)
-    painter.setBrush(QColor(MEETING_COLORS[0]))
-    painter.drawRoundedRect(4, 4, 56, 56, 14, 14)
-    font = QFont()
-    font.setPixelSize(38)
-    font.setBold(True)
-    painter.setFont(font)
-    painter.setPen(QColor("white"))
-    painter.drawText(pixmap.rect(), Qt.AlignmentFlag.AlignCenter, "C")
-    painter.end()
-    return QIcon(pixmap)
+    else:
+        QApplication.beep()
 
 
 class Banner(QFrame):
@@ -108,7 +95,8 @@ class MainWindow(QMainWindow):
         self.created = 0
         self.closing = False
         self.alert_card: MeetingCard | None = None
-        self.setWindowTitle(APP_NAME)
+        self.shortcuts: list[QShortcut] = []
+        self.setWindowTitle(f"{APP_NAME} {VERSION}")
         self.setWindowIcon(app_icon())
         self.resize(*WINDOW_SIZE)
 
@@ -191,17 +179,30 @@ class MainWindow(QMainWindow):
 
     def register_hotkeys(self) -> None:
         working, problems = [], []
+        is_global = self.hotkeys.available
         for action, text in self.settings.hotkeys.items():
             if action not in HOTKEY_ACTIONS:
                 problems.append(f"unknown hotkey action {action!r}")
-            elif text:
-                problem = self.hotkeys.register(text, lambda a=action: self.on_hotkey(a))
-                if problem:
-                    problems.append(problem)
-                else:
-                    working.append(f"{text} {ACTION_LABELS[action]}")
-        parts = (["Hotkeys: " + ", ".join(working)] if working else []) + (
-            ["not set: " + "; ".join(problems)] if problems else [])
+                continue
+            if not text:
+                continue
+            try:
+                sequence = key_sequence(text)
+            except ValueError as error:
+                problems.append(str(error))
+                continue
+            shortcut = QShortcut(sequence, self)
+            shortcut.activated.connect(lambda a=action: self.on_hotkey(a))
+            self.shortcuts.append(shortcut)
+            problem = self.hotkeys.register(text, lambda a=action: self.on_hotkey(a)) if is_global else None
+            name = text if is_global else sequence.toString(QKeySequence.SequenceFormat.NativeText)
+            if problem:
+                problems.append(problem)
+            else:
+                working.append(f"{name} {ACTION_LABELS[action]}")
+        title = "Hotkeys: " if is_global else "Shortcuts in this window: "
+        parts = ([title + ", ".join(working)] if working else []) + (
+            ["not set: " + "; ".join(problems)] if problems else []) + ([] if is_global else [GLOBAL_ONLY_ON_WINDOWS])
         self.hotkey_label.setText(" · ".join(parts))
         self.hotkey_label.setToolTip("\n".join(parts))
 
@@ -317,7 +318,7 @@ class MainWindow(QMainWindow):
     def make_source(self) -> AudioSource:
         files = self.setup.wav_files()
         if files is None:
-            return SystemAudioSource()
+            return SystemAudioSource(self.settings.mic_device or None, self.settings.them_device or None)
         me, them = files
         if me is None and them is None:
             raise ValueError("Pick at least one WAV file (me or them).")

@@ -1,4 +1,3 @@
-import importlib.util
 from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
@@ -13,13 +12,7 @@ FRAME = 512
 CONTEXT = 64
 FRAME_SECONDS = FRAME / SAMPLE_RATE
 RELEASE_GAP = 0.15
-
-
-def default_model_path() -> Path:
-    package = importlib.util.find_spec("silero_vad")
-    if package is None:
-        raise RuntimeError("silero-vad is not installed: pip install --no-deps silero-vad")
-    return Path(package.submodule_search_locations[0]) / "data" / "silero_vad.onnx"
+MODEL_PATH = Path(__file__).resolve().parent / "models" / "silero_vad.onnx"
 
 
 class SileroVad:
@@ -27,7 +20,7 @@ class SileroVad:
         options = onnxruntime.SessionOptions()
         options.inter_op_num_threads = 1
         options.intra_op_num_threads = 1
-        self.session = onnxruntime.InferenceSession(str(model_path or default_model_path()), sess_options=options,
+        self.session = onnxruntime.InferenceSession(str(model_path or MODEL_PATH), sess_options=options,
                                                     providers=["CPUExecutionProvider"])
         self.rate = np.array(SAMPLE_RATE, dtype=np.int64)
         self.reset()

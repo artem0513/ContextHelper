@@ -4,6 +4,7 @@ from ctypes import wintypes
 from typing import Callable
 
 from PySide6.QtCore import QAbstractNativeEventFilter
+from PySide6.QtGui import QKeySequence
 
 MOD_ALT, MOD_CONTROL, MOD_SHIFT, MOD_WIN, MOD_NOREPEAT = 0x0001, 0x0002, 0x0004, 0x0008, 0x4000
 WM_HOTKEY = 0x0312
@@ -15,6 +16,13 @@ MODIFIERS = {"ctrl": MOD_CONTROL, "control": MOD_CONTROL, "alt": MOD_ALT, "shift
 KEYS = {"space": 0x20, "enter": 0x0D, "return": 0x0D, "tab": 0x09, "esc": 0x1B, "escape": 0x1B, "backspace": 0x08,
         "insert": 0x2D, "delete": 0x2E, "home": 0x24, "end": 0x23, "pageup": 0x21, "pagedown": 0x22, "left": 0x25,
         "up": 0x26, "right": 0x27, "down": 0x28, "pause": 0x13}
+QT_NAMES = {"control": "ctrl", "win": "meta", "pageup": "pgup", "pagedown": "pgdown"}
+
+
+def key_sequence(text: str) -> QKeySequence:
+    parse_hotkey(text)
+    parts = [part.strip().lower() for part in str(text).split("+")]
+    return QKeySequence("+".join(QT_NAMES.get(part, part) for part in parts))
 
 
 def parse_hotkey(text: str) -> tuple[int, int]:
@@ -43,6 +51,10 @@ class GlobalHotkeys(QAbstractNativeEventFilter):
         self.actions: dict[int, Callable[[], None]] = {}
         self.next_id = FIRST_ID
         self.user32 = ctypes.WinDLL("user32", use_last_error=True) if sys.platform == "win32" else None
+
+    @property
+    def available(self) -> bool:
+        return self.user32 is not None
 
     def register(self, text: str, action: Callable[[], None]) -> str | None:
         try:

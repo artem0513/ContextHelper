@@ -7,3 +7,5 @@ meetings/
 recordings/
 *.wav
 *.mp3
+build/
+dist/
