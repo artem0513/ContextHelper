@@ -1,0 +1,27 @@
+{
+ "_captured": "Claude Code 2.1.329, 2026-12-05: stdin of a PostToolUse command hook (matcher Bash|PowerShell) during `claude -p --model haiku`; ids and paths replaced with placeholders",
+ "session_id": "00000000-0000-0000-0000-000000000000",
+ "transcript_path": "<transcript>",
+ "cwd": "<repo>",
+ "permission_mode": "bypassPermissions",
+ "hook_event_name": "PostToolUse",
+ "tool_name": "PowerShell",
+ "tool_input": {
+  "command": "git -c user.name=t -c user.email=t@t commit --allow-empty -m 'PS-1 probe'",
+  "description": "Create empty commit with PS-1 probe message"
+ },
+ "tool_response": {
+  "stdout": "[master (root-commit) 7da766f] PS-1 probe",
+  "stderr": "",
+  "interrupted": false,
+  "isImage": false,
+  "gitOperation": {
+   "commit": {
+    "sha": "7da766f",
+    "kind": "committed",
+    "branch": "master"
+   }
+  }
+ },
+ "tool_use_id": "toolu_captured"
+}
