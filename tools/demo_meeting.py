@@ -59,7 +59,7 @@ class DemoSession:
 class DemoEngine:
     name = "demo"
 
-    def list_sessions(self):
+    def list_sessions(self, include_headless=False):
         return [SessionInfo("demo", "demo-session", Path.cwd(), "Demo session", datetime.now())]
 
     def fork(self, session, role):
@@ -97,7 +97,7 @@ def load_engine(spec: str, settings: Settings):
 
 
 def pick_session(engine, wanted: str | None) -> SessionInfo:
-    sessions = engine.list_sessions()
+    sessions = engine.list_sessions(include_headless=bool(wanted))
     if wanted:
         sessions = [s for s in sessions if wanted.lower() in f"{s.id} {s.title}".lower()]
     if not sessions:

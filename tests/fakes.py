@@ -101,7 +101,7 @@ class FakeEngine:
         self.usage = Usage(input_tokens=100, output_tokens=10, cache_read_tokens=1000, cache_write_tokens=50,
                            cost_usd=0.01)
 
-    def list_sessions(self):
+    def list_sessions(self, include_headless=False):
         self.calls.append(("list_sessions",))
         return [session_info()]
 

@@ -1,8 +1,9 @@
 from pathlib import Path
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtWidgets import (QButtonGroup, QFileDialog, QFormLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
-                               QPushButton, QRadioButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QFileDialog, QFormLayout, QHBoxLayout, QHeaderView, QLabel,
+                               QLineEdit, QPushButton, QRadioButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout,
+                               QWidget)
 
 from contexthelper.config import Settings
 from contexthelper.engine.base import AgentEngine, SessionInfo
@@ -36,8 +37,12 @@ class SetupView(QWidget):
         self.filter.textChanged.connect(self.apply_filter)
         self.refresh = QPushButton("Refresh")
         self.refresh.clicked.connect(self.load_sessions)
+        self.headless = QCheckBox("Show headless sessions")
+        self.headless.setToolTip("Also list sessions started without a window, e.g. by scripts or reviews")
+        self.headless.toggled.connect(self.load_sessions)
         filter_row = QHBoxLayout()
         filter_row.addWidget(self.filter, 1)
+        filter_row.addWidget(self.headless)
         filter_row.addWidget(self.refresh)
         self.tree = QTreeWidget()
         self.tree.setHeaderLabels(list(COLUMNS))
@@ -132,7 +137,8 @@ class SetupView(QWidget):
     def load_sessions(self) -> None:
         self.refresh.setEnabled(False)
         self.say("Loading sessions…")
-        Background(self, self.engine.list_sessions, self.sessions_loaded)
+        include = self.headless.isChecked()
+        Background(self, lambda: self.engine.list_sessions(include_headless=include), self.sessions_loaded)
 
     def sessions_loaded(self, sessions, error) -> None:
         self.refresh.setEnabled(self.tree.isEnabled())

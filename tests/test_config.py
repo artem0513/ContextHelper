@@ -17,7 +17,7 @@ def test_missing_file_gives_defaults(tmp_path):
     assert settings.roles == config.default_roles()
     assert set(next(iter(settings.roles.values()))) == {"review", "normal", "filter", "hard"}
     assert settings.meetings_dir == Path.home() / ".contexthelper" / "meetings"
-    assert settings.hotkeys == {"ask_now": "ctrl+alt+space", "toggle_active": "ctrl+alt+a"}
+    assert settings.hotkeys == {"ask_now": "ctrl+alt+q", "toggle_active": "ctrl+alt+a"}
     assert settings.path == tmp_path / "settings.json"
 
 

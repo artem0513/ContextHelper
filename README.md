@@ -9,9 +9,12 @@ check its answer against the code.
 - Step 2, decision log and commit reminder hook: [docs/decision-log.md](docs/decision-log.md)
 - Step 3, recognition test: the recording and comparison tools are ready; a real call is still to be
   recorded and compared: [docs/recognition-test.md](docs/recognition-test.md)
-- Step 4, the desktop window (`contexthelper/ui/`): session picker, brief, one meeting card (hint, alerts,
-  transcript, usage), global hotkeys, summary to the clipboard. Tested offscreen with fakes; not yet used
-  on a real call. Design: [docs/architecture.md](docs/architecture.md)
+- Step 4, MVP for one meeting: read-only fork, live pipeline and the desktop window (`contexthelper/ui/`):
+  session picker, brief, one meeting card (hint, alerts, transcript, usage), global hotkeys, summary to the
+  clipboard. Checked end to end with synthesized English and Russian/Ukrainian speech (real VAD,
+  `gpt-transcribe` and a Haiku fork: hint 4 s after the question, in the language of the question), real
+  microphone and loopback capture, and the native window. Not yet used on a real call.
+  Design: [docs/architecture.md](docs/architecture.md)
 
 ## Setup
 Python 3.13 (onnxruntime has no wheels for newer Python yet):
@@ -40,7 +43,7 @@ Options: `--settings <file>` (default `%USERPROFILE%\.contexthelper\settings.jso
 4. **Finish** writes `summary.md` in the meeting folder and copies the summary to the clipboard. Nothing
    is written into your working session.
 
-Hotkeys come from `hotkeys` in the settings: `ask_now` (default `ctrl+alt+space`, "What do I answer?"),
+Hotkeys come from `hotkeys` in the settings: `ask_now` (default `ctrl+alt+q`, "What do I answer?"),
 `toggle_active` (default `ctrl+alt+a`); `ask_hard` and `not_for_me` can be added. A hotkey that another
 program already uses is shown in the status bar and the button still works.
 

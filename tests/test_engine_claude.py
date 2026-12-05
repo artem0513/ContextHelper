@@ -332,3 +332,17 @@ def test_list_sessions_prefers_app_title_and_hides_own_forks(tmp_path):
                                                                 "fork-1": "first message"}
     engine.remember_fork("fork-1")
     assert [s.id for s in engine.list_sessions()] == ["named"]
+
+
+def test_list_sessions_hides_headless_sessions_unless_asked(tmp_path):
+    projects = tmp_path / "projects"
+    write_jsonl(projects / "C--work" / "desk.jsonl", [
+        {"type": "user", "cwd": "C:\\work", "turnOrigin": "human", "message": {"role": "user", "content": "by hand"}}])
+    write_jsonl(projects / "C--work" / "script.jsonl", [
+        {"type": "user", "cwd": "C:\\work", "isMeta": True, "turnOrigin": "human", "message": {"content": "meta"}},
+        {"type": "user", "cwd": "C:\\work", "turnOrigin": "sdk", "message": {"role": "user", "content": "from -p"}}])
+    write_jsonl(projects / "C--work" / "old.jsonl", [
+        {"type": "user", "cwd": "C:\\work", "message": {"role": "user", "content": "no origin field"}}])
+    engine = ClaudeCodeEngine(projects_dir=projects, forks_file=tmp_path / "forks.txt")
+    assert sorted(s.id for s in engine.list_sessions()) == ["desk", "old"]
+    assert sorted(s.id for s in engine.list_sessions(include_headless=True)) == ["desk", "old", "script"]

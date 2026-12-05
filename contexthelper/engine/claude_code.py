@@ -40,6 +40,7 @@ REMINDER = re.compile(r"<system-reminder>.*?</system-reminder>", re.DOTALL)
 TAG = re.compile(r"<[^<>\n]+>")
 COST_STATE = b'{"type":"cost-state"'
 CUSTOM_TITLE = re.compile(rb'"type":"custom-title","customTitle":("(?:[^"\\]|\\.)*")')
+HEADLESS_ORIGIN = "sdk"
 TITLE_TAIL_BYTES = 262144
 COST_TAIL_BYTES = 2 * 1024 * 1024
 FORKS_FILE = Path.home() / ".contexthelper" / "forks.txt"
@@ -81,8 +82,9 @@ def user_title(record: dict) -> str | None:
     return None
 
 
-def session_start(path: Path) -> tuple[str, str] | None:
+def session_start(path: Path) -> tuple[str, str, bool] | None:
     cwd = title = None
+    headless = False
     try:
         with path.open(encoding="utf-8", errors="replace") as lines:
             for line in itertools.islice(lines, SCAN_LINES):
@@ -93,9 +95,11 @@ def session_start(path: Path) -> tuple[str, str] | None:
                 except ValueError:
                     continue
                 cwd = cwd or record.get("cwd")
-                title = title or user_title(record)
+                if not title:
+                    title = user_title(record)
+                    headless = bool(title) and record.get("turnOrigin") == HEADLESS_ORIGIN
                 if cwd and title:
-                    return cwd, title
+                    return cwd, title, headless
     except OSError:
         return None
     return None
@@ -171,7 +175,7 @@ class ClaudeCodeEngine:
     def session_file(self, session_id: str) -> Path | None:
         return next(self.projects_dir.glob(f"*/{session_id}.jsonl"), None)
 
-    def list_sessions(self, limit: int = SESSION_LIMIT) -> list[SessionInfo]:
+    def list_sessions(self, include_headless: bool = False, limit: int = SESSION_LIMIT) -> list[SessionInfo]:
         stamped = []
         for path in self.projects_dir.glob("*/*.jsonl"):
             try:
@@ -184,7 +188,7 @@ class ClaudeCodeEngine:
             if path.stem in forks:
                 continue
             found = session_start(path)
-            if found:
+            if found and (include_headless or not found[2]):
                 sessions.append(SessionInfo(self.name, path.stem, Path(found[0]), custom_title(path) or found[1],
                                             datetime.fromtimestamp(mtime)))
                 if len(sessions) >= limit:

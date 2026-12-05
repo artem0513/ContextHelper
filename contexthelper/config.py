@@ -15,7 +15,7 @@ def default_roles() -> dict[str, dict[str, str]]:
 
 
 def default_hotkeys() -> dict[str, str]:
-    return {"ask_now": "ctrl+alt+space", "toggle_active": "ctrl+alt+a"}
+    return {"ask_now": "ctrl+alt+q", "toggle_active": "ctrl+alt+a"}
 
 
 @dataclass
