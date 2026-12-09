@@ -421,6 +421,7 @@ def test_flow_start_live_summary_and_back(tmp_path):
     assert live.brief["path"] == str(meeting.folder / "brief.md")
     QGuiApplication.clipboard().setText("")
     meeting.transcript.append(Utterance("them", "Should we keep the retry?", 0.0, 2.0))
+    live.confirm_finish = lambda: True
     live.finish_button.click()
     assert live.finishing and not live.ask.isEnabled() and live.state_label.text() == "Finishing…"
     summary = window.summary_view
@@ -1388,3 +1389,61 @@ def test_a_failed_import_says_why_and_keeps_the_selection(tmp_path):
     assert pump(lambda: view.import_button.isEnabled() and not view.message.isHidden())
     assert view.message.text.text() == "Could not import the session: not a session file"
     assert view.selected_session().id == "work-session"
+
+
+def test_finish_meeting_asks_first_and_cancel_keeps_the_meeting_running(tmp_path):
+    window = make_window(tmp_path)
+    window.begin(False)
+    live = window.live
+    asked = []
+    live.confirm_finish = lambda: asked.append(True) or False
+    live.finish_button.click()
+    assert asked == [True] and not live.finishing and not live.closed and window.running()
+    end(window)
+
+
+def test_silence_warns_then_finishes_the_meeting_by_itself(tmp_path):
+    window = make_window(tmp_path, auto_finish_silence_s=90)
+    window.begin(False)
+    live, meeting = window.live, window.meeting
+    quiet = {"s": None}
+    meeting.quiet_seconds = lambda: quiet["s"]
+    live.tick()
+    assert live.silence_banner.isHidden()
+    quiet["s"] = 60.0
+    live.tick()
+    assert live.silence_banner.isHidden()
+    quiet["s"] = 80.0
+    live.tick()
+    assert not live.silence_banner.isHidden()
+    assert live.silence_banner.text.text() == "Nobody has spoken for 1 min 20 s. The meeting finishes in 10 s."
+    kept = []
+    meeting.keep_listening = lambda: kept.append(True)
+    live.silence_banner.button.click()
+    assert kept == [True] and live.silence_banner.isHidden()
+    quiet["s"] = 90.0
+    live.tick()
+    assert live.finishing or live.closed
+    summary = window.summary_view
+    assert pump(lambda: summary.text, timeout=30)
+    assert summary.banner.text.text().startswith("The meeting finished by itself after 1 min 30 s of silence.")
+
+
+def test_silence_never_finishes_before_anyone_spoke_or_when_switched_off(tmp_path):
+    window = make_window(tmp_path, auto_finish_silence_s=0)
+    window.begin(False)
+    window.meeting.quiet_seconds = lambda: 1000.0
+    window.live.tick()
+    assert not window.live.finishing and window.live.silence_banner.isHidden()
+    end(window)
+
+
+def test_what_should_i_ask_next_asks_the_assistant_for_the_next_question(tmp_path):
+    window = make_window(tmp_path)
+    window.begin(False)
+    live = window.live
+    assert live.next_button.text() == "What should I ask next?"
+    live.next_button.click()
+    assert pump(lambda: live.say != "" or live.meeting.hints >= 1, timeout=10)
+    assert "what should I ask next" in window.meeting.engine.forks[0].sent[-1]
+    end(window)

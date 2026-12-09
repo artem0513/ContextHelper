@@ -10,7 +10,7 @@ ASK_WINDOW_S = 15.0
 ALERT_REPEAT_S = 60.0
 ME_TALK_WORDS = 3
 MIN_TERM_CHARS = 3
-IMMEDIATE_ACTIVATION = ("hotkey",)
+IMMEDIATE_ACTIVATION = ("hotkey", "next", "toggle")
 
 CYRILLIC = "а-яёіїєґ"
 CYRILLIC_VOWELS = "аяоёеэыиуюйьіїє"
@@ -155,7 +155,7 @@ class Triggers:
         self.pending: list[Utterance] = []
         self.in_flight = False
         self.question = False
-        self.ask = False
+        self.ask: str | None = None
         self.note = False
         self.activation: str | None = None
         self.last_relevant = clock()
@@ -207,11 +207,12 @@ class Triggers:
             actions += self.deactivate("timeout")
         return actions + self.evaluate(now)
 
-    def on_hotkey_ask(self) -> list[Action]:
+    def on_hotkey_ask(self, request: str = "hotkey") -> list[Action]:
+        """request: "hotkey" (what do I answer) or "next" (what should I ask next)."""
         now = self.clock()
         self.last_relevant = now
-        actions = self.activate("hotkey") if self.mode == PASSIVE else []
-        self.ask = True
+        actions = self.activate(request) if self.mode == PASSIVE else []
+        self.ask = request
         return actions + self.evaluate(now)
 
     def on_note(self) -> list[Action]:
@@ -224,9 +225,9 @@ class Triggers:
     def on_toggle_active(self) -> list[Action]:
         now = self.clock()
         if self.mode == ACTIVE:
-            return self.deactivate("hotkey")
+            return self.deactivate("toggle")
         self.last_relevant = now
-        return self.activate("hotkey") + self.evaluate(now)
+        return self.activate("toggle") + self.evaluate(now)
 
     def turn_finished(self) -> list[Action]:
         self.in_flight = False
@@ -282,12 +283,15 @@ class Triggers:
 
     def deactivate(self, reason: str) -> list[Action]:
         self.mode = PASSIVE
-        self.pending, self.question, self.ask, self.activation = [], False, False, None
+        self.pending, self.question, self.ask, self.activation = [], False, None, None
         return [ModeChange(PASSIVE, reason)]
 
     def them_quiet(self, now: float, seconds: float) -> bool:
-        since = self.silent_since.get(THEM)
-        return not self.speaking.get(THEM) and (since is None or now - since >= seconds)
+        return self.quiet(THEM, now, seconds)
+
+    def quiet(self, speaker: str, now: float, seconds: float) -> bool:
+        since = self.silent_since.get(speaker)
+        return not self.speaking.get(speaker) and (since is None or now - since >= seconds)
 
     def monologue(self, now: float) -> bool:
         if self.run_start is None:
@@ -301,16 +305,19 @@ class Triggers:
         if self.note:
             return "manual"
         if self.ask:
-            return "hotkey"
+            return self.ask
         words = sum(word_count(u.text) for u in self.pending if u.speaker != ME)
-        if not words:
-            return None
-        if self.question and self.them_quiet(now, self.settings.question_pause_s):
-            return "question"
-        if words >= self.settings.min_words and self.them_quiet(now, self.settings.pause_s):
-            return "pause"
-        if self.monologue(now):
-            return "monologue"
+        if words:
+            if self.question and self.them_quiet(now, self.settings.question_pause_s):
+                return "question"
+            if words >= self.settings.min_words and self.them_quiet(now, self.settings.pause_s):
+                return "pause"
+            if self.monologue(now):
+                return "monologue"
+        mine = sum(word_count(u.text) for u in self.pending if u.speaker == ME)
+        if (mine >= self.settings.my_min_words and self.quiet(ME, now, self.settings.my_pause_s)
+                and self.them_quiet(now, self.settings.my_pause_s)):
+            return "my_pause"
         return None
 
     def evaluate(self, now: float) -> list[Action]:
@@ -325,6 +332,6 @@ class Triggers:
         return [self.dispatch(SendTurn(self.format_block(self.pending), reason), now)] if reason else []
 
     def dispatch(self, action: Action, now: float) -> Action:
-        self.pending, self.question, self.ask, self.note, self.activation = [], False, False, False, None
+        self.pending, self.question, self.ask, self.note, self.activation = [], False, None, False, None
         self.in_flight, self.last_sent = True, now
         return action

@@ -200,3 +200,18 @@ def test_copied_session_rules_and_brief_answer_from_the_conversation_and_never_f
                                                                                                copied=True)
     agenda = prompts.agenda_prepare(["Who owns the release?"], "en", copied=True)
     assert prompts.COPY_NOTE in agenda and "read tools" not in agenda and "general knowledge" not in agenda
+
+
+def test_every_rule_set_asks_the_assistant_to_drive_the_call():
+    for text in (prompts.rules("en"), prompts.rules("en", copied=True), prompts.general_rules("en")):
+        assert prompts.DRIVE in text and '"SAY: -"' in text
+    for part in ("SAY is the answer", "short comment", "next point", "next question or step"):
+        assert part in prompts.DRIVE
+
+
+def test_a_request_from_a_button_keeps_its_instruction_when_it_switches_the_assistant_on():
+    text = prompts.activated("[them 10:00:01] hi", "", request="next")
+    assert prompts.REASONS["next"] in text and "SAY/WHY/SOURCE" in text
+    assert prompts.REASONS["hotkey"] in prompts.activated("", "", request="hotkey")
+    assert "The owner asked" not in prompts.activated("", "", request="name")
+    assert "the owner paused while speaking" in prompts.turn("[me 10:00:01] text", "my_pause")

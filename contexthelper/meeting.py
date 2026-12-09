@@ -33,7 +33,8 @@ DRAIN_S = 60.0
 JOIN_S = 60.0
 NOT_FOR_ME_CONTEXT_S = 60.0
 MAX_PASSIVE_CHARS = 24000
-FILTERED_REASONS = ("pause", "question", "monologue")
+FILTERED_REASONS = ("pause", "question", "monologue", "my_pause")
+HINTS_FILE = "hints.md"
 SCREENSHOTS_DIR = "screenshots"
 ECHO_HINT_DROPS = 3
 ECHO_FOUND = "the microphone hears the call: lines it repeats are removed"
@@ -121,6 +122,7 @@ class Meeting:
         self.screenshots = 0
         self.last_turn_text = ""
         self.last_alert: tuple[Alert, float] | None = None
+        self.last_voice: float | None = None
         self.totals = {"turns": 0, "input_tokens": 0, "output_tokens": 0, "cache_read_tokens": 0,
                        "cache_write_tokens": 0, "cost_usd": 0.0}
         self.limit: LimitInfo | None = None
@@ -250,6 +252,18 @@ class Meeting:
 
     def ask_now(self) -> None:
         self.post(("ask",))
+
+    def ask_next(self) -> None:
+        self.post(("ask", "next"))
+
+    def quiet_seconds(self) -> float | None:
+        """Seconds since anyone was last heard, or None before the first voice of the meeting."""
+        last = self.last_voice
+        return None if last is None else max(0.0, self.now() - last)
+
+    def keep_listening(self) -> None:
+        if self.last_voice is not None:
+            self.last_voice = self.now()
 
     def toggle_active(self) -> None:
         self.post(("toggle",))
@@ -503,6 +517,8 @@ class Meeting:
 
     def handle(self, item: tuple) -> None:
         kind = item[0]
+        if kind in ("utterance", "speech"):
+            self.last_voice = self.now()
         if kind == "utterance":
             self.processed = max(self.processed, item[1] + 1)
             self.apply(self.triggers.on_utterance(item[2]))
@@ -512,7 +528,7 @@ class Meeting:
                 self.echo.on_speech(item[1], item[2], item[3])
             self.apply(self.triggers.on_speech(item[1], item[2], item[3]))
         elif kind == "ask":
-            self.apply(self.triggers.on_hotkey_ask())
+            self.apply(self.triggers.on_hotkey_ask(*item[1:]))
         elif kind == "note":
             self.processed = max(self.processed, item[1] + 1)
             self.notes.append(item[2])
@@ -607,7 +623,7 @@ class Meeting:
                 if notes:
                     self.jobs.put(("turn", lambda b=block, p=passive, n=notes: self.note_job(b, p, n)))
                 else:
-                    self.jobs.put(("turn", lambda b=block, p=passive: self.activation_job(b, p)))
+                    self.jobs.put(("turn", lambda b=block, p=passive, r=action.reason: self.activation_job(b, p, r)))
 
     def activation_parts(self) -> tuple[str, str]:
         items = self.transcript.utterances(0, self.processed)
@@ -644,14 +660,15 @@ class Meeting:
         if reply is not None:
             self.publish_hint(reply, reason)
 
-    def activation_job(self, block: str, passive: str) -> None:
+    def activation_job(self, block: str, passive: str, request: str = "") -> None:
         block = "\n".join(part for part in (self.carry, block) if part)
         self.carry = ""
         summary = self.summarize(passive)
         self.last_turn_text = block
-        reply = self.converse(prompts.activated(block, summary, self.agenda_note()), "activated")
+        reason = request if request in prompts.REQUESTS else "activated"
+        reply = self.converse(prompts.activated(block, summary, self.agenda_note(), request), reason)
         if reply is not None:
-            self.publish_hint(reply, "activated")
+            self.publish_hint(reply, reason)
 
     def note_job(self, block: str, passive: str, notes: list[tuple[str, list[bytes]]]) -> None:
         block = "\n".join(part for part in (self.carry, block) if part)
@@ -810,9 +827,18 @@ class Meeting:
         translating = bool(say) and self.translation_enabled and mostly_latin(say, 1)
         self.publish("hint", id=hint, say=say, why=why, source=source, raw=reply, reason=reason,
                      translating=translating)
+        self.log_hint(say, why, source, reason)
         if translating and not self.translator.add(
                 say, lambda text, language, n=hint, s=say: self.say_translated(n, s, text, language), first=True):
             self.say_translated(hint, say, "", self.translation_target)
+
+    def log_hint(self, say: str, why: str, source: str, reason: str) -> None:
+        line = f"- [{datetime.now():%H:%M:%S}] ({reason}) SAY: {say or '-'} | WHY: {why} | SOURCE: {source}\n"
+        try:
+            with (self.folder / HINTS_FILE).open("a", encoding="utf-8") as hints:
+                hints.write(line)
+        except OSError as error:
+            log.warning("could not write %s: %s", HINTS_FILE, error)
 
     def write_summary(self) -> str | None:
         items = self.transcript.utterances()

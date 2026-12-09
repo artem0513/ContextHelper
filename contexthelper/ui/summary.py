@@ -78,7 +78,7 @@ class SummaryView(QWidget):
         self.copy.setEnabled(False)
         self.new.setEnabled(False)
 
-    def set_summary(self, text: str | None, path: str, error: str = "") -> None:
+    def set_summary(self, text: str | None, path: str, error: str = "", note: str = "") -> None:
         self.stripe.set_running(False)
         self.waiting.hide()
         self.text = text or ""
@@ -94,6 +94,8 @@ class SummaryView(QWidget):
         if error:
             self.banner.show_message("danger", f"{NO_SUMMARY if not text else 'Finished with a problem.'} {error}")
         elif text:
-            self.banner.show_message("success", COPIED)
+            self.banner.show_message("success", f"{note} {COPIED}" if note else COPIED)
+        elif note:
+            self.banner.show_message("info", note)
         else:
             self.banner.show_message("danger", NO_SUMMARY)

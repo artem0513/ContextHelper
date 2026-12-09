@@ -2,7 +2,7 @@ from datetime import datetime
 
 from PySide6.QtCore import QEvent, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QActionGroup, QKeySequence, QShortcut
-from PySide6.QtWidgets import QFrame, QHBoxLayout, QMenu, QPushButton, QSizePolicy, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QDialog, QFrame, QHBoxLayout, QMenu, QPushButton, QSizePolicy, QVBoxLayout, QWidget
 
 from contexthelper.events import Event
 from contexthelper.meeting import Meeting
@@ -14,6 +14,7 @@ from contexthelper.ui import theme
 from contexthelper.ui.agenda_view import AgendaPanel
 from contexthelper.ui.background import Background
 from contexthelper.ui.composer import Composer, image_files
+from contexthelper.ui.dialogs import ConfirmDialog
 from contexthelper.ui.transcript_view import TranscriptPanel
 from contexthelper.ui.widgets import (LANGUAGE_CODES, Banner, Dot, ElidedLabel, IconLabel, LinesLabel, Stripe,
                                       TranslationBlock, bar, button, chip, icon_button, label, row, set_chip, set_tone)
@@ -27,7 +28,14 @@ NO_CONTEXT_TIP = "General meeting: the assistant does not read any working sessi
 CONTEXT_CHARS = 28
 STATUS_WORDS = {"listening", "stopped", "finished", "discarded", "translation on", "translation off"}
 BUSY_TEXT = {"prepare": "Preparing the brief…", "summary": "Writing the summary…",
-             "agenda": "Preparing your questions…"}
+             "agenda": "Preparing your questions…", "next": "Finding the next question…"}
+FINISH_TITLE = "Finish the meeting?"
+FINISH_TEXT = "Listening stops and the summary is written. You cannot go back to this meeting."
+SILENCE_WARNING_S = 15
+SILENCE_TEXT = "Nobody has spoken for {quiet}. The meeting finishes in {left} s."
+KEEP_LISTENING = "Keep listening"
+AUTO_FINISHED = "The meeting finished by itself after {quiet} of silence."
+NEXT_TIP = "Ask the assistant for the next question to ask, to move the call forward"
 THINKING = "Thinking…"
 IDLE_LISTENING = "Listening… I'll suggest a line when you are asked."
 IDLE_QUIET = "Not listening. Notes and screenshots still work."
@@ -121,6 +129,13 @@ def elapsed(seconds: float) -> str:
     seconds = max(0, int(seconds))
     hours, rest = divmod(seconds, 3600)
     return f"{hours}:{rest // 60:02d}:{rest % 60:02d}" if hours else f"{rest // 60:02d}:{rest % 60:02d}"
+
+
+def duration_text(seconds: float) -> str:
+    minutes, rest = divmod(max(0, int(seconds)), 60)
+    if not minutes:
+        return f"{rest} s"
+    return f"{minutes} min {rest} s" if rest else f"{minutes} min"
 
 
 def sentence(text: str) -> str:
@@ -364,6 +379,9 @@ class LiveView(QWidget):
         self.asked.setCursor(Qt.CursorShape.PointingHandCursor)
         self.notice = Banner()
         self.notice.action.connect(self.notice_action)
+        self.silence_banner = Banner()
+        self.silence_banner.action.connect(self.keep_listening)
+        self.auto_finished = ""
         self.echo_banner = Banner()
         self.hero = HeroCard()
         self.hero.clicked.connect(self.acknowledge)
@@ -376,6 +394,8 @@ class LiveView(QWidget):
             "One careful answer from the strong model"
         self.hard = button("Ask the strong model", "secondary", "sparkles", self.tip(hard_tip, "ask_hard"))
         self.hard.clicked.connect(lambda checked=False: self.run("ask_hard"))
+        self.next_button = button("What should I ask next?", "secondary", "lightbulb", NEXT_TIP)
+        self.next_button.clicked.connect(lambda checked=False: self.run("ask_next"))
         self.not_me = button("Not for me", "ghost", "bell-off", self.tip("Clear the alert and note it as a false "
                                                                          "alarm", "not_for_me"), tone="muted")
         self.not_me.clicked.connect(lambda checked=False: self.run("not_for_me"))
@@ -400,7 +420,7 @@ class LiveView(QWidget):
         self.usage_label = chip("No answers yet", "neutral")
         self.finish_button = button("Finish meeting", "secondary", "square",
                                     "Stop listening, write the summary and copy it to the clipboard")
-        self.finish_button.clicked.connect(lambda checked=False: self.finish())
+        self.finish_button.clicked.connect(lambda checked=False: self.request_finish())
         footer = bar("bottom")
         footer.setLayout(row(self.keys_label, self.usage_label, self.finish_button, spacing=12,
                              margins=(24, 10, 24, 10)))
@@ -411,9 +431,10 @@ class LiveView(QWidget):
         content.setSpacing(12)
         content.addWidget(self.asked)
         content.addWidget(self.notice)
+        content.addWidget(self.silence_banner)
         content.addWidget(self.echo_banner)
         content.addWidget(self.hero)
-        content.addLayout(row(self.ask, self.hard, self.not_me, None, spacing=8))
+        content.addLayout(row(self.ask, self.next_button, self.hard, self.not_me, None, spacing=8))
         content.addSpacing(4)
         content.addWidget(self.agenda)
         content.addWidget(self.transcript, 1)
@@ -510,7 +531,8 @@ class LiveView(QWidget):
         if self.closed or self.finishing or self.locked:
             return
         actions = {"ask_now": self.meeting.ask_now, "toggle_active": self.meeting.toggle_active,
-                   "ask_hard": self.meeting.ask_hard, "not_for_me": self.not_for_me}
+                   "ask_hard": self.meeting.ask_hard, "not_for_me": self.not_for_me,
+                   "ask_next": self.meeting.ask_next}
         actions[action]()
 
     def agenda_action(self, action, *args) -> None:
@@ -809,9 +831,18 @@ class LiveView(QWidget):
             self.refresh()
             self.changed.emit()
 
+    def request_finish(self) -> None:
+        if not (self.finishing or self.closed) and self.confirm_finish():
+            self.finish()
+
+    def confirm_finish(self) -> bool:
+        dialog = ConfirmDialog(self, FINISH_TITLE, FINISH_TEXT, "Finish meeting", danger=False)
+        return dialog.exec() == QDialog.DialogCode.Accepted
+
     def finish(self) -> None:
         if self.finishing or self.closed:
             return
+        self.silence_banner.hide()
         self.finishing = True
         self.set_controls(False)
         self.refresh()
@@ -832,8 +863,8 @@ class LiveView(QWidget):
 
     def set_controls(self, enabled: bool) -> None:
         self.locked = not enabled
-        for widget in (self.ask, self.hard, self.not_me, self.finish_button, self.mode_pill, self.translate,
-                       self.language):
+        for widget in (self.ask, self.next_button, self.hard, self.not_me, self.finish_button, self.mode_pill,
+                       self.translate, self.language):
             widget.setEnabled(enabled)
         self.agenda.set_enabled(enabled)
         self.start_over_action.setEnabled(enabled)
@@ -859,6 +890,28 @@ class LiveView(QWidget):
 
     def tick(self) -> None:
         self.timer.setText(elapsed(self.meeting.now()))
+        self.check_silence()
+
+    def check_silence(self) -> None:
+        limit = self.meeting.settings.auto_finish_silence_s
+        quiet = self.meeting.quiet_seconds()
+        if (not limit or quiet is None or self.closed or self.finishing or self.locked
+                or not self.meeting.listening):
+            self.silence_banner.hide()
+            return
+        left = limit - quiet
+        if left <= 0:
+            self.auto_finished = AUTO_FINISHED.format(quiet=duration_text(limit))
+            self.finish()
+        elif left <= SILENCE_WARNING_S:
+            self.silence_banner.show_message("warning", SILENCE_TEXT.format(quiet=duration_text(quiet),
+                                                                            left=int(left + 0.999)), KEEP_LISTENING)
+        else:
+            self.silence_banner.hide()
+
+    def keep_listening(self) -> None:
+        self.meeting.keep_listening()
+        self.silence_banner.hide()
 
     def dragEnterEvent(self, event) -> None:
         mime = event.mimeData()

@@ -11,7 +11,15 @@ REASONS = {
     "monologue": "a long monologue is still going on",
     "hotkey": 'the owner pressed "what do I answer": give the best line for this moment, even if the question '
               "came earlier",
+    "next": 'the owner pressed "what should I ask next": SAY is the one question the owner should ask now to move the '
+            "call forward: an open question from the owner's list if one fits, otherwise the most useful follow-up on "
+            "what was just said; WHY says what it clears up",
+    "my_pause": "the owner paused while speaking: if they are explaining something, SAY is the next point they can "
+                'make; if they have just asked the others something, reply "SAY: -"',
 }
+REQUESTS = ("hotkey", "next")
+DRIVE = """- Help the owner drive the call, not only answer questions. When someone asks the owner something, SAY is the answer. When the others discuss something the owner can add to (a fact, a risk, a decision, their own experience), SAY is that short comment. When the owner is explaining something and pauses, SAY is the next point. When a topic winds down or nobody speaks, SAY is the next question or step.
+- Reply "SAY: -" with WHY and SOURCE as usual only when the owner should stay quiet right now: someone else is in the middle of a thought, or the owner has just asked something and waits for the answer."""
 GLOSSARY_KEYS = ("names", "tickets", "terms")
 GENERAL_SOURCE = "general"
 SOURCES = ("log", "code", GENERAL_SOURCE)
@@ -44,7 +52,7 @@ WHY: <one short sentence for the owner: the reason or the fact behind SAY>
 SOURCE: {sources}
 - SAY is what a calm colleague would say out loud in the call: one or two short sentences, about 25 words at most. Put the main point first. Use plain everyday words and the active voice, one idea per sentence.
 - In SAY, do not open with filler such as "Great question" or "Good point", do not build a sentence on a contrast like "it is not X, it is Y", and do not use lists, decorative dashes or a stack of hedges. Do not use jargon the others did not use. Keep numbers and names exact.
-- If the owner does not need to say anything, reply "SAY: -" with WHY and SOURCE as usual. That is a normal answer."""
+{DRIVE}"""
 
 
 def rules(language_mode: str, decision_log: str = DEFAULT_DECISION_LOG, copied: bool = False) -> str:
@@ -121,9 +129,12 @@ def turn(transcript_block: str, reason: str, agenda: str = "") -> str:
     return f"New transcript since the last message ({why}):\n{body}\n\n{with_agenda(ANSWER, agenda)}"
 
 
-def activated(context_block: str, passive_summary: str, agenda: str = "") -> str:
-    answer = ('Answer in the language of the conversation, in the SAY/WHY/SOURCE format ("SAY: -" if the owner does '
-              'not need to say anything yet).')
+def activated(context_block: str, passive_summary: str, agenda: str = "", request: str = "") -> str:
+    if request in REQUESTS:
+        answer = f"The owner asked for this answer: {REASONS[request]}. {ANSWER}"
+    else:
+        answer = ('Answer in the language of the conversation, in the SAY/WHY/SOURCE format ("SAY: -" if the owner '
+                  'does not need to say anything yet).')
     return f"""You are now following the call live: the owner's name or topic came up, the owner started talking, or the owner switched you on.
 
 Summary of the earlier part of the call:

@@ -403,7 +403,7 @@ class MainWindow(QMainWindow):
         if text:
             QGuiApplication.clipboard().setText(text)
         path = live.summary_path or (str(live.meeting.folder / "summary.md") if text else "")
-        self.summary_view.set_summary(text, path, f"{error}" if error is not None else "")
+        self.summary_view.set_summary(text, path, f"{error}" if error is not None else "", live.auto_finished)
         self.stack.setCurrentWidget(self.summary_view)
         self.mini.close()
         if self.closing:

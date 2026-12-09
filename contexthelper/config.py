@@ -9,6 +9,7 @@ SETTINGS_FILE = HOME / "settings.json"
 LANGUAGES = ("auto", "en")
 LEGACY_LANGUAGES = {"ru": "auto"}
 ECHO_SECONDS = ("echo_hold_s", "echo_window_s", "echo_start_offset_s")
+NON_NEGATIVE_SECONDS = ECHO_SECONDS + ("auto_finish_silence_s",)
 
 
 def default_names() -> list[str]:
@@ -32,6 +33,9 @@ class Settings:
     question_pause_s: float = 1.0
     min_words: int = 12
     monologue_s: float = 45.0
+    my_pause_s: float = 2.0
+    my_min_words: int = 12
+    auto_finish_silence_s: float = 90.0
     passive_timeout_s: float = 240.0
     active_context_s: float = 150.0
     filter_enabled: bool = False
@@ -76,7 +80,7 @@ class Settings:
             raise ValueError(f"{path}: translate_to: expected one of {', '.join(TRANSLATION_LANGUAGES)}")
         if not 0 < settings.echo_similarity <= 1:
             raise ValueError(f"{path}: echo_similarity: expected a number above 0 and at most 1")
-        for name in ECHO_SECONDS:
+        for name in NON_NEGATIVE_SECONDS:
             if not getattr(settings, name) >= 0:
                 raise ValueError(f"{path}: {name}: expected a number of seconds, 0 or more")
         return settings

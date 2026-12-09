@@ -1158,3 +1158,33 @@ def test_a_session_from_another_computer_is_briefed_from_the_conversation_not_th
     assert prompts.COPY_NOTE in prompt and "git diff" not in prompt and "decision log" not in prompt
     assert prompts.COPY_NOTE in meeting.meeting_rules()
     meeting.finish()
+
+
+def test_what_to_ask_next_in_passive_mode_sends_the_request_and_logs_the_hint(tmp_path):
+    meeting, engine, events, clock = build(tmp_path)
+    meeting.prepare()
+    meeting.start()
+    say(meeting, clock, "them", "We moved the release to Friday", after=2)
+    meeting.ask_next()
+    assert wait_for(lambda: events.of("hint"))
+    assert events.of("hint")[0]["reason"] == "next"
+    prompt = sends(engine)[-1]
+    assert "what should I ask next" in prompt and "We moved the release to Friday" in prompt
+    hints = (meeting.folder / "hints.md").read_text(encoding="utf-8")
+    assert "(next) SAY: " in hints and "| WHY: " in hints and "| SOURCE: " in hints
+    meeting.finish()
+
+
+def test_quiet_seconds_start_with_the_first_voice_and_keep_listening_resets_them(tmp_path):
+    meeting, engine, events, clock = build(tmp_path)
+    meeting.start()
+    assert meeting.quiet_seconds() is None
+    meeting.keep_listening()
+    assert meeting.quiet_seconds() is None
+    say(meeting, clock, "them", "Hello there", after=1)
+    assert wait_for(lambda: meeting.quiet_seconds() is not None)
+    clock.advance(30)
+    assert meeting.quiet_seconds() >= 30
+    meeting.keep_listening()
+    assert meeting.quiet_seconds() < 1
+    meeting.finish()

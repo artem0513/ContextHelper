@@ -30,7 +30,7 @@ def of(actions, kind):
 
 
 def active(t, clock):
-    assert t.on_toggle_active() == [ModeChange(ACTIVE, "hotkey"), ActivatedContext("hotkey")]
+    assert t.on_toggle_active() == [ModeChange(ACTIVE, "toggle"), ActivatedContext("toggle")]
     assert t.turn_finished() == []
     return t
 
@@ -197,7 +197,7 @@ def test_pause_rule_waits_for_min_words():
     assert t.on_tick(100.0) == []
 
 
-def test_my_own_words_and_questions_do_not_send_turns():
+def test_my_own_speech_sends_a_turn_only_after_my_pause_and_only_when_it_is_long_enough():
     t, clock = make()
     active(t, clock)
     t.on_speech("me", True, 1.0)
@@ -205,7 +205,26 @@ def test_my_own_words_and_questions_do_not_send_turns():
     assert t.on_utterance(me(LONG)) == []
     assert t.on_utterance(me("Why did it fail?")) == []
     t.on_speech("me", False, 6.0)
-    assert t.on_tick(60.0) == []
+    assert t.on_tick(7.0) == []
+    assert t.on_tick(8.0) == [SendTurn(f"[me] {LONG}\n[me] Why did it fail?", "my_pause")]
+    short, clock = make()
+    active(short, clock)
+    short.on_speech("me", True, 1.0)
+    clock.t = 3.0
+    assert short.on_utterance(me("Okay, sure, let me check")) == []
+    short.on_speech("me", False, 3.0)
+    assert short.on_tick(60.0) == []
+
+
+def test_my_pause_waits_while_they_are_speaking():
+    t, clock = make()
+    active(t, clock)
+    t.on_speech("me", True, 1.0)
+    t.on_speech("me", False, 5.0)
+    t.on_speech("them", True, 5.5)
+    clock.t = 6.0
+    assert t.on_utterance(me(LONG)) == []
+    assert t.on_tick(9.0) == []
 
 
 def test_question_rule_uses_question_pause():
@@ -299,10 +318,10 @@ def test_toggle_switches_modes_and_drops_unsent_text():
     t, clock = make()
     active(t, clock)
     t.on_utterance(them(LONG))
-    assert t.on_toggle_active() == [ModeChange(PASSIVE, "hotkey")]
+    assert t.on_toggle_active() == [ModeChange(PASSIVE, "toggle")]
     assert t.pending == []
     assert t.on_tick(100.0) == []
-    assert t.on_toggle_active() == [ModeChange(ACTIVE, "hotkey"), ActivatedContext("hotkey")]
+    assert t.on_toggle_active() == [ModeChange(ACTIVE, "toggle"), ActivatedContext("toggle")]
 
 
 def test_passive_timeout_is_refreshed_by_name_topic_and_my_talk():
@@ -436,5 +455,13 @@ def test_stay_active_starts_active_sends_on_the_normal_rules_and_never_times_out
     assert t.on_tick(1003.0) == [SendTurn("[them] Artem, can you explain gRPC", "question")]
     assert t.turn_finished() == []
     assert t.on_tick(5000.0) == [] and t.mode == ACTIVE
-    assert t.on_toggle_active() == [ModeChange(PASSIVE, "hotkey")]
+    assert t.on_toggle_active() == [ModeChange(PASSIVE, "toggle")]
     assert t.on_hotkey_ask() == [ModeChange(ACTIVE, "hotkey"), ActivatedContext("hotkey")]
+
+
+def test_what_to_ask_next_is_its_own_request_in_both_modes():
+    t, clock = make()
+    assert t.on_hotkey_ask("next") == [ModeChange(ACTIVE, "next"), ActivatedContext("next")]
+    assert t.turn_finished() == []
+    t.on_utterance(them("We moved the release to Friday"))
+    assert t.on_hotkey_ask("next") == [SendTurn("[them] We moved the release to Friday", "next")]
