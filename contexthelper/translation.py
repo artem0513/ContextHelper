@@ -75,10 +75,11 @@ class Translator:
                 continue
             try:
                 result = self.translate(text)
-                if result and self.current(generation):
-                    done(result)
             except Exception as error:
                 self.on_error(f"translation: {error}")
+                result = None
+            if self.current(generation):
+                done(result or "")
         self.drop_session()
 
     def translate(self, text: str) -> str | None:

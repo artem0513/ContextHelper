@@ -315,12 +315,17 @@ class Meeting:
             self.translator.add(utterance.text, lambda text, i=index, u=utterance: self.line_translated(i, u, text))
 
     def line_translated(self, index: int, utterance: Utterance, text: str) -> None:
-        self.translations[index] = text
-        self.publish("translation", index=index, speaker=utterance.speaker, source=utterance.text, text=text)
+        if text:
+            self.translations[index] = text
+        failed = {} if text else {"failed": True}
+        self.publish("translation", index=index, speaker=utterance.speaker, source=utterance.text, text=text,
+                     **failed)
 
     def say_translated(self, hint: int, say: str, text: str) -> None:
-        self.say_translation = {"id": hint, "source": say, "text": text}
-        self.publish("hint_translation", **self.say_translation)
+        if text:
+            self.say_translation = {"id": hint, "source": say, "text": text}
+        failed = {} if text else {"failed": True}
+        self.publish("hint_translation", id=hint, source=say, text=text, **failed)
 
     def on_speech(self, speaker: str, active: bool, at: float) -> None:
         self.inbox.put(("speech", speaker, active, at))

@@ -627,6 +627,8 @@ class LiveView(QWidget):
             hero.translation.set_text(self.say_translation)
         elif shown and self.say_pending:
             hero.translation.set_pending()
+        else:
+            hero.translation.set_text(self.say_translation)
         hero.translation.setVisible(shown and bool(self.say_translation or self.say_pending))
         hero.fit()
 

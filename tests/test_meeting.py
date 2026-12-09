@@ -777,8 +777,11 @@ def test_translation_errors_are_reported_and_a_lost_session_is_replaced(tmp_path
     meeting.set_translation(True)
     for line in LINES + ["Let us talk about the budget now"]:
         say(meeting, clock, "them", line)
-    assert wait_for(lambda: events.of("translation"))
-    assert [t["source"] for t in events.of("translation")] == ["Let us talk about the budget now"]
+    assert wait_for(lambda: any(not t.get("failed") for t in events.of("translation")))
+    done = events.of("translation")
+    assert [t["source"] for t in done if not t.get("failed")] == ["Let us talk about the budget now"]
+    assert [t["source"] for t in done if t.get("failed")] == LINES and all(t["text"] == "" for t in done[:3])
+    assert len(meeting.translations) == 1
     assert [e["message"] for e in events.of("error")] == ["translation: the assistant was not found",
                                                           "translation: overloaded", "translation: the process ended"]
     assert [s.closed for s in engine.sessions] == [True, False]
@@ -817,3 +820,17 @@ def test_discard_during_a_running_prepare_leaves_no_files_behind(tmp_path, monke
     thread.join(5)
     assert result == [False] and not meeting.folder.exists()
     assert events.of("brief") == [] and events.of("error") == []
+
+
+def test_an_empty_translation_is_reported_as_failed_so_the_window_can_stop_waiting(tmp_path):
+    meeting, engine, events, clock = build(tmp_path)
+    engine.translation_replies = ["", "   "]
+    meeting.start()
+    meeting.set_translation(True)
+    for line in LINES[:2]:
+        say(meeting, clock, "them", line)
+    assert wait_for(lambda: len(events.of("translation")) == 2)
+    assert all(t.get("failed") and t["text"] == "" for t in events.of("translation"))
+    assert meeting.translations == {}
+    assert not events.of("error")
+    meeting.finish()

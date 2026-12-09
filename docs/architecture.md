@@ -64,8 +64,8 @@ can pin English (`"en"`; default `"auto"`; an old `"ru"` reads as `"auto"`).
 | `turn_started` | `chars` |
 | `hint_delta` | `text` |
 | `hint` | `id` (1, 2, ... per meeting), `say`, `why`, `source` (`log`/`code`/`general`/`none`), `raw` |
-| `translation` | `index` (of the `utterance`), `speaker`, `source` (original text), `text` (translation) |
-| `hint_translation` | `id` (of the `hint`), `source` (original SAY line), `text` (translation) |
+| `translation` | `index` (of the `utterance`), `speaker`, `source` (original text), `text` (translation); on an error or an empty reply `text` is `""` and `failed` is `true`, so the window stops showing "Translating…" |
+| `hint_translation` | `id` (of the `hint`), `source` (original SAY line), `text` (translation); `failed: true` with an empty `text` when it could not be translated |
 | `usage` | `turns`, `input_tokens`, `output_tokens`, `cache_read_tokens`, `cache_write_tokens`, `cost_usd`, `limit_kind`, `limit_utilization`, `limit_resets_at` |
 | `brief` | `path`, `text`, `glossary` |
 | `summary` | `path`, `text` |

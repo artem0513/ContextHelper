@@ -921,3 +921,23 @@ def test_self_test_fails_without_trusted_certificates(tmp_path, monkeypatch, cap
 
 def test_trusted_certificates_are_counted():
     assert app_module.trusted_certificates() >= 0
+
+
+def test_a_failed_translation_removes_the_translating_block(tmp_path):
+    window = make_window(tmp_path)
+    window.start_view.secondary.click()
+    live = window.live
+    meeting = live.meeting
+    live.translate.click()
+    window.on_event(event(meeting, "utterance", index=0, speaker="them", text="Why do we retry twice here?",
+                          start=1.0, end=2.0))
+    line = live.transcript.lines[0]
+    assert line.pending and line.block.isVisibleTo(live)
+    window.on_event(event(meeting, "translation", index=0, speaker="them", source="Why do we retry twice here?",
+                          text="", failed=True))
+    assert not line.pending and not line.block.isVisibleTo(live)
+    window.on_event(event(meeting, "hint", **HINT))
+    assert live.hero.translation.pending
+    window.on_event(event(meeting, "hint_translation", id=1, source=HINT["say"], text="", failed=True))
+    assert not live.hero.translation.pending and not live.hero.translation.isVisibleTo(live)
+    assert live.hero.line.text == HINT["say"]
