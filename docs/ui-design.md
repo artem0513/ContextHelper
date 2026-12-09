@@ -48,7 +48,7 @@ References: live-suggestion overlays (Cluely, Final Round AI) for the floating p
 - Hero card:
   - a small "SAY" label, then the line in large type (up to three lines), then "why" in one muted line and a
     source chip: "From the decision log", "From the code" or "General knowledge";
-  - states: idle ("Listening… I'll suggest a line when you are asked"), thinking (a subtle progress bar and
+  - states: idle ("Listening… I'll suggest what to say as the call goes"), thinking (a subtle progress bar and
     "Thinking…" with the streamed text), attention (amber border), asked (red border, a short pulse and a
     banner "You are being asked — <topic>" above the card), error (an inline banner with one action).
 - Action row: **What do I answer?** (tonal primary, shows the hotkey), **Ask the strong model**, **Not for me**.

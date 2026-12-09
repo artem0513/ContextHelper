@@ -1,6 +1,7 @@
 from PySide6.QtCore import QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QFontMetrics
-from PySide6.QtWidgets import QGridLayout, QScrollArea, QSizePolicy, QStackedWidget, QVBoxLayout, QWidget
+from PySide6.QtWidgets import (QFrame, QHBoxLayout, QScrollArea, QSizePolicy, QStackedWidget, QVBoxLayout,
+                               QWidget)
 
 from contexthelper.transcript import ME, SPEAKER_LABELS, THEM, TYPED
 from contexthelper.ui import theme
@@ -10,21 +11,28 @@ MAX_LINES = 300
 COLLAPSED_LINES = 3
 MAX_HEIGHT = 16777215
 EMPTY = "Nothing said yet. The lines of the call appear here."
-TIME_WIDTH = 44
 SPEAKER_TONES = {THEM: "accent", ME: "muted", TYPED: "muted"}
+RIGHT_SPEAKERS = (ME, TYPED)
+BUBBLE_KINDS = {THEM: "them", ME: "me", TYPED: "typed"}
+BUBBLE_GAP = 72  # room left free on the other side, so a bubble never spans the whole width
+BUBBLE_PADDING = (12, 7, 12, 9)
+MIN_BUBBLE = 120
+HEADER_SPACING = 8
+TEXT_SLACK = 4  # a wrapped label needs a few pixels more than the measured text to keep it on one line
 
 
 class Line(QWidget):
-    def __init__(self, index: int | None, speaker: str, text: str, clock: str, start: float, speaker_width: int):
+    """One line of the call as a chat bubble: the others on the left, the owner (and typed notes) on the right."""
+
+    def __init__(self, index: int | None, speaker: str, text: str, clock: str, start: float):
         super().__init__()
         self.index = index
         self.start = start
         self.speaker = speaker
         self.source = text
+        self.right = speaker in RIGHT_SPEAKERS
         self.time = label(clock, "caption", "muted")
-        self.time.setFixedWidth(TIME_WIDTH)
-        self.who = label(SPEAKER_LABELS.get(speaker, speaker), "strong", SPEAKER_TONES.get(speaker, "muted"))
-        self.who.setFixedWidth(speaker_width)
+        self.who = label(SPEAKER_LABELS.get(speaker, speaker), "caption_strong", SPEAKER_TONES.get(speaker, "muted"))
         self.text = label(text, "body", wrap=True, selectable=True)
         self.text.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         if speaker == TYPED:
@@ -36,22 +44,58 @@ class Line(QWidget):
         self.block.hide()
         self.translation = ""
         self.pending = False
-        layout = QGridLayout(self)
+        self.bubble = QFrame()
+        self.bubble.setProperty("bubble", BUBBLE_KINDS.get(speaker, "them"))
+        inner = QVBoxLayout(self.bubble)
+        inner.setContentsMargins(*BUBBLE_PADDING)
+        inner.setSpacing(3)
+        inner.addLayout(row(self.who, self.time, None, spacing=8))
+        inner.addWidget(self.text)
+        inner.addWidget(self.block)
+        layout = QHBoxLayout(self)
         layout.setContentsMargins(0, 3, 0, 3)
-        layout.setHorizontalSpacing(8)
-        layout.setVerticalSpacing(6)
-        layout.addWidget(self.time, 0, 0, Qt.AlignmentFlag.AlignTop)
-        layout.addWidget(self.who, 0, 1, Qt.AlignmentFlag.AlignTop)
-        layout.addWidget(self.text, 0, 2)
-        layout.addWidget(self.block, 1, 2)
-        layout.setColumnStretch(2, 1)
-        self.time.setContentsMargins(0, 2, 0, 0)
+        layout.setSpacing(0)
+        if self.right:
+            layout.addSpacing(BUBBLE_GAP)
+            layout.addStretch(1)
+            layout.addWidget(self.bubble)
+        else:
+            layout.addWidget(self.bubble)
+            layout.addStretch(1)
+            layout.addSpacing(BUBBLE_GAP)
+
+    def natural_width(self) -> int:
+        """The bubble width that fits the longest unwrapped part, so short lines get small bubbles."""
+        text = QFontMetrics(self.text.font()).horizontalAdvance(self.text.text()) + TEXT_SLACK
+        header = (QFontMetrics(self.who.font()).horizontalAdvance(self.who.text()) + HEADER_SPACING
+                  + QFontMetrics(self.time.font()).horizontalAdvance(self.time.text()))
+        widest = max(text, header)
+        if self.block.isVisibleTo(self):
+            margins = self.block.layout().contentsMargins()
+            widest = max(widest, margins.left() + margins.right() + self.block.pill.sizeHint().width()
+                         + self.block.layout().spacing() + TEXT_SLACK
+                         + QFontMetrics(self.block.text.font()).horizontalAdvance(self.block.text.text()))
+        return widest + BUBBLE_PADDING[0] + BUBBLE_PADDING[2]
+
+    def fit_bubble(self) -> None:
+        room = max(MIN_BUBBLE, self.width() - BUBBLE_GAP)
+        self.bubble.setFixedWidth(max(MIN_BUBBLE, min(self.natural_width(), room)))
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self.fit_bubble()
+
+    def set_text(self, text: str) -> None:
+        self.source = text
+        self.text.setText(text)
+        self.fit_bubble()
 
     def set_translation(self, text: str, language: str) -> None:
         self.translation = text
         self.pending = False
         self.block.set_language(language)
         self.block.set_text(text)
+        self.fit_bubble()
 
     def set_pending(self, language: str) -> None:
         self.pending = True
@@ -63,6 +107,7 @@ class Line(QWidget):
 
     def show_translation(self, on: bool) -> None:
         self.block.setVisible(on and (bool(self.translation) or self.pending))
+        self.fit_bubble()
 
 
 class TranscriptPanel(QWidget):
@@ -75,8 +120,6 @@ class TranscriptPanel(QWidget):
         self.translations_on = False
         self.collapsed = False
         self.stick = True
-        speaker_font = QFontMetrics(theme.font("strong"))
-        self.speaker_width = max(speaker_font.horizontalAdvance(text) for text in SPEAKER_LABELS.values()) + 6
         self.toggle = button("Transcript", "ghost", "chevron-down", "Collapse the transcript to the last lines",
                              height=theme.SMALL_HEIGHT)
         theme.set_font(self.toggle, "strong")
@@ -122,7 +165,7 @@ class TranscriptPanel(QWidget):
 
     def add_line(self, index: int | None, speaker: str, text: str, clock: str, start: float, pending: bool = False,
                  language: str = DEFAULT_LANGUAGE) -> Line:
-        line = Line(index, speaker, text, clock, start, self.speaker_width)
+        line = Line(index, speaker, text, clock, start)
         if pending:
             line.set_pending(language)
         line.show_translation(self.translations_on)

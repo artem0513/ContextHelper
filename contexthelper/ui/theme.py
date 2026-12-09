@@ -61,6 +61,9 @@ QLabel[chip="key"] { background: transparent; color: @muted; border: 1px solid @
 QLabel[chip="key"][tone="accent"] { color: @accent_text; border-color: @accent; }
 QLabel[chip="ru"] { background: @accent; color: @on_accent; border-radius: 8px; padding: 1px 7px; }
 QFrame[card="true"] { background: @surface; border: 1px solid @border; border-radius: 12px; }
+QFrame[bubble="them"] { background: @surface_2; border: none; border-radius: 14px; }
+QFrame[bubble="me"] { background: @accent_tint; border: none; border-radius: 14px; }
+QFrame[bubble="typed"] { background: transparent; border: 1px dashed @border_strong; border-radius: 14px; }
 QFrame[bar="top"] { background: @surface; border: none; border-bottom: 1px solid @border; }
 QFrame[bar="bottom"] { background: @surface; border: none; border-top: 1px solid @border; }
 QFrame[banner="danger"] { background: @danger_tint; border: 1px solid @danger; border-radius: 10px; }
