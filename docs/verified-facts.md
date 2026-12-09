@@ -20,6 +20,17 @@ Claude Code CLI **2.1.329**, Windows 11. Tested on a throwaway git repo and a th
 | Cache lifetime | on the subscription the cache is written as `ephemeral_1h` (1 hour) | `usage.cache_creation.ephemeral_1h_input_tokens` |
 | Auth | runs on the subscription with no API key set | `ANTHROPIC_API_KEY` was not set |
 
+### Live text with gpt-live-transcribe (2026-12-09)
+
+| Fact | Value | How confirmed |
+|---|---|---|
+| Endpoint | `wss://api.openai.com/v1/realtime?intent=transcription`, header `Authorization: Bearer <key>` | live session |
+| Session | `session.update` with `session.type = "transcription"`, `audio.input.format = {"type": "audio/pcm", "rate": 24000}`, `audio.input.transcription = {"model": "gpt-live-transcribe", "languages": [...], "delay": "low"}`, `turn_detection: null` | `session.updated` came back |
+| Streaming | `input_audio_buffer.append` (base64 PCM16) while the phrase goes on, `input_audio_buffer.commit` at its end | live session |
+| Text during speech | `conversation.item.input_audio_transcription.delta` events, one word every 0.1-0.4 s, the first about 1.6 s after the speech began, all before the commit | a 6 s phrase streamed in real time |
+| Final | `input_audio_buffer.committed` 0.2 s after the commit, then `...transcription.completed` with `transcript` 0.7 s after it | same run |
+| In the app | the first word of a phrase appears 2.9-4.2 s before its final line (the batch recognizer, plus the echo hold for "me") | `scratchpad` run of a meeting on the demo WAV files |
+
 ## Observations that matter for cost
 - The first turn of a fork re-writes the whole context into the cache when the model changes
   (Sonnet fork of a Haiku session: ~66k cache-creation tokens). The 2nd turn was mostly cache reads

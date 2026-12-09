@@ -6,6 +6,7 @@ import uuid
 
 from contexthelper.secrets import get_secret
 from contexthelper.stt.base import Transcript
+from contexthelper.stt.live import LiveCaptions
 
 URL = "https://api.openai.com/v1/audio/transcriptions"
 MODEL = "gpt-transcribe"
@@ -78,6 +79,10 @@ class OpenAIRecognizer:
             raise RuntimeError(f"{KEY_NAME} is not set (environment or ~/.contexthelper/secrets.env)")
         self.timeout = timeout
         self.sleep = time.sleep
+
+    def live_captions(self, on_text, on_error, languages: list[str] | None = None,
+                      keywords: list[str] | None = None) -> LiveCaptions:
+        return LiveCaptions(self.api_key, on_text, on_error, languages, keywords)
 
     def post(self, fields: list[tuple[str, str]], wav: bytes) -> dict:
         body, content_type = multipart(fields, wav)

@@ -84,7 +84,7 @@ def test_passive_mode_records_but_sends_nothing(tmp_path):
     assert events.of("mode") == [] and events.of("alert") == []
     assert len(events.of("utterance")) == 4
     assert events.of("utterance")[0] == {"index": 0, "speaker": "them", "text": LONG, "start": pytest.approx(0.0),
-                                         "end": pytest.approx(2.0), "translating": False}
+                                         "end": pytest.approx(2.0), "translating": False, "phrase": ""}
     assert [u["index"] for u in events.of("utterance")] == [0, 1, 2, 3]
     lines = (meeting.folder / "transcript.md").read_text(encoding="utf-8").splitlines()
     assert sum(1 for line in lines if line.startswith("- [them ")) == 3
@@ -1188,3 +1188,18 @@ def test_quiet_seconds_start_with_the_first_voice_and_keep_listening_resets_them
     meeting.keep_listening()
     assert meeting.quiet_seconds() < 1
     meeting.finish()
+
+
+def test_an_echo_ends_its_live_preview_and_the_final_line_carries_its_phrase(tmp_path):
+    meeting, engine, events, clock = build(tmp_path, echo_filter=True)
+    meeting.start()
+    meeting.on_preview("them", "0:1", "We ship", 0.0)
+    meeting.on_utterance(Utterance("them", "We ship on Friday for sure", 0.0, 2.0, "0:1"))
+    meeting.on_utterance(Utterance("me", "We ship on Friday for sure", 0.2, 2.1, "0:3"))
+    assert wait_for(lambda: events.of("utterance"))
+    assert events.of("preview") == [{"speaker": "them", "phrase": "0:1", "text": "We ship", "start": 0.0}]
+    assert events.of("utterance")[0]["phrase"] == "0:1"
+    assert events.of("preview_end") == [{"speaker": "me", "phrase": "0:3"}]
+    meeting.finish()
+    meeting.on_preview("them", "0:9", "after the end", 30.0)
+    assert len(events.of("preview")) == 1

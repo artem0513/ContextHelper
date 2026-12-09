@@ -1,0 +1,266 @@
+"""Live captions: speech is streamed to OpenAI gpt-live-transcribe while a phrase is still going on.
+
+The text is only a preview on screen. The final text of each phrase still comes from the batch recognizer, and only
+that text reaches the assistant. Facts checked with a live session are in docs/verified-facts.md.
+"""
+import base64
+import json
+import logging
+import threading
+from typing import Callable
+
+import numpy as np
+
+log = logging.getLogger(__name__)
+
+URL = "wss://api.openai.com/v1/realtime?intent=transcription"
+MODEL = "gpt-live-transcribe"
+RATE = 24000  # the Realtime API takes raw 16-bit little-endian mono PCM at 24 kHz
+DELAY = "low"  # earlier partial text over a little accuracy; the preview is replaced by the batch text anyway
+OPEN_TIMEOUT_S = 10.0
+MAX_BACKLOG = 600  # events kept while the connection opens: about a minute of audio in the listener's pieces
+CLOSE_TIMEOUT_S = 2.0
+FULL_SCALE = 32767
+DELTA = "conversation.item.input_audio_transcription.delta"
+COMPLETED = "conversation.item.input_audio_transcription.completed"
+FAILED = "conversation.item.input_audio_transcription.failed"
+COMMITTED = "input_audio_buffer.committed"
+ERROR = "error"
+# A commit with too little audio is refused; the phrase then simply keeps its preview until the batch text comes.
+IGNORED_ERRORS = ("input_audio_buffer_commit_empty",)
+
+
+def pcm24k(audio: np.ndarray, rate: int) -> bytes:
+    if not len(audio):
+        return b""
+    count = max(1, int(round(len(audio) * RATE / rate)))
+    resampled = np.interp(np.linspace(0, len(audio) - 1, count), np.arange(len(audio)), audio)
+    return (np.clip(resampled, -1.0, 1.0) * FULL_SCALE).astype("<i2").tobytes()
+
+
+def session_update(languages: list[str] | None, keywords: list[str] | None) -> dict:
+    transcription = {"model": MODEL, "delay": DELAY}
+    if languages:
+        transcription["languages"] = list(languages)
+    if keywords:
+        transcription["keywords"] = list(keywords)
+    return {"type": "session.update", "session": {"type": "transcription", "audio": {"input": {
+        "format": {"type": "audio/pcm", "rate": RATE}, "transcription": transcription, "turn_detection": None}}}}
+
+
+def default_connect(url: str, api_key: str):
+    from websockets.sync.client import connect
+    return connect(url, additional_headers={"Authorization": f"Bearer {api_key}"}, open_timeout=OPEN_TIMEOUT_S,
+                   close_timeout=CLOSE_TIMEOUT_S, max_size=None)
+
+
+class LiveCaptions:
+    """One Realtime transcription session for one speaker channel.
+
+    begin(key) starts a phrase, append() streams its audio, commit() ends it. on_text(key, text) gets the text of
+    the phrase so far after each piece. Items are matched to phrases in the order the phrases began, because
+    pieces of text can arrive before the server confirms the commit. After the first failure the captions stay
+    off for this session and on_error is called once; the batch recognizer is not affected.
+    """
+
+    def __init__(self, api_key: str, on_text: Callable[[str, str], None], on_error: Callable[[str], None],
+                 languages: list[str] | None = None, keywords: list[str] | None = None,
+                 connect: Callable[[str, str], object] = default_connect):
+        self.api_key = api_key
+        self.on_text = on_text
+        self.on_error = on_error
+        self.languages = languages
+        self.keywords = keywords
+        self.connect = connect
+        self.socket = None
+        self.connecting = False
+        self.backlog: list[str] = []
+        self.reader: threading.Thread | None = None
+        self.lock = threading.Lock()
+        self.order: list[str] = []
+        self.awaiting: list[str] = []
+        self.items: dict[str, str] = {}
+        self.texts: dict[str, str] = {}
+        self.current: str | None = None
+        self.sent = False
+        self.failed = False
+        self.closed = False
+
+    def begin(self, key: str) -> None:
+        with self.lock:
+            if self.failed or self.closed:
+                return
+            if self.current is not None:
+                self.commit_locked()
+            if not self.open_locked():
+                return
+            self.current, self.sent = key, False
+            self.order.append(key)
+            self.texts[key] = ""
+
+    def append(self, audio: np.ndarray, rate: int) -> None:
+        data = pcm24k(audio, rate)
+        with self.lock:
+            if self.current is None or self.failed or not data:
+                return
+            self.send_locked({"type": "input_audio_buffer.append", "audio": base64.b64encode(data).decode("ascii")})
+            self.sent = True
+
+    def commit(self) -> None:
+        with self.lock:
+            self.commit_locked()
+
+    def commit_locked(self) -> None:
+        if self.current is None:
+            return
+        if self.sent and not self.failed:
+            self.awaiting.append(self.current)
+            self.send_locked({"type": "input_audio_buffer.commit"})
+        elif self.current in self.order:
+            self.order.remove(self.current)
+            self.texts.pop(self.current, None)
+        self.current, self.sent = None, False
+
+    def open_locked(self) -> bool:
+        """Start opening the connection in the background, so the audio thread never waits for the network; what is
+        sent meanwhile waits in the backlog."""
+        if self.socket is None and not self.connecting:
+            self.connecting = True
+            threading.Thread(target=self.open, name="live-captions-open", daemon=True).start()
+        return True
+
+    def open(self) -> None:
+        try:
+            socket = self.connect(URL, self.api_key)
+            socket.send(json.dumps(session_update(self.languages, self.keywords)))
+        except Exception as error:
+            with self.lock:
+                self.connecting = False
+                self.fail_locked(f"could not connect: {error}")
+            return
+        with self.lock:
+            self.connecting = False
+            if self.failed or self.closed:
+                threading.Thread(target=self.close_socket, args=(socket,), daemon=True).start()
+                return
+            self.socket = socket
+            self.reader = threading.Thread(target=self.read, args=(socket,), name="live-captions", daemon=True)
+            self.reader.start()
+            backlog, self.backlog = self.backlog, []
+            for message in backlog:
+                if not self.send_text_locked(message):
+                    return
+
+    def send_locked(self, event: dict) -> None:
+        message = json.dumps(event)
+        if self.socket is None:
+            if len(self.backlog) < MAX_BACKLOG:
+                self.backlog.append(message)
+            return
+        self.send_text_locked(message)
+
+    def send_text_locked(self, message: str) -> bool:
+        try:
+            self.socket.send(message)
+            return True
+        except Exception as error:
+            self.fail_locked(f"connection lost: {error}")
+            return False
+
+    def fail_locked(self, reason: str) -> None:
+        if self.failed or self.closed:
+            return
+        self.failed = True
+        self.current = None
+        self.backlog = []
+        socket, self.socket = self.socket, None
+        if socket is not None:
+            threading.Thread(target=self.close_socket, args=(socket,), daemon=True).start()
+        self.on_error(f"live text is off: {reason}")
+
+    def read(self, socket) -> None:
+        try:
+            for message in socket:
+                self.handle(json.loads(message))
+        except Exception as error:
+            with self.lock:
+                if socket is self.socket:
+                    self.fail_locked(f"connection lost: {error}")
+            return
+        with self.lock:
+            if socket is self.socket and not self.closed:
+                # The server ended the session: the phrase going on loses its preview, and the next phrase
+                # opens a new session. Nothing from this one is carried over.
+                self.socket = None
+                self.current, self.sent, self.backlog = None, False, []
+                self.order, self.awaiting, self.items, self.texts = [], [], {}, {}
+
+    def handle(self, event: dict) -> None:
+        kind = event.get("type")
+        if kind == ERROR:
+            error = event.get("error") or {}
+            if error.get("code") not in IGNORED_ERRORS:
+                with self.lock:
+                    self.fail_locked(str(error.get("message") or error.get("code") or "error"))
+            return
+        if kind not in (DELTA, COMPLETED, FAILED, COMMITTED):
+            return
+        with self.lock:
+            key = self.key_for(event.get("item_id", ""), kind == COMMITTED)
+            if key is None:
+                return
+            if kind == DELTA:
+                self.texts[key] = self.texts.get(key, "") + event.get("delta", "")
+                text = self.texts[key]
+            elif kind == COMPLETED:
+                text = event.get("transcript", "")
+                self.forget(key, event.get("item_id", ""))
+            elif kind == FAILED:
+                self.forget(key, event.get("item_id", ""))
+                return
+            else:
+                return
+        if text.strip():
+            self.on_text(key, " ".join(text.split()))
+
+    def key_for(self, item_id: str, committed: bool = False) -> str | None:
+        """The phrase of a server item: a commit confirmation belongs to the earliest phrase committed and not yet
+        confirmed; a piece of text with a new item belongs to the phrase being streamed now, if that one has no item
+        yet, otherwise to the earliest open phrase without one."""
+        key = self.items.get(item_id)
+        if key is None:
+            taken = set(self.items.values())
+            if committed:
+                key = next((key for key in self.awaiting if key not in taken), None)
+            elif self.current is not None and self.current not in taken:
+                key = self.current
+            else:
+                key = next((key for key in self.order if key not in taken), None)
+            if key is not None:
+                self.items[item_id] = key
+        if committed and key in self.awaiting:
+            self.awaiting.remove(key)
+        return key
+
+    def forget(self, key: str, item_id: str) -> None:
+        self.items.pop(item_id, None)
+        self.texts.pop(key, None)
+        for keys in (self.order, self.awaiting):
+            if key in keys:
+                keys.remove(key)
+
+    def close(self) -> None:
+        with self.lock:
+            self.closed = True
+            self.current = None
+            self.backlog = []
+            socket, self.socket = self.socket, None
+        if socket is not None:
+            self.close_socket(socket)
+
+    @staticmethod
+    def close_socket(socket) -> None:
+        try:
+            socket.close()
+        except Exception as error:
+            log.debug("closing the live captions socket: %s", error)

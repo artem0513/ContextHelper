@@ -47,7 +47,7 @@ a = Analysis(
     datas=[(str(ROOT / "contexthelper" / "models"), "contexthelper/models"),
            (str(ROOT / "contexthelper" / "ui" / "icons"), "contexthelper/ui/icons"), (str(ROOT / "LICENSE"), "."),
            (str(ROOT / "THIRD_PARTY_NOTICES.md"), ".")] + collect_data_files("soundcard") + CA_BUNDLE,
-    hiddenimports=["soundcard"],
+    hiddenimports=["soundcard", "websockets.sync.client"],
     excludes=EXCLUDES,
     runtime_hooks=RUNTIME_HOOKS,
     noarchive=False,

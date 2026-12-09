@@ -92,8 +92,12 @@ class Meeting:
         self.transcript = Transcript(self.folder_path / "transcript.md", started,
                                      f"{name} ({started:%Y-%m-%d %H:%M})")
         self.triggers = Triggers(settings, self.now, format_block=self.transcript.block, stay_active=self.is_general)
+        live = settings.live_text and hasattr(recognizer, "live_captions")
         self.listener = Listener(recognizer, self.on_utterance, self.on_speech, self.on_error, segmenter_factory,
-                                 self.now, self.language, settings.my_names)
+                                 self.now, self.language, settings.my_names,
+                                 live_factory=recognizer.live_captions if live else None,
+                                 on_preview=self.on_preview if live else None, on_preview_end=self.on_preview_end,
+                                 on_live_error=self.status)
         self.translator = Translator(engine, settings.translate_to, self.on_error, JOIN_S)
         self.echo = EchoFilter(settings)
         self.echo_lock = threading.Lock()
@@ -404,11 +408,22 @@ class Meeting:
     def on_audio(self, channel: str, audio: np.ndarray) -> None:
         self.listener.feed(channel, audio)
 
+    def on_preview(self, speaker: str, phrase: str, text: str, start: float) -> None:
+        if not (self.finished or self.discarded):
+            self.publish("preview", speaker=speaker, phrase=phrase, text=text, start=start)
+
+    def on_preview_end(self, speaker: str, phrase: str) -> None:
+        self.publish("preview_end", speaker=speaker, phrase=phrase)
+
     def on_utterance(self, utterance: Utterance) -> None:
         with self.echo_lock:
             drops = self.echo.drops
             ready = self.echo.add(utterance)
             found = self.echo.drops
+            dropped, self.echo.dropped = self.echo.dropped, []
+        for item in dropped:
+            if item.phrase:
+                self.on_preview_end(item.speaker, item.phrase)
         for item in ready:
             self.commit(item)
         if drops == 0 < found:
@@ -436,7 +451,7 @@ class Meeting:
             self.inbox.put(("utterance", index, utterance))
         translating = utterance.speaker == THEM and self.translation_enabled and mostly_latin(utterance.text)
         self.publish("utterance", index=index, speaker=utterance.speaker, text=utterance.text, start=utterance.start,
-                     end=utterance.end, translating=translating)
+                     end=utterance.end, translating=translating, phrase=utterance.phrase)
         if translating and not self.translator.add(
                 utterance.text, lambda text, language, i=index, u=utterance: self.line_translated(i, u, text,
                                                                                                   language)):

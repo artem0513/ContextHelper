@@ -492,6 +492,12 @@ class LiveView(QWidget):
             self.show_status(data.get("text", ""))
         elif kind == "utterance":
             self.add_line(data)
+        elif kind == "preview":
+            start = float(data.get("start") or 0.0)
+            self.transcript.set_preview(data.get("speaker", ""), data.get("phrase", ""), data.get("text", ""),
+                                        self.meeting.transcript.clock(start)[:5], start)
+        elif kind == "preview_end":
+            self.transcript.end_preview(data.get("phrase", ""))
         elif kind == "translation":
             self.transcript.set_translation(data.get("index"), data.get("source", ""), data.get("text", ""),
                                             data.get("language") or self.meeting.translation_target)
@@ -558,7 +564,7 @@ class LiveView(QWidget):
         clock = self.meeting.transcript.clock(start)[:5]
         pending = self.translating(data, speaker == THEM and mostly_latin(text))
         self.transcript.add_line(data.get("index"), speaker, text, clock, start, pending,
-                                 self.meeting.translation_target)
+                                 self.meeting.translation_target, data.get("phrase", ""))
 
     def translating(self, data: dict, wanted: bool) -> bool:
         queued = data.get("translating")

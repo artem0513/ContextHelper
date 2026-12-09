@@ -64,6 +64,7 @@ class EchoFilter:
         self.them_since: float | None = None
         self.them_quiet: float | None = None
         self.drops = 0
+        self.dropped: list[Utterance] = []
         self.flushed = False
 
     def on_speech(self, speaker: str, active: bool, at: float) -> None:
@@ -82,11 +83,13 @@ class EchoFilter:
             self.heard.append(utterance)
             self.heard.sort(key=lambda item: item.start)
             kept = [item for item in self.held if not self.is_echo(item)]
+            self.dropped += [item for item in self.held if not any(item is keep for keep in kept)]
             self.drops += len(self.held) - len(kept)
             self.held = kept
             return [utterance]
         if self.is_echo(utterance):
             self.drops += 1
+            self.dropped.append(utterance)
             return []
         self.held.append(utterance)
         return []

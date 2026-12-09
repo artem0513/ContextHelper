@@ -18,6 +18,7 @@ remains under its own license. The versions are the ones pinned for the 0.3.3 bu
 | SoundCard | 0.4.6 | BSD-3-Clause | https://github.com/bastibe/SoundCard |
 | cffi (SoundCard dependency) | 2.1.1 | MIT-0 | https://github.com/python-cffi/cffi |
 | pycparser (cffi dependency) | 3.12 | BSD-3-Clause | https://github.com/eliben/pycparser |
+| websockets | 17.4 | BSD-3-Clause | https://github.com/python-websockets/websockets |
 | certifi (macOS build only) | 2026.11.20 | MPL-2.0 | https://github.com/certifi/python-certifi |
 | Silero VAD model (`contexthelper/models/silero_vad.onnx`) | from silero-vad 6.3 | MIT, see `contexthelper/models/LICENSE-silero-vad.txt` | https://github.com/snakers4/silero-vad |
 | Lucide icons (`contexthelper/ui/icons/*.svg`, from lucide-react) | 0.468.0 | ISC, see `contexthelper/ui/icons/LICENSE-lucide.txt` | https://github.com/lucide-icons/lucide |

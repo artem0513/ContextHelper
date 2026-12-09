@@ -9,10 +9,11 @@ from contexthelper.audio import SAMPLE_RATE, wav_bytes
 from contexthelper.stt.base import Recognizer
 from contexthelper.stt.compare import CONTEXT_CHARS, FORBIDDEN_IN_KEYWORDS, tail
 from contexthelper.transcript import Utterance
-from contexthelper.vad import Chunk, Segmenter
+from contexthelper.vad import FRAME, FRAME_SECONDS, Chunk, Segmenter
 
 MAX_KEYWORDS = 50
 JOIN_S = 2.0
+LIVE_LANGUAGES = {"en": ["en"], "auto": ["ru", "uk", "en"]}
 
 
 def recognition_language(mode: str) -> str | None:
@@ -29,6 +30,14 @@ def clean_keywords(words) -> list[str]:
     return result[:MAX_KEYWORDS]
 
 
+def start_frame(chunk: Chunk) -> int:
+    return round(chunk.start / FRAME_SECONDS)
+
+
+def phrase_key(generation: int, frame: int) -> str:
+    return f"{generation}:{frame}"
+
+
 def in_speech(segmenter) -> bool:
     return segmenter.speaking
 
@@ -43,13 +52,25 @@ class Channel:
         self.queue: Queue = Queue()
         self.lock = threading.Lock()
         self.thread: threading.Thread | None = None
+        self.generation = 0
+        self.live = None
+        self.live_frame: int | None = None
+        self.live_sent = 0
+        self.live_next: tuple[int, int] | None = None
+        self.preview_starts: dict[str, float] = {}
 
 
 class Listener:
     def __init__(self, recognizer: Recognizer, on_utterance: Callable[[Utterance], None],
                  on_speech: Callable[[str, bool, float], None], on_error: Callable[[str], None],
                  segmenter_factory: Callable[[], Segmenter] | None = None, clock: Callable[[], float] = time.monotonic,
-                 language: str = "auto", keywords=()):
+                 language: str = "auto", keywords=(), live_factory=None,
+                 on_preview: Callable[[str, str, str, float], None] | None = None,
+                 on_preview_end: Callable[[str, str], None] | None = None,
+                 on_live_error: Callable[[str], None] | None = None):
+        """live_factory(on_text, on_error, languages, keywords) gives a live captions session per channel; its text is
+        passed to on_preview(speaker, phrase, text, start) while a phrase goes on, and on_preview_end(speaker,
+        phrase) says that a phrase gave no text. The batch recognizer alone makes the utterances."""
         self.recognizer = recognizer
         self.on_utterance = on_utterance
         self.on_speech = on_speech
@@ -58,6 +79,10 @@ class Listener:
         self.clock = clock
         self.language = language
         self.keywords = clean_keywords(keywords)
+        self.live_factory = live_factory if on_preview is not None else None
+        self.on_preview = on_preview
+        self.on_preview_end = on_preview_end or (lambda speaker, phrase: None)
+        self.on_live_error = on_live_error or on_error
         self.channels: dict[str, Channel] = {}
         self.channels_lock = threading.Lock()
         self.idle = threading.Condition()
@@ -89,6 +114,7 @@ class Listener:
             now = self.clock()
             offset = now - channel.samples / SAMPLE_RATE
             self.submit(channel, chunks, offset)
+            self.stream(channel, chunks, offset)
             self.report(channel, chunks, offset, now, in_speech(channel.segmenter))
 
     def report(self, channel: Channel, chunks: list[Chunk], offset: float, now: float, speaking: bool) -> None:
@@ -109,7 +135,46 @@ class Listener:
         for chunk in chunks:
             with self.idle:
                 self.busy += 1
-            channel.queue.put((chunk, offset))
+            channel.queue.put((chunk, offset, phrase_key(channel.generation, start_frame(chunk))))
+
+    def stream(self, channel: Channel, chunks: list[Chunk], offset: float) -> None:
+        """Send the audio of the phrase that is going on to the live captions; commit it when it closes. A phrase that
+        starts and ends within one piece of audio gets no preview: its batch text comes about as fast."""
+        if self.live_factory is None:
+            return
+        for chunk in chunks:
+            first = start_frame(chunk)
+            if channel.live_frame != first:
+                continue
+            total = len(chunk.audio) // FRAME
+            if total > channel.live_sent:
+                channel.live.append(chunk.audio[channel.live_sent * FRAME:], SAMPLE_RATE)
+            channel.live.commit()
+            channel.live_next = (first + total, max(0, channel.live_sent - total))
+            channel.live_frame, channel.live_sent = None, 0
+        segmenter = channel.segmenter
+        if segmenter is None or not segmenter.speaking:
+            return
+        if channel.live_frame != segmenter.start_frame:
+            if channel.live is None:
+                channel.live = self.live_factory(
+                    lambda phrase, text, c=channel: self.preview(c, phrase, text), self.on_live_error,
+                    LIVE_LANGUAGES.get(self.language, LIVE_LANGUAGES["auto"]), list(self.keywords) or None)
+            carried = channel.live_next[1] if channel.live_next and channel.live_next[0] == segmenter.start_frame \
+                else 0
+            channel.live_frame, channel.live_sent, channel.live_next = segmenter.start_frame, carried, None
+            phrase = phrase_key(channel.generation, segmenter.start_frame)
+            channel.preview_starts[phrase] = segmenter.start_frame * FRAME_SECONDS + offset
+            channel.live.begin(phrase)
+        frames = segmenter.frames
+        if len(frames) > channel.live_sent:
+            channel.live.append(np.concatenate(frames[channel.live_sent:]), SAMPLE_RATE)
+            channel.live_sent = len(frames)
+
+    def preview(self, channel: Channel, phrase: str, text: str) -> None:
+        start = channel.preview_starts.get(phrase)
+        if start is not None and self.on_preview is not None:
+            self.on_preview(channel.speaker, phrase, text, start)
 
     def flush(self) -> None:
         with self.channels_lock:
@@ -122,33 +187,47 @@ class Listener:
                 now = self.clock()
                 offset = now - channel.samples / SAMPLE_RATE
                 self.submit(channel, chunks, offset)
+                self.stream(channel, chunks, offset)
                 self.report(channel, chunks, offset, now, False)
                 channel.segmenter = None
+                channel.generation += 1
+                channel.live_frame, channel.live_sent, channel.live_next = None, 0, None
+                if channel.live is not None:
+                    channel.live.commit()
 
     def work(self, channel: Channel) -> None:
         while True:
             item = channel.queue.get()
             if item is None:
                 return
-            chunk, offset = item
+            chunk, offset, phrase = item
             try:
-                self.recognize(channel, chunk, offset)
+                if not self.recognize(channel, chunk, offset, phrase):
+                    self.end_preview(channel, phrase)
             except Exception as error:
+                self.end_preview(channel, phrase)
                 self.on_error(f"recognition ({channel.speaker}): {error}. That phrase was skipped.")
             finally:
                 with self.idle:
                     self.busy -= 1
                     self.idle.notify_all()
 
-    def recognize(self, channel: Channel, chunk: Chunk, offset: float) -> None:
+    def recognize(self, channel: Channel, chunk: Chunk, offset: float, phrase: str = "") -> bool:
         prompt = tail(channel.previous, CONTEXT_CHARS) or None
         result = self.recognizer.transcribe(wav_bytes(chunk.audio), recognition_language(self.language), prompt,
                                             list(self.keywords) or None)
         text = " ".join(result.text.split())
+        start = channel.preview_starts.pop(phrase, chunk.start + offset)
         if not text:
-            return
+            return False
         channel.previous = tail(f"{channel.previous} {text}".strip(), CONTEXT_CHARS)
-        self.on_utterance(Utterance(channel.speaker, text, chunk.start + offset, chunk.end + offset))
+        self.on_utterance(Utterance(channel.speaker, text, start, chunk.end + offset, phrase))
+        return True
+
+    def end_preview(self, channel: Channel, phrase: str) -> None:
+        channel.preview_starts.pop(phrase, None)
+        if self.live_factory is not None:
+            self.on_preview_end(channel.speaker, phrase)
 
     def wait_idle(self, timeout: float | None = None) -> bool:
         with self.idle:
@@ -162,6 +241,8 @@ class Listener:
             channels = list(self.channels.values())
         for channel in channels:
             channel.queue.put(None)
+            if channel.live is not None:
+                channel.live.close()
         for channel in channels:
             if channel.thread is not threading.current_thread():
                 channel.thread.join(JOIN_S if drained else 0)

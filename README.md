@@ -99,8 +99,18 @@ Design: [docs/ui-design.md](docs/ui-design.md).
    code or general knowledge). While the assistant works, a thin bar runs and the line appears as it is
    written. Amber border: your topic came up. Red border, a sound, a notification and a "You are being asked"
    banner: you are being asked. Click the banner or the card when you have seen the line.
-   - **What do I answer?** asks now, **Ask the strong model** asks the strong model once, **Not for me**
-     clears the alert and notes a false alarm. The **Passive / Active** pill in the top bar switches the mode.
+   - The assistant helps drive the call: it answers when you are asked, suggests a short comment when you can add
+     something, gives the next point when you pause while explaining, and suggests the next question or step when
+     a topic winds down. Every line it suggested is also kept in `hints.md` in the meeting folder.
+   - **What do I answer?** asks now, **What should I ask next?** asks for the one question to ask now (an open
+     agenda question if one fits), **Ask the strong model** asks the strong model once, **Not for me** clears the
+     alert and notes a false alarm. The **Passive / Active** pill in the top bar switches the mode.
+   - **Transcript** is a chat: the others on the left, you on the right. While someone speaks, their words appear
+     right away in a muted bubble ending with "…" (live text); when the phrase ends, the exact line replaces it,
+     and only that line goes to the assistant.
+   - **Finish meeting** asks first. When nobody has spoken for 1.5 minutes (counted from the first voice), a banner
+     counts the last 15 seconds down with **Keep listening**, then the meeting finishes by itself and writes the
+     summary (`auto_finish_silence_s` in the settings; 0 turns it off).
    - **Agenda** (when you gave one): the question to ask now in large type, with **Asked**, **Mark answered** and
      **Skip**, and the other questions as a checklist (click one to ask it now; done ones can be reopened). It
      notices when you ask the question, and after the other side answers and pauses, a separate cheap assistant
@@ -170,7 +180,7 @@ window writes the OpenAI key there and keeps the other lines. Nothing is stored 
 
 | Variable | Used for |
 |---|---|
-| `OPENAI_API_KEY` | speech recognition (`gpt-transcribe`) |
+| `OPENAI_API_KEY` | speech recognition (`gpt-transcribe`), and live text while people speak (`gpt-live-transcribe`; `"live_text": false` in the settings turns it off) |
 
 Claude runs only through the Claude Code CLI on the personal subscription; there is no Anthropic API key.
 

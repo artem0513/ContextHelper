@@ -89,9 +89,30 @@ recognizer (glossary keywords, tail of the previous chunk as prompt) → echo fi
 trigger engine → at most one agent turn at a time per meeting → hint in the window; agenda → at most one check at a
 time on the evaluator.
 
+Live text (`stt/live.py`, setting `live_text`, on by default): while a phrase goes on, the listener streams its
+audio to `gpt-live-transcribe` over the Realtime WebSocket (one session per channel, opened in the background on the
+first phrase, 24 kHz PCM, no server turn detection: the listener's own segmenter commits each phrase). The text pieces
+go out as `preview` events (`speaker`, `phrase`, `text`, `start`) and the window shows them as a muted bubble. The
+batch recognizer still makes every final line; its `utterance` event carries the same `phrase`, and the window turns
+the preview into that line in place. A phrase with no final text, or one the echo filter drops, sends
+`preview_end`. Only final lines reach the triggers and the assistant. If the live session fails, live text is off for
+that channel (one status line) and nothing else changes.
+
 The recognizer gets no language, so it detects the language of each phrase and a call can switch between
 Russian, Ukrainian and English. There is no language choice in the window; only `language` in the settings
 can pin English (`"en"`; default `"auto"`; an old `"ru"` reads as `"auto"`).
+
+Driving the call: the trigger engine also sends a turn (`my_pause`) when the owner has said at least
+`my_min_words` words since the last turn and both sides have been quiet for `my_pause_s`, so the assistant can give
+the next point while the owner explains something. The rules (`prompts.DRIVE`) ask for an answer when the owner is
+asked, a short comment when the owner can add something, the next point after the owner's pause, and the next
+question or step when a topic winds down; `SAY: -` only when the owner should stay quiet. "What should I ask next?"
+is the `next` request. A button request that switches the assistant on keeps its instruction in the activation
+prompt. Every hint is appended to `hints.md` in the meeting folder.
+
+Ending: Finish meeting asks first. After `auto_finish_silence_s` (90 s; 0 turns it off) with no voice on either
+channel, counted from the first voice of the meeting, the meeting finishes by itself; the last 15 s show a banner
+with Keep listening.
 
 ## Agent engine contract (`engine/base.py`)
 - `list_sessions()` → `SessionInfo(engine, id, project_dir, title, updated)` for the picker.

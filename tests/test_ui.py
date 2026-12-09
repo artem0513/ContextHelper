@@ -1447,3 +1447,27 @@ def test_what_should_i_ask_next_asks_the_assistant_for_the_next_question(tmp_pat
     assert pump(lambda: live.say != "" or live.meeting.hints >= 1, timeout=10)
     assert "what should I ask next" in window.meeting.engine.forks[0].sent[-1]
     end(window)
+
+
+def test_live_text_is_a_muted_preview_that_the_final_line_replaces_in_place(tmp_path):
+    meeting = make_meeting(tmp_path)
+    live = LiveView(meeting)
+    panel = live.transcript
+    live.handle(event(meeting, "preview", speaker="them", phrase="0:5", text="We ship", start=5.0))
+    [line] = panel.lines
+    assert line.preview and line.text.property("tone") == "muted" and line.index is None
+    assert panel.count.text() == "" and not panel.copy.isEnabled() and panel.plain_text() == ""
+    live.handle(event(meeting, "preview", speaker="them", phrase="0:5", text="We ship on", start=5.0))
+    assert panel.lines == [line] and line.text.text() == "We ship on …" and line.source == "We ship on"
+    live.handle(event(meeting, "utterance", index=0, speaker="them", text="We ship on Friday.", start=5.0, end=7.0,
+                      translating=False, phrase="0:5"))
+    assert panel.lines == [line] and not line.preview and line.index == 0 and line.text.property("tone") is None
+    assert line.text.text() == "We ship on Friday." == line.source and panel.count.text() == "1 line"
+    live.handle(event(meeting, "preview", speaker="them", phrase="0:5", text="a late piece", start=5.0))
+    assert panel.lines == [line] and line.text.text() == "We ship on Friday."
+    live.handle(event(meeting, "preview", speaker="me", phrase="1:9", text="an echo", start=9.0))
+    assert len(panel.lines) == 2
+    live.handle(event(meeting, "preview_end", speaker="me", phrase="1:9"))
+    assert panel.lines == [line]
+    live.handle(event(meeting, "preview", speaker="me", phrase="1:9", text="late", start=9.0))
+    assert panel.lines == [line]

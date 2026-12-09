@@ -36,6 +36,7 @@ class Settings:
     my_pause_s: float = 2.0
     my_min_words: int = 12
     auto_finish_silence_s: float = 90.0
+    live_text: bool = True
     passive_timeout_s: float = 240.0
     active_context_s: float = 150.0
     filter_enabled: bool = False

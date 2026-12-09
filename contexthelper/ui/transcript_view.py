@@ -1,3 +1,5 @@
+from collections import deque
+
 from PySide6.QtCore import QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QFontMetrics
 from PySide6.QtWidgets import (QFrame, QHBoxLayout, QScrollArea, QSizePolicy, QStackedWidget, QVBoxLayout,
@@ -19,6 +21,8 @@ BUBBLE_PADDING = (12, 7, 12, 9)
 MIN_BUBBLE = 120
 HEADER_SPACING = 8
 TEXT_SLACK = 4  # a wrapped label needs a few pixels more than the measured text to keep it on one line
+STILL_SPEAKING = " …"
+FINISHED_PHRASES = 200  # phrases already final or gone, so a late preview of one does not come back
 
 
 class Line(QWidget):
@@ -44,6 +48,7 @@ class Line(QWidget):
         self.block.hide()
         self.translation = ""
         self.pending = False
+        self.preview = False
         self.bubble = QFrame()
         self.bubble.setProperty("bubble", BUBBLE_KINDS.get(speaker, "them"))
         inner = QVBoxLayout(self.bubble)
@@ -87,8 +92,15 @@ class Line(QWidget):
 
     def set_text(self, text: str) -> None:
         self.source = text
-        self.text.setText(text)
+        self.text.setText(text + STILL_SPEAKING if self.preview else text)
         self.fit_bubble()
+
+    def set_preview(self, on: bool) -> None:
+        """A preview is the live text of a phrase that is still going on: muted, with a trailing ellipsis, until the
+        final text replaces it."""
+        self.preview = on
+        theme.set_property(self.text, "tone", "muted" if on or self.speaker == TYPED else None)
+        self.set_text(self.source)
 
     def set_translation(self, text: str, language: str) -> None:
         self.translation = text
@@ -117,6 +129,8 @@ class TranscriptPanel(QWidget):
     def __init__(self):
         super().__init__()
         self.lines: list[Line] = []
+        self.previews: dict[str, Line] = {}
+        self.finished_phrases: deque[str] = deque(maxlen=FINISHED_PHRASES)
         self.translations_on = False
         self.collapsed = False
         self.stick = True
@@ -164,11 +178,48 @@ class TranscriptPanel(QWidget):
         self.update_count()
 
     def add_line(self, index: int | None, speaker: str, text: str, clock: str, start: float, pending: bool = False,
-                 language: str = DEFAULT_LANGUAGE) -> Line:
+                 language: str = DEFAULT_LANGUAGE, phrase: str = "") -> Line:
+        line = self.previews.pop(phrase, None) if phrase else None
+        if phrase:
+            self.finished_phrases.append(phrase)
+        if line is not None:
+            line.index = index
+            line.set_preview(False)
+            line.set_text(text)
+            if pending:
+                line.set_pending(language)
+            line.show_translation(self.translations_on)
+            self.update_count()
+            return line
         line = Line(index, speaker, text, clock, start)
         if pending:
             line.set_pending(language)
         line.show_translation(self.translations_on)
+        return self.insert(line)
+
+    def set_preview(self, speaker: str, phrase: str, text: str, clock: str, start: float) -> None:
+        if not phrase or phrase in self.finished_phrases:
+            return
+        line = self.previews.get(phrase)
+        if line is not None:
+            line.set_text(text)
+            return
+        line = Line(None, speaker, text, clock, start)
+        line.set_preview(True)
+        self.previews[phrase] = line
+        self.insert(line)
+
+    def end_preview(self, phrase: str) -> None:
+        self.finished_phrases.append(phrase)
+        line = self.previews.pop(phrase, None)
+        if line is not None and line in self.lines:
+            self.lines.remove(line)
+            self.list.removeWidget(line)
+            line.deleteLater()
+            self.update_count()
+
+    def insert(self, line: Line) -> Line:
+        start = line.start
         position = len(self.lines)
         while position > 0 and self.lines[position - 1].start > start:
             position -= 1
@@ -178,6 +229,8 @@ class TranscriptPanel(QWidget):
             old = self.lines.pop(0)
             self.list.removeWidget(old)
             old.deleteLater()
+            for phrase in [key for key, preview in self.previews.items() if preview is old]:
+                del self.previews[phrase]
         self.pages.setCurrentWidget(self.scroll)
         self.apply_collapse()
         self.update_count()
@@ -185,6 +238,8 @@ class TranscriptPanel(QWidget):
 
     def find(self, index: int | None, source: str = "") -> Line | None:
         for line in reversed(self.lines):
+            if line.preview:
+                continue
             if (index is not None and line.index == index) or (index is None and line.source == source):
                 return line
         return None
@@ -244,9 +299,10 @@ class TranscriptPanel(QWidget):
         return QSize(400, 240)
 
     def update_count(self) -> None:
-        self.count.setText(f"{len(self.lines)} line{'' if len(self.lines) == 1 else 's'}" if self.lines else "")
-        self.copy.setEnabled(bool(self.lines))
-        self.save.setEnabled(bool(self.lines))
+        final = sum(not line.preview for line in self.lines)
+        self.count.setText(f"{final} line{'' if final == 1 else 's'}" if final else "")
+        self.copy.setEnabled(bool(final))
+        self.save.setEnabled(bool(final))
 
     def scrolled(self, value: int) -> None:
         bar = self.scroll.verticalScrollBar()
@@ -261,4 +317,5 @@ class TranscriptPanel(QWidget):
         bar.setValue(bar.maximum())
 
     def plain_text(self) -> str:
-        return "\n".join(f"{line.time.text()} {line.who.text()} {line.source}" for line in self.lines)
+        return "\n".join(f"{line.time.text()} {line.who.text()} {line.source}" for line in self.lines
+                         if not line.preview)

@@ -14,6 +14,7 @@ class Utterance:
     text: str
     start: float
     end: float
+    phrase: str = ""  # the listener's key of the phrase, shared with its live preview
 
 
 def in_order(utterances: list[Utterance]) -> list[Utterance]:
