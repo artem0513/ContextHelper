@@ -3,7 +3,7 @@
 ContextHelper itself is licensed under the MIT License (see `LICENSE`).
 
 The Windows installer and the macOS app bundle also contain the third-party components listed below. Each
-remains under its own license. The versions are the ones pinned for the 0.2.0 builds.
+remains under its own license. The versions are the ones pinned for the 0.3.0 builds.
 
 | Component | Version | License | Source |
 |---|---|---|---|
