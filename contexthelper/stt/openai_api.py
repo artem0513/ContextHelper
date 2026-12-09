@@ -13,6 +13,26 @@ KEY_NAME = "OPENAI_API_KEY"
 MODELS_URL = "https://api.openai.com/v1/models"
 KEY_CHECK_TIMEOUT_S = 10
 KEY_OK, KEY_REJECTED, KEY_OFFLINE = "ok", "rejected", "offline"
+RETRY_STATUSES = (408, 409, 429, 500, 502, 503, 504)
+RETRY_DELAYS_S = (0.5, 1.5)
+MAX_RETRY_AFTER_S = 3.0
+ERROR_TEXT_CHARS = 200
+
+
+def error_message(body: str) -> str:
+    try:
+        message = json.loads(body).get("error", {}).get("message")
+    except (ValueError, AttributeError):
+        message = None
+    return " ".join(str(message or body).split())[:ERROR_TEXT_CHARS]
+
+
+def retry_after(error: urllib.error.HTTPError, delay: float) -> float:
+    try:
+        wanted = float((error.headers or {}).get("Retry-After") or 0)
+    except (TypeError, ValueError):
+        wanted = 0
+    return max(delay, min(wanted, MAX_RETRY_AFTER_S))
 
 
 def check_key(api_key: str, timeout: float = KEY_CHECK_TIMEOUT_S) -> str:
@@ -57,17 +77,29 @@ class OpenAIRecognizer:
         if not self.api_key:
             raise RuntimeError(f"{KEY_NAME} is not set (environment or ~/.contexthelper/secrets.env)")
         self.timeout = timeout
+        self.sleep = time.sleep
 
     def post(self, fields: list[tuple[str, str]], wav: bytes) -> dict:
         body, content_type = multipart(fields, wav)
-        request = urllib.request.Request(URL, data=body, method="POST", headers={
-            "Authorization": f"Bearer {self.api_key}", "Content-Type": content_type})
-        try:
-            with urllib.request.urlopen(request, timeout=self.timeout) as response:
-                return json.loads(response.read().decode("utf-8"))
-        except urllib.error.HTTPError as error:
-            detail = "check " + KEY_NAME if error.code == 401 else error.read().decode("utf-8", "replace")[:500]
-            raise RuntimeError(f"{MODEL}: HTTP {error.code}: {detail}") from None
+        for delay in RETRY_DELAYS_S + (None,):
+            request = urllib.request.Request(URL, data=body, method="POST", headers={
+                "Authorization": f"Bearer {self.api_key}", "Content-Type": content_type})
+            try:
+                with urllib.request.urlopen(request, timeout=self.timeout) as response:
+                    return json.loads(response.read().decode("utf-8"))
+            except urllib.error.HTTPError as error:
+                if error.code == 401:
+                    raise RuntimeError(f"{MODEL}: HTTP 401: check {KEY_NAME}") from None
+                detail = error_message(error.read().decode("utf-8", "replace"))
+                if error.code not in RETRY_STATUSES or delay is None:
+                    raise RuntimeError(f"{MODEL}: HTTP {error.code}: {detail}") from None
+                delay = retry_after(error, delay)
+            except (urllib.error.URLError, TimeoutError, ConnectionError) as error:
+                if delay is None:
+                    reason = getattr(error, "reason", error)
+                    raise RuntimeError(f"{MODEL}: no connection: {reason}") from None
+            self.sleep(delay)
+        raise RuntimeError(f"{MODEL}: no answer")
 
     def transcribe(self, wav_bytes: bytes, language: str | None = None, prompt: str | None = None,
                    keywords: list[str] | None = None) -> Transcript:

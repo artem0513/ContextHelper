@@ -363,7 +363,7 @@ def test_audio_feed_end_to_end_with_a_recognition_error(tmp_path):
         clock.advance(0.1)
         meeting.on_audio("them", them[start:start + block])
     assert wait_for(lambda: events.of("hint"))
-    assert events.of("error") == [{"message": "recognition (them): HTTP 500"}]
+    assert events.of("error") == [{"message": "recognition (them): HTTP 500. That phrase was skipped."}]
     assert events.of("alert") == [{"level": "asked", "topic": "Artem"}]
     assert recognizer.calls[1]["language"] is None and "PROJ-142" in recognizer.calls[1]["keywords"]
     me = np.concatenate([tone(1.5, ME_LEVEL), silence(1.0)])

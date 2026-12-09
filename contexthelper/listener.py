@@ -134,7 +134,7 @@ class Listener:
             try:
                 self.recognize(channel, chunk, offset)
             except Exception as error:
-                self.on_error(f"recognition ({channel.speaker}): {error}")
+                self.on_error(f"recognition ({channel.speaker}): {error}. That phrase was skipped.")
             finally:
                 with self.idle:
                     self.busy -= 1

@@ -147,7 +147,7 @@ def test_recognition_errors_are_reported_and_listening_goes_on():
     listener, events = make(recognizer, clock)
     play(listener, clock, "them", np.concatenate([tone(1), silence(1), tone(1), silence(1)]))
     assert listener.wait_idle(5)
-    assert events.errors == ["recognition (them): HTTP 500"]
+    assert events.errors == ["recognition (them): HTTP 500. That phrase was skipped."]
     assert [u.text for u in events.utterances] == ["second"]
 
 

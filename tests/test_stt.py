@@ -176,3 +176,61 @@ def test_compare_tool_writes_report_next_to_the_input(tmp_path, monkeypatch, cap
     assert len(fake.calls) == 8
     assert fake.calls[2] == {"language": None, "prompt": "Artem, PROJ-142.", "keywords": None}
     assert fake.calls[3] == {"language": None, "prompt": None, "keywords": ["Artem", "PROJ-142"]}
+
+
+def overloaded(request, code=503, headers=None):
+    body = json.dumps({"error": {"message": "The server is overloaded or not ready yet.", "code": "server_is_overloaded"}})
+    return urllib.error.HTTPError(request.full_url, code, "Service Unavailable", headers or {}, io.BytesIO(body.encode()))
+
+
+def recognizer_with(monkeypatch, replies):
+    calls = []
+
+    def fake_urlopen(request, timeout):
+        reply = replies.pop(0)
+        calls.append(request)
+        if callable(reply):
+            raise reply(request)
+        return FakeResponse(json.dumps(reply).encode())
+
+    monkeypatch.setattr(openai_api.urllib.request, "urlopen", fake_urlopen)
+    recognizer = openai_api.OpenAIRecognizer(api_key="test-key")
+    slept = []
+    recognizer.sleep = slept.append
+    return recognizer, calls, slept
+
+
+def test_a_temporary_overload_is_retried_and_the_phrase_is_kept(monkeypatch):
+    recognizer, calls, slept = recognizer_with(monkeypatch, [overloaded, overloaded, {"text": "Hello"}])
+    assert recognizer.transcribe(b"x").text == "Hello"
+    assert len(calls) == 3 and slept == [0.5, 1.5]
+
+
+def test_retry_after_is_followed_up_to_a_cap(monkeypatch):
+    replies = [lambda r: overloaded(r, 429, {"Retry-After": "2"}), lambda r: overloaded(r, 429, {"Retry-After": "60"}),
+               {"text": "ok"}]
+    recognizer, calls, slept = recognizer_with(monkeypatch, replies)
+    assert recognizer.transcribe(b"x").text == "ok" and slept == [2.0, 3.0]
+
+
+def test_a_lasting_overload_gives_one_short_line_without_json(monkeypatch):
+    recognizer, calls, slept = recognizer_with(monkeypatch, [overloaded, overloaded, overloaded])
+    with pytest.raises(RuntimeError) as error:
+        recognizer.transcribe(b"x")
+    assert str(error.value) == "gpt-transcribe: HTTP 503: The server is overloaded or not ready yet."
+    assert len(calls) == 3
+
+
+def test_a_bad_request_is_not_retried(monkeypatch):
+    recognizer, calls, slept = recognizer_with(monkeypatch, [lambda r: overloaded(r, 400)])
+    with pytest.raises(RuntimeError, match="HTTP 400"):
+        recognizer.transcribe(b"x")
+    assert len(calls) == 1 and slept == []
+
+
+def test_a_dropped_connection_is_retried_then_reported(monkeypatch):
+    lost = lambda r: urllib.error.URLError("connection reset")
+    recognizer, calls, slept = recognizer_with(monkeypatch, [lost, lost, lost])
+    with pytest.raises(RuntimeError, match="no connection: connection reset"):
+        recognizer.transcribe(b"x")
+    assert len(calls) == 3 and slept == [0.5, 1.5]
