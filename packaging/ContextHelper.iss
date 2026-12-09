@@ -1,5 +1,5 @@
 #ifndef AppVersion
-  #error Pass the version: ISCC /DAppVersion=0.3.3 packaging\ContextHelper.iss
+  #error Pass the version: ISCC /DAppVersion=0.4.0 packaging\ContextHelper.iss
 #endif
 #define AppName "ContextHelper"
 #define AppExe "ContextHelper.exe"
