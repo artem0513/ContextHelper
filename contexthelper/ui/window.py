@@ -1,8 +1,10 @@
+import logging
+import sys
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Callable
 
-from PySide6.QtCore import QPoint, QStandardPaths, Qt, QTimer, QUrl, Signal
+from PySide6.QtCore import QObject, QPoint, QStandardPaths, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QDesktopServices, QGuiApplication, QKeySequence, QShortcut
 from PySide6.QtWidgets import (QApplication, QDialog, QFileDialog, QMainWindow, QMessageBox, QStackedWidget,
                                QSystemTrayIcon, QWidget)
@@ -47,6 +49,14 @@ START_OVER_TITLE = "Start over?"
 START_OVER_TEXT = "This deletes the current transcript and starts a new assistant {what}. The same settings are used."
 START_OVER_FORK = {False: "fork", True: "session"}
 NO_MEETING = "No meeting is running"
+UPDATE_READY = "Version {version} is available."
+UPDATE_AFTER_MEETING = "Finish the meeting first, then update."
+UPDATE_DOWNLOADING = "Downloading version {version}… {percent}%"
+UPDATE_INSTALLING = "Installing version {version}. ContextHelper closes and starts again by itself."
+UPDATE_MAC = "The new version is open in Finder: drag ContextHelper to Applications and replace the old one."
+UPDATE_NOTES_CHARS = 600
+UPDATE_QUIT_MS = 400
+log = logging.getLogger(__name__)
 
 
 @dataclass
@@ -75,13 +85,27 @@ def transcript_name(meeting_name: str) -> str:
     return (BAD_FILENAME.sub("_", meeting_name).strip(" ._") or "meeting") + TRANSCRIPT_SUFFIX
 
 
+class UpdateProgress(QObject):
+    """Carries download progress from the download thread to the window."""
+    changed = Signal(int, int)
+
+    def report(self, received: int, total: int) -> None:
+        self.changed.emit(received, total)
+
+
 class MainWindow(QMainWindow):
     events = Signal(object)
 
     def __init__(self, settings: Settings, bus: EventBus, engine: AgentEngine, recognizer: Recognizer | None,
                  recognizer_error: str | None = None,
-                 open_settings: Callable[[QWidget], tuple[Recognizer | None, str | None] | None] | None = None):
+                 open_settings: Callable[[QWidget], tuple[Recognizer | None, str | None] | None] | None = None,
+                 updater=None):
         super().__init__()
+        self.updater = updater
+        self.updating = False
+        self.pending_update: object | None = None
+        self.update_progress = UpdateProgress(self)
+        self.update_progress.changed.connect(self.show_download)
         theme.ensure()
         self.settings = settings
         self.bus = bus
@@ -146,7 +170,59 @@ class MainWindow(QMainWindow):
         QGuiApplication.styleHints().colorSchemeChanged.connect(lambda scheme: QTimer.singleShot(0, self.restyle))
         self.start_view.restore(settings.ui_state)
         self.start_view.load_sessions()
+        self.start_view.update_banner.action.connect(self.update_now)
+        self.check_for_update()
         self.start_view.tree.setFocus()
+
+    def check_for_update(self) -> None:
+        if self.updater is not None and self.settings.check_updates:
+            Background(self, self.updater.check, self.update_checked)
+
+    def update_checked(self, update, error) -> None:
+        if error is not None:
+            log.info("update check failed: %s", error)
+            return
+        if update is None:
+            return
+        self.pending_update = update
+        self.start_view.update_banner.show_message("info", UPDATE_READY.format(version=update.version), "Update")
+        self.start_view.update_banner.setToolTip(update.notes[:UPDATE_NOTES_CHARS])
+
+    def update_now(self) -> None:
+        update = self.pending_update
+        if update is None or self.updating:
+            return
+        if self.running():
+            self.start_view.update_banner.show_message("warning", UPDATE_AFTER_MEETING, "Update")
+            return
+        self.updating = True
+        self.start_view.update_banner.show_message("info", UPDATE_DOWNLOADING.format(version=update.version, percent=0))
+        Background(self, lambda: self.updater.download(update, progress=self.update_progress.report),
+                   self.update_downloaded)
+
+    def show_download(self, received: int, total: int) -> None:
+        if self.pending_update is not None and self.updating and total:
+            self.start_view.update_banner.text.setText(UPDATE_DOWNLOADING.format(
+                version=self.pending_update.version, percent=min(100, received * 100 // total)))
+
+    def update_downloaded(self, installer, error) -> None:
+        if error is not None:
+            self.updating = False
+            self.start_view.update_banner.show_message("danger", f"Could not update: {error}", "Try again")
+            return
+        try:
+            self.updater.start_install(installer)
+        except Exception as error:
+            self.updating = False
+            self.start_view.update_banner.show_message("danger", f"Could not start the installer: {error}",
+                                                       "Try again")
+            return
+        if sys.platform == "darwin":
+            self.updating = False
+            self.start_view.update_banner.show_message("info", UPDATE_MAC)
+            return
+        self.start_view.update_banner.show_message("info", UPDATE_INSTALLING.format(version=self.pending_update.version))
+        QTimer.singleShot(UPDATE_QUIT_MS, QApplication.quit)
 
     @property
     def meeting(self) -> Meeting | None:

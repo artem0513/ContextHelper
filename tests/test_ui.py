@@ -895,7 +895,7 @@ def test_main_builds_the_window_from_settings_and_reports_a_missing_key(tmp_path
     built = {}
 
     class FakeWindow:
-        def __init__(self, settings, bus, engine, recognizer, problem, open_settings=None):
+        def __init__(self, settings, bus, engine, recognizer, problem, open_settings=None, updater=None):
             built.update(engine=engine, recognizer=recognizer, problem=problem, open_settings=open_settings)
 
         def show(self):
@@ -1512,3 +1512,72 @@ def test_a_voice_label_names_every_line_of_that_voice_when_clicked(tmp_path):
     assert first.who.text() == second.who.text() == "Santiago" and mine.who.text() == "Me"
     QTest.mouseClick(mine.who, Qt.MouseButton.LeftButton)
     assert asked == ["Voice 1"]
+
+
+class FakeUpdater:
+    def __init__(self, update=None, fail=None):
+        self.update, self.fail, self.started = update, fail, []
+
+    def check(self):
+        return self.update
+
+    def download(self, update, progress=None):
+        if progress is not None:
+            progress(50, 100)
+        if self.fail:
+            raise RuntimeError(self.fail)
+        return "C:/tmp/ContextHelper-Setup-9.9.9.exe"
+
+    def start_install(self, installer):
+        self.started.append(installer)
+
+
+def an_update():
+    return types.SimpleNamespace(version="9.9.9", notes="New things", url="u", name="n", size=100, sha256="x")
+
+
+def test_a_newer_version_shows_a_banner_and_update_installs_it_and_quits(tmp_path, monkeypatch):
+    updater = FakeUpdater(an_update())
+    quits = []
+    monkeypatch.setattr("contexthelper.ui.window.QApplication.quit", lambda: quits.append(True))
+    monkeypatch.setattr("contexthelper.ui.window.sys.platform", "win32")
+    window = MainWindow(config(tmp_path), EventBus(), FakeEngine(), ScriptedRecognizer(), None, updater=updater)
+    banner = window.start_view.update_banner
+    assert pump(lambda: not banner.isHidden())
+    assert banner.text.text() == "Version 9.9.9 is available." and banner.button.text() == "Update"
+    banner.button.click()
+    assert pump(lambda: updater.started == ["C:/tmp/ContextHelper-Setup-9.9.9.exe"])
+    assert "Installing version 9.9.9" in banner.text.text()
+    assert pump(lambda: quits == [True])
+
+
+def test_a_failed_download_says_why_and_can_be_tried_again(tmp_path):
+    updater = FakeUpdater(an_update(), fail="the downloaded installer does not match the release")
+    window = MainWindow(config(tmp_path), EventBus(), FakeEngine(), ScriptedRecognizer(), None, updater=updater)
+    banner = window.start_view.update_banner
+    assert pump(lambda: not banner.isHidden())
+    banner.button.click()
+    assert pump(lambda: "Could not update" in banner.text.text())
+    assert banner.button.text() == "Try again" and updater.started == [] and not window.updating
+
+
+def test_no_banner_without_an_update_or_when_checks_are_off(tmp_path):
+    window = MainWindow(config(tmp_path), EventBus(), FakeEngine(), ScriptedRecognizer(), None,
+                        updater=FakeUpdater(None))
+    pump(lambda: False, 0.3)
+    assert window.start_view.update_banner.isHidden()
+    off = MainWindow(config(tmp_path / "off", check_updates=False), EventBus(), FakeEngine(), ScriptedRecognizer(),
+                     None, updater=FakeUpdater(an_update()))
+    pump(lambda: False, 0.3)
+    assert off.start_view.update_banner.isHidden()
+
+
+def test_update_waits_until_the_meeting_is_finished(tmp_path):
+    updater = FakeUpdater(an_update())
+    window = MainWindow(config(tmp_path), EventBus(), FakeEngine(), ScriptedRecognizer(), None, updater=updater)
+    assert pump(lambda: window.pending_update is not None)
+    window.make_source = lambda wav: NullSource()
+    window.begin(False)
+    window.update_now()
+    assert "Finish the meeting first" in window.start_view.update_banner.text.text() and updater.started == []
+    end(window)

@@ -1,5 +1,5 @@
 #ifndef AppVersion
-  #error Pass the version: ISCC /DAppVersion=0.5.0 packaging\ContextHelper.iss
+  #error Pass the version: ISCC /DAppVersion=0.5.1 packaging\ContextHelper.iss
 #endif
 #define AppName "ContextHelper"
 #define AppExe "ContextHelper.exe"
@@ -45,3 +45,11 @@ Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; Tasks: desktopico
 
 [Run]
 Filename: "{app}\{#AppExe}"; Description: "{cm:LaunchProgram,{#AppName}}"; Flags: nowait postinstall skipifsilent
+; The app's own updater runs the installer quietly with /RELAUNCH=1: start the new version after the install.
+Filename: "{app}\{#AppExe}"; Flags: nowait; Check: Relaunch
+
+[Code]
+function Relaunch: Boolean;
+begin
+  Result := ExpandConstant('{param:relaunch|0}') = '1';
+end;

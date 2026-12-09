@@ -379,7 +379,7 @@ def run_main(monkeypatch, path, accept=True):
     built = {"setup": []}
 
     class FakeWindow:
-        def __init__(self, settings, bus, engine, recognizer, problem, open_settings=None):
+        def __init__(self, settings, bus, engine, recognizer, problem, open_settings=None, updater=None):
             built.update(settings=settings, engine=engine, recognizer=recognizer, problem=problem,
                          open_settings=open_settings)
 

@@ -105,6 +105,11 @@ Design: [docs/ui-design.md](docs/ui-design.md).
    - **What do I answer?** asks now, **What to ask next?** asks for the one question to ask now (an open
      agenda question if one fits), **Strong model** asks the strong model once, **Not for me** clears the
      alert and notes a false alarm. The **Passive / Active** pill in the top bar switches the mode.
+   - **Updates** (installed app): at start the app asks GitHub for the latest release. When there is a newer one,
+     the start screen shows "Version X is available" with **Update**: it downloads the installer, checks its
+     SHA-256 against the release, installs it quietly, closes and starts again (settings and the key are kept;
+     on macOS it opens the new disk image to drag the app over the old one). `check_updates` turns the check off;
+     `update_url` can point to another manifest of the same shape as a GitHub release.
    - **Voices**: each line of the other side gets a voice label ("Voice 1", "Voice 2", ...) from a small voice
      model that runs on your computer (no extra service, no cost). Click a label to name the person; give two labels
      the same name to join them. The names go into the transcript and to the assistant, so it sees who asks whom.

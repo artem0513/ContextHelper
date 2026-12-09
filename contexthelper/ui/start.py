@@ -206,6 +206,7 @@ class StartView(QWidget):
         self.key_banner = Banner(closable=False)
         self.key_banner.action.connect(self.settings_clicked.emit)
         self.message = Banner()
+        self.update_banner = Banner()
 
         question = label("What is this meeting about?", "strong")
         self.kind = Segmented(KINDS)
@@ -331,7 +332,7 @@ class StartView(QWidget):
                              margins=(24, 14, 24, 14)))
         bottom.layout().setStretch(0, 1)
 
-        body = column(row(logo, title, None, self.settings_button, spacing=10), 4, self.key_banner, self.message,
+        body = column(row(logo, title, None, self.settings_button, spacing=10), 4, self.key_banner, self.update_banner, self.message,
                       row(question, None, self.kind), self.pages, form, spacing=14, margins=(24, 18, 24, 18))
         self.filler = QWidget()
         self.filler.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Expanding)

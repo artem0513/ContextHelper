@@ -116,6 +116,16 @@ more). A "them" line carries its voice key; the transcript writes its label afte
 same name on two labels joins them into one voice. The names reach every line at once, and `transcript.md` is
 written again at the end with them.
 
+Updates (`contexthelper/updates.py`, only in the installed app): at start the window asks the manifest (setting
+`update_url`; default the GitHub API `releases/latest` of this repository) for the latest release. A release whose
+`tag_name` is newer than `VERSION`, not a draft or prerelease, with this platform's installer among its assets and
+a `sha256:` digest, shows a banner on the start screen. **Update** downloads the installer to a temporary folder,
+checks the size and the SHA-256 (a mismatch deletes the file and runs nothing), starts it with
+`/SILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /RELAUNCH=1` and quits; the installer replaces the files
+and its `[Run]` entry with `Check: Relaunch` starts the new version. During a meeting the update waits until the
+meeting is finished. On macOS the disk image is opened for the user to drag the app. A private distribution can
+serve the same JSON shape (`tag_name`, `assets[].name/browser_download_url/size/digest`) from its own storage.
+
 Driving the call: the trigger engine also sends a turn (`my_pause`) when the owner has said at least
 `my_min_words` words since the last turn and both sides have been quiet for `my_pause_s`, so the assistant can give
 the next point while the owner explains something. The rules (`prompts.DRIVE`) ask for an answer when the owner is

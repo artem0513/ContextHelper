@@ -17,6 +17,7 @@ from contexthelper.events import EventBus
 from contexthelper.secrets import SECRETS_FILE, get_secret
 from contexthelper.stt.openai_api import KEY_NAME, OpenAIRecognizer, check_key
 from contexthelper.stt.live import LiveCaptions
+from contexthelper.updates import Updater
 from contexthelper.ui.onboarding import OnboardingWizard
 from contexthelper.ui.window import APP_NAME, MainWindow
 from contexthelper.vad import FRAME, SileroVad
@@ -176,7 +177,9 @@ def main(argv: list[str] | None = None) -> int:
     engine_name = args.engine or chosen_engine(settings)
     engine = ENGINES[engine_name](models=settings.models(engine_name))
     recognizer, problem = build_recognizer()
+    updater = Updater(settings.update_url) if getattr(sys, "frozen", False) else None
     window = MainWindow(settings, EventBus(), engine, recognizer, problem,
-                        open_settings=lambda parent: build_recognizer() if run_setup(settings, parent) else None)
+                        open_settings=lambda parent: build_recognizer() if run_setup(settings, parent) else None,
+                        updater=updater)
     window.show()
     return app.exec()

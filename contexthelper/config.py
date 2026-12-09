@@ -38,6 +38,8 @@ class Settings:
     auto_finish_silence_s: float = 90.0
     live_text: bool = True
     voices: bool = True
+    check_updates: bool = True
+    update_url: str = ""  # where the release manifest is; empty: this project's GitHub releases
     passive_timeout_s: float = 240.0
     active_context_s: float = 150.0
     filter_enabled: bool = False
