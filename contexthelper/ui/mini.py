@@ -12,6 +12,7 @@ OPACITY = 244
 DRAG_PIXELS = 4
 LINE_LIMIT = 3
 BORDERS = {ASKED: ("danger", 2), ATTENTION: ("amber", 2)}
+SAY = "SAY"
 
 
 class MiniPrompter(QWidget):
@@ -32,7 +33,7 @@ class MiniPrompter(QWidget):
         self.press: QPoint | None = None
         self.dragged = False
         self.dot = Dot("muted", 8)
-        self.say = label("SAY", "label", "accent")
+        self.say = label(SAY, "label", "accent")
         self.source = chip("", "neutral")
         self.source.hide()
         self.close_button = icon_button("x", "Close the mini prompter (Esc)", 24, "muted")
@@ -50,8 +51,9 @@ class MiniPrompter(QWidget):
         self.escape.activated.connect(self.close)
         self.setToolTip("Click to open the main window; drag to move; Esc closes")
 
-    def show_line(self, text: str, source: str, state: str, listening: bool, muted: bool) -> None:
+    def show_line(self, text: str, source: str, state: str, listening: bool, muted: bool, caption: str = SAY) -> None:
         self.state = state
+        self.say.setText(caption)
         self.line.set_text(text, tone="muted" if muted else "text")
         self.source.setText(source)
         self.source.setVisible(bool(source))

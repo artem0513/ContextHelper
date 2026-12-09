@@ -1,28 +1,30 @@
 from datetime import datetime
 
 from PySide6.QtCore import QEvent, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QAction, QKeySequence, QShortcut
+from PySide6.QtGui import QAction, QActionGroup, QKeySequence, QShortcut
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QMenu, QPushButton, QSizePolicy, QVBoxLayout, QWidget
 
 from contexthelper.events import Event
 from contexthelper.meeting import Meeting
-from contexthelper.prompts import GENERAL_SOURCE, parse_hint
+from contexthelper.prompts import GENERAL_SOURCE, TRANSLATION_LANGUAGES, parse_hint
 from contexthelper.transcript import THEM
 from contexthelper.translation import mostly_latin
 from contexthelper.triggers import ACTIVE, ASKED, ATTENTION, PASSIVE
 from contexthelper.ui import theme
+from contexthelper.ui.agenda_view import AgendaPanel
 from contexthelper.ui.background import Background
 from contexthelper.ui.composer import Composer, image_files
 from contexthelper.ui.transcript_view import TranscriptPanel
-from contexthelper.ui.widgets import (Banner, Dot, ElidedLabel, IconLabel, LinesLabel, Stripe, TranslationBlock, bar,
-                                      button, chip, icon_button, label, row, set_chip, set_tone)
+from contexthelper.ui.widgets import (LANGUAGE_CODES, Banner, Dot, ElidedLabel, IconLabel, LinesLabel, Stripe,
+                                      TranslationBlock, bar, button, chip, icon_button, label, row, set_chip, set_tone)
 
 NORMAL = "normal"
 HOTKEY_ACTIONS = ("ask_now", "toggle_active", "ask_hard", "not_for_me")
 SOURCE_LABELS = {"log": "From the decision log", "code": "From the code", GENERAL_SOURCE: "General knowledge"}
 SOURCE_ICONS = {"log": "notebook-pen", "code": "code-xml", GENERAL_SOURCE: "globe"}
 STATUS_WORDS = {"listening", "stopped", "finished", "discarded", "translation on", "translation off"}
-BUSY_TEXT = {"prepare": "Preparing the brief…", "summary": "Writing the summary…"}
+BUSY_TEXT = {"prepare": "Preparing the brief…", "summary": "Writing the summary…",
+             "agenda": "Preparing your questions…"}
 THINKING = "Thinking…"
 IDLE_LISTENING = "Listening… I'll suggest a line when you are asked."
 IDLE_QUIET = "Not listening. Notes and screenshots still work."
@@ -33,10 +35,12 @@ ERROR_PREFIXES = {"agent": "The assistant had a problem", "audio": "Audio proble
                   "prepare": "Could not prepare the brief", "finish": "Could not finish", "image": "Image",
                   "screenshot": "Screenshot", "filter": "The relevance check failed",
                   "summary of the passive part": "Could not summarize the earlier part",
-                  "meeting": "Something went wrong"}
+                  "meeting": "Something went wrong", "agenda": "Could not check the answer"}
 AGENT_ERROR = "agent"
 TRANSLATION_ERROR = "translation"
 PREPARE_ERROR = "prepare"
+LANGUAGE_NAMES = {"ru": "Russian", "uk": "Українська"}
+ECHO_HINT = "Your microphone hears the call. Duplicates are removed; headphones give cleaner results."
 LIMIT_NAMES = {"five_hour": "5-hour", "seven_day": "7-day", "seven_day_opus": "7-day Opus",
                "seven_day_sonnet": "7-day Sonnet"}
 SAY_WORDS = 1
@@ -233,6 +237,7 @@ class LiveView(QWidget):
     save_transcript = Signal()
     mini_clicked = Signal()
     action_clicked = Signal(str)
+    target_changed = Signal(str)
 
     def __init__(self, meeting: Meeting, keys: dict[str, str] | None = None, parent=None):
         super().__init__(parent)
@@ -253,6 +258,7 @@ class LiveView(QWidget):
         self.source = ""
         self.hint_id = None
         self.say_translation = ""
+        self.say_language = meeting.translation_target
         self.say_pending = False
         self.preparing = False
         self.prepared = False
@@ -278,7 +284,9 @@ class LiveView(QWidget):
         self.clock.timeout.connect(self.tick)
         self.build()
         self.set_mode(meeting.mode)
+        self.show_target()
         self.set_translation_shown(meeting.translation_enabled)
+        self.agenda.set_state(meeting.agenda_state())
         self.refresh()
         self.clock.start()
         self.setAcceptDrops(True)
@@ -290,11 +298,22 @@ class LiveView(QWidget):
         self.name.setToolTip(str(self.meeting.folder))
         self.timer = label("00:00", "body", "muted")
         self.timer.setToolTip("Time since the meeting started")
-        self.translate = button("Translate", "pill", "languages", "Translate the other side's lines and the "
-                                "line to say into Russian. Copy and Save keep the original language.",
-                                height=theme.SMALL_HEIGHT, tone="muted")
+        self.translate = button("Translate", "pill", "languages", height=theme.SMALL_HEIGHT, tone="muted")
         self.translate.setCheckable(True)
         self.translate.toggled.connect(self.translate_toggled)
+        self.language = button("", "pill", "chevron-down", "Translate into Russian or Ukrainian",
+                               height=theme.SMALL_HEIGHT, tone="muted")
+        self.language.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
+        self.language_menu = QMenu(self)
+        self.languages = QActionGroup(self)
+        for code, name in LANGUAGE_NAMES.items():
+            action = self.language_menu.addAction(name)
+            action.setCheckable(True)
+            action.setData(code)
+            self.languages.addAction(action)
+            action.triggered.connect(lambda checked=False, c=code: self.set_target(c))
+        self.language.clicked.connect(lambda checked=False: self.language_menu.popup(
+            self.language.mapToGlobal(self.language.rect().bottomLeft())))
         self.mode_pill = button("Passive", "pill", height=theme.SMALL_HEIGHT)
         self.mode_pill.setCheckable(True)
         self.mode_pill.clicked.connect(lambda checked=False: self.run("toggle_active"))
@@ -315,8 +334,8 @@ class LiveView(QWidget):
         self.menu_button.clicked.connect(self.open_menu)
         top = bar("top")
         top.setLayout(row(self.dot, self.state_label, label("·", "body", "muted"), self.name,
-                          label("·", "body", "muted"), self.timer, None, self.translate, self.mode_pill, self.mini,
-                          self.menu_button, spacing=8, margins=(24, 10, 16, 10)))
+                          label("·", "body", "muted"), self.timer, None, row(self.translate, self.language, spacing=2),
+                          self.mode_pill, self.mini, self.menu_button, spacing=8, margins=(24, 10, 16, 10)))
 
         self.asked = Banner(closable=False)
         self.asked.action.connect(self.acknowledge)
@@ -324,6 +343,7 @@ class LiveView(QWidget):
         self.asked.setCursor(Qt.CursorShape.PointingHandCursor)
         self.notice = Banner()
         self.notice.action.connect(self.notice_action)
+        self.echo_banner = Banner()
         self.hero = HeroCard()
         self.hero.clicked.connect(self.acknowledge)
 
@@ -340,6 +360,13 @@ class LiveView(QWidget):
         self.not_me.clicked.connect(lambda checked=False: self.run("not_for_me"))
         for widget in (self.hard, self.not_me):
             widget.setMinimumWidth(1)
+
+        self.agenda = AgendaPanel()
+        self.agenda.asked.connect(lambda: self.agenda_action(self.meeting.agenda_asked))
+        self.agenda.skipped.connect(lambda: self.agenda_action(self.meeting.agenda_skip))
+        self.agenda.answered.connect(lambda item_id: self.agenda_action(self.meeting.agenda_answered, item_id))
+        self.agenda.reopened.connect(lambda item_id: self.agenda_action(self.meeting.agenda_reopen, item_id))
+        self.agenda.selected.connect(lambda item_id: self.agenda_action(self.meeting.agenda_select, item_id))
 
         self.transcript = TranscriptPanel()
         self.transcript.copy_clicked.connect(self.copy_transcript.emit)
@@ -363,9 +390,11 @@ class LiveView(QWidget):
         content.setSpacing(12)
         content.addWidget(self.asked)
         content.addWidget(self.notice)
+        content.addWidget(self.echo_banner)
         content.addWidget(self.hero)
         content.addLayout(row(self.ask, self.hard, self.not_me, None, spacing=8))
         content.addSpacing(4)
+        content.addWidget(self.agenda)
         content.addWidget(self.transcript, 1)
         self.spacer = QWidget()
         self.spacer.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Expanding)
@@ -379,7 +408,11 @@ class LiveView(QWidget):
         layout.addLayout(content, 1)
         layout.addWidget(footer)
         self.transcript.toggle.clicked.connect(lambda checked=False: self.spacer.setVisible(self.transcript.collapsed))
-        for first, second in ((self.ask, self.hard), (self.hard, self.not_me), (self.not_me, self.transcript.toggle),
+        agenda = self.agenda
+        for first, second in ((self.ask, self.hard), (self.hard, self.not_me), (self.not_me, agenda.asked_button),
+                              (agenda.asked_button, agenda.answered_button), (agenda.answered_button,
+                                                                              agenda.skip_button),
+                              (agenda.skip_button, agenda.toggle), (agenda.toggle, self.transcript.toggle),
                               (self.transcript.toggle, self.transcript.copy), (self.transcript.copy,
                                                                                self.transcript.save),
                               (self.transcript.save, self.composer.note), (self.composer.note,
@@ -387,7 +420,8 @@ class LiveView(QWidget):
                               (self.composer.shot_button, self.composer.attach_button),
                               (self.composer.attach_button, self.composer.send_button),
                               (self.composer.send_button, self.finish_button), (self.finish_button, self.translate),
-                              (self.translate, self.mode_pill), (self.mode_pill, self.mini),
+                              (self.translate, self.language), (self.language, self.mode_pill),
+                              (self.mode_pill, self.mini),
                               (self.mini, self.menu_button)):
             self.setTabOrder(first, second)
 
@@ -417,7 +451,8 @@ class LiveView(QWidget):
         elif kind == "utterance":
             self.add_line(data)
         elif kind == "translation":
-            self.transcript.set_translation(data.get("index"), data.get("source", ""), data.get("text", ""))
+            self.transcript.set_translation(data.get("index"), data.get("source", ""), data.get("text", ""),
+                                            data.get("language") or self.meeting.translation_target)
         elif kind == "hint_translation":
             self.hint_translated(data)
         elif kind == "mode":
@@ -439,6 +474,12 @@ class LiveView(QWidget):
         elif kind == "summary":
             self.summary_path = data.get("path", "")
             self.end_turn()
+        elif kind == "agenda":
+            self.agenda.set_state(data)
+            if self.busy and self.busy_reason == "agenda":
+                self.end_turn()
+        elif kind == "echo":
+            self.echo_banner.show_message("info", ECHO_HINT, icon="headphones")
         elif kind == "error":
             self.show_error(data.get("message", ""))
         self.changed.emit()
@@ -450,6 +491,10 @@ class LiveView(QWidget):
         actions = {"ask_now": self.meeting.ask_now, "toggle_active": self.meeting.toggle_active,
                    "ask_hard": self.meeting.ask_hard, "not_for_me": self.not_for_me}
         actions[action]()
+
+    def agenda_action(self, action, *args) -> None:
+        if not (self.closed or self.finishing or self.locked):
+            action(*args)
 
     def show_status(self, text: str) -> None:
         if text in STATUS_WORDS:
@@ -468,7 +513,7 @@ class LiveView(QWidget):
         text = data.get("text", "")
         clock = self.meeting.transcript.clock(float(data.get("start") or 0.0))[:5]
         pending = self.translating(data, speaker == THEM and mostly_latin(text))
-        self.transcript.add_line(data.get("index"), speaker, text, clock, pending)
+        self.transcript.add_line(data.get("index"), speaker, text, clock, pending, self.meeting.translation_target)
 
     def translating(self, data: dict, wanted: bool) -> bool:
         queued = data.get("translating")
@@ -478,6 +523,7 @@ class LiveView(QWidget):
         if data.get("id") != self.hint_id:
             return
         self.say_translation = data.get("text", "")
+        self.say_language = data.get("language") or self.say_language
         self.say_pending = False
         self.update_hero()
 
@@ -492,6 +538,28 @@ class LiveView(QWidget):
             self.say_pending = False
         self.set_translation_shown(on)
         self.changed.emit()
+
+    def set_target(self, code: str) -> None:
+        if self.closed or self.finishing or self.locked:
+            self.show_target()
+            return
+        if code != self.meeting.translation_target and not self.meeting.set_translation_target(code):
+            self.show_target()
+            return
+        self.transcript.clear_pending()
+        self.say_pending = False
+        self.show_target()
+        self.update_hero()
+        self.target_changed.emit(code)
+        self.changed.emit()
+
+    def show_target(self) -> None:
+        code = self.meeting.translation_target
+        self.language.setText(LANGUAGE_CODES.get(code, code.upper()))
+        for action in self.languages.actions():
+            action.setChecked(action.data() == code)
+        self.translate.setToolTip(f"Translate the other side's lines and the line to say into "
+                                  f"{TRANSLATION_LANGUAGES.get(code, code)}. Copy and Save keep the original language.")
 
     def set_translation_shown(self, on: bool) -> None:
         self.translate.blockSignals(True)
@@ -594,6 +662,7 @@ class LiveView(QWidget):
         self.source = data.get("source") or ""
         self.hint_id = data.get("id")
         self.say_translation = ""
+        self.say_language = self.meeting.translation_target
         self.say_pending = self.translating(data, bool(self.say) and mostly_latin(self.say, SAY_WORDS))
         self.hero.reason.setVisible(data.get("reason") == "hard")
         self.end_turn()
@@ -628,6 +697,7 @@ class LiveView(QWidget):
         hero.set_source(self.source if self.say or self.why else "")
         hero.footer.setVisible(bool(self.why) or hero.source_box.isVisible())
         shown = self.translate.isChecked() and bool(self.say) and not preview
+        hero.translation.set_language(self.say_language)
         if shown and self.say_translation:
             hero.translation.set_text(self.say_translation)
         elif shown and self.say_pending:
@@ -641,6 +711,9 @@ class LiveView(QWidget):
         if self.busy or not self.say:
             return self.streamed() or ""
         return self.say
+
+    def ask_line(self) -> str:
+        return "" if self.busy or self.say else self.agenda.line_text()
 
     def show_error(self, message: str) -> None:
         kind, text = human_error(message)
@@ -736,8 +809,10 @@ class LiveView(QWidget):
 
     def set_controls(self, enabled: bool) -> None:
         self.locked = not enabled
-        for widget in (self.ask, self.hard, self.not_me, self.finish_button, self.mode_pill, self.translate):
+        for widget in (self.ask, self.hard, self.not_me, self.finish_button, self.mode_pill, self.translate,
+                       self.language):
             widget.setEnabled(enabled)
+        self.agenda.set_enabled(enabled)
         self.start_over_action.setEnabled(enabled)
         self.composer.set_enabled(enabled)
 

@@ -4,7 +4,7 @@ from PySide6.QtWidgets import QGridLayout, QScrollArea, QSizePolicy, QStackedWid
 
 from contexthelper.transcript import ME, SPEAKER_LABELS, THEM, TYPED
 from contexthelper.ui import theme
-from contexthelper.ui.widgets import IconLabel, TranslationBlock, button, card, column, label, row
+from contexthelper.ui.widgets import DEFAULT_LANGUAGE, IconLabel, TranslationBlock, button, card, column, label, row
 
 MAX_LINES = 300
 COLLAPSED_LINES = 3
@@ -46,13 +46,15 @@ class Line(QWidget):
         layout.setColumnStretch(2, 1)
         self.time.setContentsMargins(0, 2, 0, 0)
 
-    def set_translation(self, text: str) -> None:
+    def set_translation(self, text: str, language: str) -> None:
         self.translation = text
         self.pending = False
+        self.block.set_language(language)
         self.block.set_text(text)
 
-    def set_pending(self) -> None:
+    def set_pending(self, language: str) -> None:
         self.pending = True
+        self.block.set_language(language)
         self.block.set_pending()
 
     def clear_pending(self) -> None:
@@ -117,10 +119,11 @@ class TranscriptPanel(QWidget):
         layout.addWidget(frame)
         self.update_count()
 
-    def add_line(self, index: int | None, speaker: str, text: str, clock: str, pending: bool = False) -> Line:
+    def add_line(self, index: int | None, speaker: str, text: str, clock: str, pending: bool = False,
+                 language: str = DEFAULT_LANGUAGE) -> Line:
         line = Line(index, speaker, text, clock, self.speaker_width)
         if pending:
-            line.set_pending()
+            line.set_pending(language)
         line.show_translation(self.translations_on)
         self.list.insertWidget(self.list.count() - 1, line)
         self.lines.append(line)
@@ -139,10 +142,10 @@ class TranscriptPanel(QWidget):
                 return line
         return None
 
-    def set_translation(self, index: int | None, source: str, text: str) -> None:
+    def set_translation(self, index: int | None, source: str, text: str, language: str = DEFAULT_LANGUAGE) -> None:
         line = self.find(index, source)
         if line is not None:
-            line.set_translation(text)
+            line.set_translation(text, language)
             line.show_translation(self.translations_on)
 
     def clear_pending(self) -> None:

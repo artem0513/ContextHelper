@@ -58,15 +58,30 @@ class Translator:
                 self.thread.start()
             return True
 
-    def add(self, text: str, done: Callable[[str], None], first: bool = False) -> bool:
+    def set_target(self, target: str) -> bool:
+        with self.lock:
+            if self.closed:
+                return False
+            if target == self.target:
+                return True
+            dropped = [(old, self.target) for old in (*self.first, *self.lines)]
+            self.target = target
+            self.first.clear()
+            self.lines.clear()
+        for (_, callback), language in dropped:
+            callback("", language)
+        return True
+
+    def add(self, text: str, done: Callable[[str, str], None], first: bool = False) -> bool:
         with self.lock:
             if not self.enabled or self.closed:
                 return False
             (self.first if first else self.lines).append((text, done))
             dropped = [self.lines.popleft() for _ in range(len(self.lines) - MAX_PENDING_LINES)]
+            target = self.target
             self.wake.notify()
         for _, callback in dropped:
-            callback("")
+            callback("", target)
         return True
 
     def current(self, generation: int) -> bool:
@@ -80,22 +95,22 @@ class Translator:
                     self.wake.wait()
                 if self.closed:
                     break
-                job = (self.generation, *(self.first or self.lines).popleft()) if self.enabled else None
+                job = (self.generation, self.target, *(self.first or self.lines).popleft()) if self.enabled else None
             if job is None:
                 self.drop_session()
                 continue
-            generation, text, done = job
+            generation, target, text, done = job
             try:
-                result = self.translate(text, generation)
+                result = self.translate(text, target, generation)
             except Exception as error:
                 if self.current(generation):
                     self.on_error(f"translation: {error}")
                 result = None
             if self.current(generation):
-                done(result or "")
+                done(result or "", target)
         self.drop_session()
 
-    def translate(self, text: str, generation: int) -> str | None:
+    def translate(self, text: str, target: str, generation: int) -> str | None:
         if self.session is not None and self.turns >= TURNS_PER_SESSION:
             self.drop_session()
         session = self.session
@@ -105,7 +120,7 @@ class Translator:
                 return None
         reply = None
         lost = False
-        for event in session.send(prompts.translate(text, self.target)):
+        for event in session.send(prompts.translate(text, target)):
             if isinstance(event, TurnDone):
                 reply = event.text
             elif isinstance(event, EngineError):

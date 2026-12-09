@@ -1,4 +1,4 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Callable
 
@@ -12,6 +12,7 @@ from contexthelper.config import Settings
 from contexthelper.engine.base import AgentEngine, SessionInfo
 from contexthelper.events import Event, EventBus
 from contexthelper.meeting import BAD_FILENAME, Meeting
+from contexthelper.prompts import TRANSLATION_LANGUAGES
 from contexthelper.stt.base import Recognizer
 from contexthelper.triggers import ASKED
 from contexthelper.ui import theme
@@ -20,6 +21,7 @@ from contexthelper.ui.dialogs import BriefDialog, ConfirmDialog
 from contexthelper.ui.hotkeys import GlobalHotkeys, key_sequence
 from contexthelper.ui.icon import app_icon
 from contexthelper.ui.live import HOTKEY_ACTIONS, NORMAL, SOURCE_LABELS, LiveView, limit_text
+from contexthelper.ui.agenda_view import ASK
 from contexthelper.ui.mini import MiniPrompter
 from contexthelper.ui.start import NO_SESSION, StartView
 from contexthelper.ui.summary import SummaryView
@@ -55,6 +57,7 @@ class Choices:
     role: str
     wav: tuple[Path | None, Path | None] | None
     prepare: bool
+    agenda: list[str] = field(default_factory=list)
 
 
 def beep() -> None:
@@ -253,7 +256,9 @@ class MainWindow(QMainWindow):
         if not general and session is None:
             view.say(NO_SESSION)
             return None
-        return Choices(general, session, view.meeting_name(), view.role(), view.wav_files(), prepare and not general)
+        agenda = view.agenda()
+        return Choices(general, session, view.meeting_name(), view.role(), view.wav_files(),
+                       (prepare and not general) or (general and bool(agenda)), agenda)
 
     def make_source(self, wav) -> AudioSource:
         if wav is None:
@@ -269,7 +274,11 @@ class MainWindow(QMainWindow):
     def create_meeting(self, choices: Choices) -> Meeting:
         source = self.make_source(choices.wav)
         return Meeting(self.settings, self.bus, self.engine, self.recognizer, source, choices.session,
-                       choices.name, choices.role, self.settings.language)
+                       choices.name, choices.role, self.settings.language, agenda=choices.agenda)
+
+    def translation_target(self) -> str:
+        saved = self.settings.ui_state.get("translate_to")
+        return saved if isinstance(saved, str) and saved in TRANSLATION_LANGUAGES else self.settings.translate_to
 
     def begin(self, prepare: bool) -> None:
         if self.running():
@@ -287,6 +296,7 @@ class MainWindow(QMainWindow):
         try:
             meeting = self.create_meeting(choices)
             self.choices = choices
+            meeting.set_translation_target(self.translation_target())
             meeting.set_translation(bool(self.settings.ui_state.get("translate")))
             self.show_live(meeting)
             if self.recognizer is not None:
@@ -317,6 +327,7 @@ class MainWindow(QMainWindow):
         live.mini_clicked.connect(self.toggle_mini)
         live.action_clicked.connect(self.live_action)
         live.translate.toggled.connect(lambda on: self.remember(translate=on))
+        live.target_changed.connect(lambda code: self.remember(translate_to=code))
         live.on_top_action.setChecked(bool(self.windowFlags() & Qt.WindowType.WindowStaysOnTopHint))
         self.live = live
         self.stack.addWidget(live)
@@ -367,8 +378,7 @@ class MainWindow(QMainWindow):
         notice = "" if error is None and ok else (f"Could not delete the old meeting folder {meeting.folder}"
                                                   f"{f' ({error})' if error else ''}")
         choices = self.choices
-        self.launch(Choices(choices.general, choices.session, choices.name, choices.role, choices.wav,
-                            not choices.general), notice)
+        self.launch(replace(choices, prepare=not choices.general or bool(choices.agenda)), notice)
 
     def finish(self) -> None:
         if self.running():
@@ -468,12 +478,15 @@ class MainWindow(QMainWindow):
         live = self.live
         if live is None:
             return
-        line = live.line()
-        muted = not line or live.busy
-        text = line or live.hero.line.text
-        source = SOURCE_LABELS.get(live.source, "") if live.say else ""
         state = NORMAL if live.acknowledged else live.state
-        self.mini.show_line(text, source, state, live.meeting.listening, muted)
+        ask = live.ask_line()
+        if ask:
+            self.mini.show_line(ask, "", state, live.meeting.listening, False, ASK)
+        else:
+            line = live.line()
+            source = SOURCE_LABELS.get(live.source, "") if live.say else ""
+            self.mini.show_line(line or live.hero.line.text, source, state, live.meeting.listening,
+                                not line or live.busy)
         live.mini.setChecked(self.mini.isVisible())
 
     def set_on_top(self, on: bool) -> None:

@@ -5,8 +5,9 @@ from typing import Callable
 
 from PySide6.QtCore import QItemSelectionModel, QRect, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QFontMetrics, QPainter
-from PySide6.QtWidgets import (QCheckBox, QFileDialog, QGridLayout, QLineEdit, QSizePolicy, QStackedWidget, QStyle,
-                               QStyledItemDelegate, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QCheckBox, QFileDialog, QGridLayout, QLineEdit, QPlainTextEdit, QSizePolicy,
+                               QStackedWidget, QStyle, QStyledItemDelegate, QTreeWidget, QTreeWidgetItem, QVBoxLayout,
+                               QWidget)
 
 from contexthelper.config import Settings
 from contexthelper.engine.base import AgentEngine, SessionInfo
@@ -36,6 +37,13 @@ GENERAL_START_TIP = "Start listening; the assistant answers from general knowled
 GENERAL_NOTE = ("The assistant answers from general knowledge. It does not see your code, files or working "
                 "sessions. Typed notes and screenshots still work.")
 NO_SESSION = "Pick a working session first."
+AGENDA_PLACEHOLDER = "Questions I want to ask, one per line (optional)"
+AGENDA_TIP = ("Your own questions for this call, one per line. During the call the assistant shows the next one to ask "
+              "and marks it done when they answer it.")
+AGENDA_LINES = 3
+AGENDA_MIN_LINES = 2
+GENERAL_KEY = "general"
+MAX_SAVED_AGENDAS = 20
 SESSION_ROLE = Qt.ItemDataRole.UserRole
 COUNT_ROLE = Qt.ItemDataRole.UserRole + 1
 PATH_ROLE = Qt.ItemDataRole.UserRole + 2
@@ -215,6 +223,7 @@ class StartView(QWidget):
         self.tree.setExpandsOnDoubleClick(False)
         self.tree.setMouseTracking(True)
         self.tree.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.tree.setMinimumHeight(SESSION_HEIGHT)
         self.tree.itemClicked.connect(self.item_clicked)
         self.tree.itemDoubleClicked.connect(self.item_double_clicked)
         self.tree.itemSelectionChanged.connect(self.selection_changed)
@@ -245,6 +254,16 @@ class StartView(QWidget):
         self.name = QLineEdit()
         self.name.setFixedHeight(theme.BUTTON_HEIGHT)
         self.name.returnPressed.connect(lambda: self.primary.click())
+        self.agendas: dict[str, list[str]] = {}
+        self.agenda_key = ""
+        self.agenda_edit = QPlainTextEdit()
+        self.agenda_edit.setPlaceholderText(AGENDA_PLACEHOLDER)
+        self.agenda_edit.setToolTip(AGENDA_TIP)
+        self.agenda_edit.setTabChangesFocus(True)
+        self.agenda_edit.document().setDocumentMargin(6)
+        spacing = self.agenda_edit.fontMetrics().lineSpacing()
+        self.agenda_edit.setMinimumHeight(round(spacing * AGENDA_MIN_LINES) + 18)
+        self.agenda_edit.setMaximumHeight(round(spacing * AGENDA_LINES) + 18)
         self.mode = Segmented(MODES[WORK])
         for value, tip in MODE_TIPS.items():
             model = self.models.get(value)
@@ -275,10 +294,13 @@ class StartView(QWidget):
         form.setVerticalSpacing(12)
         form.setColumnMinimumWidth(0, LABEL_WIDTH)
         form.setColumnStretch(1, 1)
-        for number, (text, field) in enumerate((("Meeting name", self.name),
+        agenda_label = label("Agenda", tone="muted")
+        agenda_label.setContentsMargins(0, 7, 0, 0)
+        for number, (text, field) in enumerate((("Meeting name", self.name), (agenda_label, self.agenda_edit),
                                                 ("Mode", row(self.mode, None)), ("Audio", row(self.audio, None)),
                                                 (self.me_label, self.me_row), (self.them_label, self.them_row))):
-            form.addWidget(label(text, tone="muted") if isinstance(text, str) else text, number, 0)
+            form.addWidget(label(text, tone="muted") if isinstance(text, str) else text, number, 0,
+                           Qt.AlignmentFlag.AlignTop if field is self.agenda_edit else Qt.AlignmentFlag.AlignVCenter)
             if isinstance(field, QWidget):
                 form.addWidget(field, number, 1)
             else:
@@ -309,7 +331,8 @@ class StartView(QWidget):
         self.setTabOrder(self.kind.buttons[WORK], self.kind.buttons[GENERAL])
         for first, second in ((self.kind.buttons[GENERAL], self.filter), (self.filter, self.refresh),
                               (self.refresh, self.tree), (self.tree, self.headless), (self.headless, self.name),
-                              (self.name, self.mode.buttons[REVIEW]), (self.mode.buttons[REVIEW], self.mode.buttons[NORMAL]),
+                              (self.name, self.agenda_edit), (self.agenda_edit, self.mode.buttons[REVIEW]),
+                              (self.mode.buttons[REVIEW], self.mode.buttons[NORMAL]),
                               (self.mode.buttons[NORMAL], self.audio), (self.audio, self.me_file),
                               (self.me_file, self.me_browse), (self.me_browse, self.them_file),
                               (self.them_file, self.them_browse), (self.them_browse, self.secondary),
@@ -347,6 +370,26 @@ class StartView(QWidget):
         self.primary.setToolTip(GENERAL_START_TIP if general else PREPARE_TIP)
         self.update_placeholder()
         self.update_model_line()
+        self.switch_agenda()
+
+    def agenda_key_now(self) -> str:
+        if self.is_general():
+            return GENERAL_KEY
+        session = self.selected_session()
+        return session.id if session else ""
+
+    def switch_agenda(self) -> None:
+        key = self.agenda_key_now()
+        if not key or key == self.agenda_key:
+            return
+        if self.agenda_key:
+            self.agendas[self.agenda_key] = self.agenda()
+        self.agenda_key = key
+        self.agenda_edit.setPlainText("\n".join(self.agendas.get(key, [])))
+
+    def agenda(self) -> list[str]:
+        lines = (" ".join(line.split()) for line in self.agenda_edit.toPlainText().splitlines())
+        return [line for line in lines if line]
 
     def update_placeholder(self) -> None:
         session = self.selected_session()
@@ -450,6 +493,7 @@ class StartView(QWidget):
         if session is not None:
             self.wanted_session = session.id
         self.update_placeholder()
+        self.switch_agenda()
 
     def selected_session(self) -> SessionInfo | None:
         for item in self.tree.selectedItems():
@@ -483,12 +527,24 @@ class StartView(QWidget):
         for widget in (self.me_row, self.them_row, self.me_label, self.them_label):
             widget.setVisible(on)
 
+    def saved_agendas(self) -> dict[str, list[str]]:
+        agendas = {key: lines for key, lines in self.agendas.items() if key != self.agenda_key}
+        if self.agenda_key:
+            agendas[self.agenda_key] = self.agenda()
+        kept = [(key, lines) for key, lines in agendas.items() if lines]
+        return dict(kept[-MAX_SAVED_AGENDAS:])
+
     def choices(self) -> dict:
         session = self.selected_session()
         return {"kind": self.kind.value(), "mode": self.mode.value(), "audio": self.audio.currentData(),
-                "session": session.id if session else self.wanted_session}
+                "session": session.id if session else self.wanted_session, "agendas": self.saved_agendas()}
 
     def restore(self, saved: dict) -> None:
+        agendas = saved.get("agendas")
+        if isinstance(agendas, dict):
+            self.agendas = {key: [line for line in lines if isinstance(line, str)] for key, lines in agendas.items()
+                            if isinstance(key, str) and isinstance(lines, list)}
+            self.agenda_key = ""
         if saved.get("kind") in (WORK, GENERAL):
             self.kind.set_value(saved["kind"])
         if saved.get("mode") in (REVIEW, NORMAL):
@@ -498,3 +554,4 @@ class StartView(QWidget):
             self.audio.setCurrentIndex(index)
         if isinstance(saved.get("session"), str):
             self.wanted_session = saved["session"]
+        self.switch_agenda()

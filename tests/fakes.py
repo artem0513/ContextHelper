@@ -20,6 +20,9 @@ BRIEF = """## PROJ-142
 GLOSSARY: {"names": ["Maria"], "tickets": ["PROJ-142"], "terms": ["OrderService.cancelOrder"]}"""
 SUMMARY = "## Decisions\n- Keep the retry (Maria)."
 TRANSLATE = "Translate this line"
+CHECK = "You check whether the others"
+AGENDA = "Before the call the owner wrote down questions"
+NOT_YET = "STATUS: not_yet\nANSWER: -\nFOLLOW_UP: -"
 
 
 class FakeClock:
@@ -106,6 +109,10 @@ class FakeEngine:
         self.translation_hold = threading.Event()
         self.translation_hold.set()
         self.translation_started = threading.Event()
+        self.check_replies: list = []
+        self.check_hold = threading.Event()
+        self.check_hold.set()
+        self.check_started = threading.Event()
         self.usage = Usage(input_tokens=100, output_tokens=10, cache_read_tokens=1000, cache_write_tokens=50,
                            cost_usd=0.01)
 
@@ -137,6 +144,10 @@ class FakeEngine:
     def default_reply(self, text):
         if "GLOSSARY:" in text and "cheat sheet" in text:
             return BRIEF
+        if AGENDA in text:
+            count = sum(1 for line in text.split("The owner's questions:")[-1].splitlines() if line[:1].isdigit())
+            return "\n".join(f"ITEM {n}\nASK: Question {n} said out loud?\nCRITERIA: point {n}a; point {n}b"
+                             for n in range(1, count + 1))
         if text.startswith("The call is over"):
             return SUMMARY
         return HINT
@@ -144,6 +155,9 @@ class FakeEngine:
     def reply(self, text):
         if text.startswith(TRANSLATE):
             yield from self.translation(text)
+            return
+        if text.startswith(CHECK):
+            yield from self.check(text)
             return
         self.turn_started.set()
         self.hold.wait(10)
@@ -162,6 +176,15 @@ class FakeEngine:
         self.translation_started.set()
         self.translation_hold.wait(10)
         reply = self.translation_replies.pop(0) if self.translation_replies else "RU " + text.splitlines()[-1]
+        if isinstance(reply, EngineError):
+            yield reply
+            return
+        yield TurnDone(reply, Usage(**vars(self.usage)))
+
+    def check(self, text):
+        self.check_started.set()
+        self.check_hold.wait(10)
+        reply = self.check_replies.pop(0) if self.check_replies else NOT_YET
         if isinstance(reply, EngineError):
             yield reply
             return
@@ -230,6 +253,7 @@ def session_info(project_dir: Path | None = None) -> SessionInfo:
 
 
 def settings(tmp_path: Path, **overrides) -> Settings:
-    values = {"my_names": ["Artem", "Артем", "Артём", "Тёма"], "topics": [], "meetings_dir": tmp_path / "meetings"}
+    values = {"my_names": ["Artem", "Артем", "Артём", "Тёма"], "topics": [], "meetings_dir": tmp_path / "meetings",
+              "echo_filter": False}
     values.update(overrides)
     return Settings(path=tmp_path / "settings.json", **values)

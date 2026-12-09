@@ -13,9 +13,11 @@ from typing import Callable
 import numpy as np
 
 from contexthelper import prompts
+from contexthelper.agenda import Agenda, Evaluator
 from contexthelper.audio_source import AudioSource
 from contexthelper.config import Settings
 from contexthelper.decisions import log_path
+from contexthelper.echo import EchoFilter
 from contexthelper.engine.base import (AgentEngine, AgentSession, EngineError, LimitInfo, LimitUpdate, SessionInfo,
                                        TextDelta, TurnDone)
 from contexthelper.events import Event, EventBus
@@ -33,6 +35,11 @@ NOT_FOR_ME_CONTEXT_S = 60.0
 MAX_PASSIVE_CHARS = 24000
 FILTERED_REASONS = ("pause", "question", "monologue")
 SCREENSHOTS_DIR = "screenshots"
+ECHO_HINT_DROPS = 3
+ECHO_FOUND = "the microphone hears the call: lines it repeats are removed"
+ASKED_CONTEXT_S = 30.0
+NO_SPEECH = "No speech was recorded."
+MAX_CHECK_CHARS = 12000
 BAD_FILENAME = re.compile(r'[<>:"/\\|?*\x00-\x1f]+')
 STOP = object()
 log = logging.getLogger(__name__)
@@ -64,7 +71,7 @@ class Meeting:
     def __init__(self, settings: Settings, bus: EventBus, engine: AgentEngine, recognizer: Recognizer,
                  source: AudioSource, session: SessionInfo | None, name: str, role: str = "normal",
                  language: str = "auto", color: str | None = None, clock: Callable[[], float] = time.monotonic,
-                 segmenter_factory: Callable[[], Segmenter] | None = None):
+                 segmenter_factory: Callable[[], Segmenter] | None = None, agenda: list[str] | tuple = ()):
         self.settings = settings
         self.bus = bus
         self.engine = engine
@@ -86,6 +93,11 @@ class Meeting:
         self.listener = Listener(recognizer, self.on_utterance, self.on_speech, self.on_error, segmenter_factory,
                                  self.now, self.language, settings.my_names)
         self.translator = Translator(engine, settings.translate_to, self.on_error, JOIN_S)
+        self.echo = EchoFilter(settings)
+        self.echo_lock = threading.Lock()
+        self.agenda = Agenda(agenda)
+        self.agenda_lock = threading.Lock()
+        self.evaluator = Evaluator(engine, self.on_error, JOIN_S)
         self.translations: dict[int, str] = {}
         self.say_translation: dict | None = None
         self.hints = 0
@@ -133,6 +145,18 @@ class Meeting:
     def translation_enabled(self) -> bool:
         return self.translator.enabled
 
+    @property
+    def translation_target(self) -> str:
+        return self.translator.target
+
+    @property
+    def has_agenda(self) -> bool:
+        return bool(self.agenda.items)
+
+    def agenda_state(self) -> dict:
+        with self.agenda_lock:
+            return self.agenda.payload()
+
     def transcript_text(self) -> str:
         return self.transcript.plain_text()
 
@@ -154,7 +178,7 @@ class Meeting:
         self.ensure_threads()
         if self.is_general:
             self.status("general meeting: no working session, no brief")
-            return True
+            return self.prepare_agenda()
         self.status("preparing the brief")
         reply = self.converse(prompts.prepare(self.name, self.language, self.decision_log()), "prepare",
                               stream=False, rules=False)
@@ -173,7 +197,22 @@ class Meeting:
         self.inbox.put(("topics", self.topics()))
         self.listener.set_keywords(self.keywords())
         self.publish("brief", path=str(brief_path), text=brief, glossary=self.glossary)
+        self.prepare_agenda()
         return True
+
+    def prepare_agenda(self) -> bool:
+        if not self.has_agenda:
+            return True
+        with self.agenda_lock:
+            questions = [item.text for item in self.agenda.items]
+        self.status("preparing your questions")
+        reply = self.converse(prompts.agenda_prepare(questions, self.language, self.is_general), "agenda",
+                              stream=False, rules=self.is_general)
+        with self.agenda_lock:
+            if reply is not None:
+                self.agenda.prepared(prompts.parse_agenda(reply, len(questions)))
+        self.publish_agenda()
+        return reply is not None
 
     def start(self) -> None:
         if self.finished or self.listening:
@@ -219,11 +258,31 @@ class Meeting:
         self.publish("utterance", index=index, speaker=TYPED, text=line, start=at, end=at, translating=False)
         return True
 
+    def agenda_asked(self) -> None:
+        self.post(("agenda", "asked", None))
+
+    def agenda_skip(self) -> None:
+        self.post(("agenda", "skip", None))
+
+    def agenda_answered(self, item_id: int) -> None:
+        self.post(("agenda", "answered", item_id))
+
+    def agenda_reopen(self, item_id: int) -> None:
+        self.post(("agenda", "reopen", item_id))
+
+    def agenda_select(self, item_id: int) -> None:
+        self.post(("agenda", "select", item_id))
+
     def set_translation(self, enabled: bool) -> bool:
         if self.finished or not self.translator.set_enabled(enabled):
             return False
         self.status("translation on" if enabled else "translation off")
         return True
+
+    def set_translation_target(self, target: str) -> bool:
+        if self.finished or target not in prompts.TRANSLATION_LANGUAGES:
+            return False
+        return self.translator.set_target(target)
 
     def save_screenshots(self, images: list[bytes] | tuple) -> list[str]:
         names = []
@@ -267,6 +326,7 @@ class Meeting:
             self.stop()
             if not self.listener.close(DRAIN_S):
                 self.publish("error", message="recognition did not finish in time; the summary may miss the last words")
+            self.flush_echo()
             text = None
             try:
                 if self.stop_threads():
@@ -278,6 +338,7 @@ class Meeting:
             finally:
                 self.drop_agent(self.agent)
                 self.translator.close()
+                self.evaluator.close()
                 self.publish_usage()
             self.status("finished")
             return text
@@ -290,9 +351,11 @@ class Meeting:
                 self.finished = True
                 self.stop()
                 self.listener.close(0)
+                self.flush_echo()
                 self.stop_threads()
                 self.drop_agent(self.agent)
                 self.translator.close()
+                self.evaluator.close()
                 self.status("discarded")
             return self.remove_folder()
 
@@ -316,6 +379,30 @@ class Meeting:
         self.listener.feed(channel, audio)
 
     def on_utterance(self, utterance: Utterance) -> None:
+        with self.echo_lock:
+            drops = self.echo.drops
+            ready = self.echo.add(utterance)
+            found = self.echo.drops
+        for item in ready:
+            self.commit(item)
+        if drops == 0 < found:
+            self.status(ECHO_FOUND)
+        if drops < ECHO_HINT_DROPS <= found:
+            self.publish("echo", drops=found)
+
+    def release_echo(self) -> None:
+        with self.echo_lock:
+            ready = self.echo.release(self.now())
+        for item in ready:
+            self.commit(item)
+
+    def flush_echo(self) -> None:
+        with self.echo_lock:
+            ready = self.echo.flush()
+        for item in ready:
+            self.commit(item)
+
+    def commit(self, utterance: Utterance) -> None:
         with self.append_lock:
             if self.discarded:
                 return
@@ -325,21 +412,22 @@ class Meeting:
         self.publish("utterance", index=index, speaker=utterance.speaker, text=utterance.text, start=utterance.start,
                      end=utterance.end, translating=translating)
         if translating and not self.translator.add(
-                utterance.text, lambda text, i=index, u=utterance: self.line_translated(i, u, text)):
-            self.line_translated(index, utterance, "")
+                utterance.text, lambda text, language, i=index, u=utterance: self.line_translated(i, u, text,
+                                                                                                  language)):
+            self.line_translated(index, utterance, "", self.translation_target)
 
-    def line_translated(self, index: int, utterance: Utterance, text: str) -> None:
+    def line_translated(self, index: int, utterance: Utterance, text: str, language: str) -> None:
         if text:
             self.translations[index] = text
         failed = {} if text else {"failed": True}
         self.publish("translation", index=index, speaker=utterance.speaker, source=utterance.text, text=text,
-                     **failed)
+                     language=language, **failed)
 
-    def say_translated(self, hint: int, say: str, text: str) -> None:
+    def say_translated(self, hint: int, say: str, text: str, language: str) -> None:
         if text:
-            self.say_translation = {"id": hint, "source": say, "text": text}
+            self.say_translation = {"id": hint, "source": say, "text": text, "language": language}
         failed = {} if text else {"failed": True}
-        self.publish("hint_translation", id=hint, source=say, text=text, **failed)
+        self.publish("hint_translation", id=hint, source=say, text=text, language=language, **failed)
 
     def on_speech(self, speaker: str, active: bool, at: float) -> None:
         self.inbox.put(("speech", speaker, active, at))
@@ -394,7 +482,9 @@ class Meeting:
             try:
                 if item is not None:
                     self.handle(item)
+                self.release_echo()
                 self.apply(self.triggers.on_tick(self.now()))
+                self.check_agenda()
             except Exception as error:
                 log.exception("meeting loop")
                 self.publish("error", message=f"meeting: {error}")
@@ -404,7 +494,10 @@ class Meeting:
         if kind == "utterance":
             self.processed = max(self.processed, item[1] + 1)
             self.apply(self.triggers.on_utterance(item[2]))
+            self.agenda_heard(item[1], item[2])
         elif kind == "speech":
+            with self.echo_lock:
+                self.echo.on_speech(item[1], item[2], item[3])
             self.apply(self.triggers.on_speech(item[1], item[2], item[3]))
         elif kind == "ask":
             self.apply(self.triggers.on_hotkey_ask())
@@ -418,6 +511,67 @@ class Meeting:
             self.apply(self.triggers.turn_finished())
         elif kind == "topics":
             self.triggers.set_topics(item[1])
+        elif kind == "agenda":
+            self.agenda_action(item[1], item[2])
+        elif kind == "checked":
+            self.agenda_checked(item[1], item[2])
+
+    def agenda_heard(self, index: int, utterance: Utterance) -> None:
+        if not self.has_agenda:
+            return
+        with self.agenda_lock:
+            start = self.agenda.hear(utterance, index)
+            if start is None:
+                return
+            items = self.transcript.utterances()
+            since = next((number for number, line in enumerate(items) if line.start >= start), index)
+            heard = any(line.speaker == THEM and line.start >= start for line in items[since:])
+            self.agenda.asked(since, len(items), heard)
+        self.publish_agenda()
+
+    def agenda_action(self, action: str, item_id: int | None) -> None:
+        with self.agenda_lock:
+            if action == "asked":
+                changed = self.agenda.asked(self.transcript.recent_start(ASKED_CONTEXT_S), len(self.transcript))
+            elif action == "skip":
+                changed = self.agenda.skip()
+            else:
+                changed = {"answered": self.agenda.mark_answered, "reopen": self.agenda.reopen,
+                           "select": self.agenda.select}[action](item_id)
+        if changed:
+            self.publish_agenda()
+
+    def check_agenda(self) -> None:
+        if not self.has_agenda:
+            return
+        with self.agenda_lock:
+            item = self.agenda.due(self.triggers.them_quiet(self.now(), self.settings.pause_s), len(self.transcript))
+            if item is None:
+                return
+            block = self.transcript.block(spoken(self.transcript.utterances(self.agenda.since)))[-MAX_CHECK_CHARS:]
+            prompt = prompts.agenda_check(item.text, item.ask, item.criteria, block, item.answer)
+            if not self.evaluator.check(prompt, lambda reply, i=item.id: self.inbox.put(("checked", i, reply))):
+                self.agenda.checking = False
+        self.publish_agenda()
+
+    def agenda_checked(self, item_id: int, reply: str | None) -> None:
+        status, answer, follow_up = prompts.parse_check(reply or "")
+        with self.agenda_lock:
+            self.agenda.checked(item_id, status, answer, follow_up)
+        self.publish_agenda()
+
+    def publish_agenda(self) -> None:
+        self.publish("agenda", **self.agenda_state())
+
+    def agenda_note(self) -> str:
+        if not self.has_agenda:
+            return ""
+        with self.agenda_lock:
+            current = self.agenda.current
+            waiting = [item.text for item in self.agenda.waiting()]
+            ask = current.ask if current else ""
+            follow_up = current.follow_up if current else ""
+        return prompts.agenda_status(ask, follow_up, waiting)
 
     def apply(self, actions: list) -> None:
         for action in actions:
@@ -473,7 +627,7 @@ class Meeting:
             self.status(f"skipped by the filter ({reason})")
             return
         self.last_turn_text = text
-        reply = self.converse(prompts.turn(text, reason), reason)
+        reply = self.converse(prompts.turn(text, reason, self.agenda_note()), reason)
         if reply is not None:
             self.publish_hint(reply, reason)
 
@@ -482,7 +636,7 @@ class Meeting:
         self.carry = ""
         summary = self.summarize(passive)
         self.last_turn_text = block
-        reply = self.converse(prompts.activated(block, summary), "activated")
+        reply = self.converse(prompts.activated(block, summary, self.agenda_note()), "activated")
         if reply is not None:
             self.publish_hint(reply, "activated")
 
@@ -493,8 +647,8 @@ class Meeting:
         note = "\n".join(text for text, _ in notes if text)
         images = [image for _, shots in notes for image in shots]
         self.last_turn_text = "\n".join(part for part in (block, note) if part)
-        reply = self.converse(prompts.manual(note, len(images), block, summary, self.is_general), "manual",
-                              images=images)
+        reply = self.converse(prompts.manual(note, len(images), block, summary, self.is_general, self.agenda_note()),
+                              "manual", images=images)
         if reply is not None:
             self.publish_hint(reply, "manual")
 
@@ -513,7 +667,7 @@ class Meeting:
         if not text:
             self.status("nothing to ask yet")
             return
-        reply = self.converse(prompts.hard(text, self.is_general), "hard", role="hard")
+        reply = self.converse(prompts.hard(text, self.is_general, self.agenda_note()), "hard", role="hard")
         if reply is not None:
             self.publish_hint(reply, "hard")
 
@@ -643,18 +797,20 @@ class Meeting:
         translating = bool(say) and self.translation_enabled and mostly_latin(say, 1)
         self.publish("hint", id=hint, say=say, why=why, source=source, raw=reply, reason=reason,
                      translating=translating)
-        if translating and not self.translator.add(say, lambda text, n=hint, s=say: self.say_translated(n, s, text),
-                                                   first=True):
-            self.say_translated(hint, say, "")
+        if translating and not self.translator.add(
+                say, lambda text, language, n=hint, s=say: self.say_translated(n, s, text, language), first=True):
+            self.say_translated(hint, say, "", self.translation_target)
 
     def write_summary(self) -> str | None:
         items = self.transcript.utterances()
+        agenda = self.agenda_state()["items"]
         if items:
-            text = self.converse(prompts.summary(self.transcript.block(items)), "summary", stream=False, rules=False)
+            text = self.converse(prompts.summary(self.transcript.block(items), agenda), "summary", stream=False,
+                                 rules=False)
             if text is None:
                 return None
         else:
-            text = "No speech was recorded."
+            text = NO_SPEECH + (f"\n\n## Agenda\n{prompts.agenda_lines(agenda)}" if agenda else "")
         path = self.folder / "summary.md"
         path.write_text(text.strip() + "\n", encoding="utf-8")
         self.publish("summary", path=str(path), text=text.strip())

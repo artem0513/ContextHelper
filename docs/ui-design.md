@@ -25,11 +25,16 @@ References: live-suggestion overlays (Cluely, Final Round AI) for the floating p
   rows with the title, a muted project chip and a friendly time; the selected row has an accent tint and an
   accent bar on the left). "Show headless sessions" stays as a small option under the list.
 - Meeting name (placeholder from the session title, or "General meeting").
+- **Agenda**: a plain text field, "Questions I want to ask, one per line (optional)", 3 lines high (2 when the
+  window is small), for My work and General. The text is remembered per working session (General has its own) in
+  `ui_state`; picking another session shows that session's agenda.
 - Mode as a segmented control: **Defend my code** (strong model, default) / **Normal** (faster, cheaper).
 - Audio as a drop-down: "System sound + microphone" or "Test with WAV files…" (the file fields appear only then).
-- Bottom bar: primary **Prepare & start** (prepares the brief, then starts listening), secondary
-  **Start without brief**. A muted line under it names the model and the subscription limit when known.
-- The last choices (kind, mode, audio, session) are remembered.
+- Bottom bar: primary **Prepare & start** (prepares the brief and the agenda, then starts listening), secondary
+  **Start without brief** (no turn; the agenda keeps the questions as written). For General the button is
+  **Start**; with an agenda it prepares the questions in one turn. A muted line names the model and the
+  subscription limit when known.
+- The last choices (kind, mode, audio, session, agendas) are remembered.
 
 ### 2. Live
 - Top bar: a live dot (red while listening, grey when stopped) and "Listening", the meeting name, an elapsed
@@ -42,14 +47,36 @@ References: live-suggestion overlays (Cluely, Final Round AI) for the floating p
     "Thinking…" with the streamed text), attention (amber border), asked (red border, a short pulse and a
     banner "You are being asked — <topic>" above the card), error (an inline banner with one action).
 - Action row: **What do I answer?** (tonal primary, shows the hotkey), **Ask the strong model**, **Not for me**.
-- **Translate to Russian** toggle (in the top bar, next to the Passive/Active pill): when on, each English line of
-  the other side gets a Russian translation right under it, and the SAY line keeps its English text (you say it
-  in the language of the call) with its translation under it.
+- **Translate** toggle and a language pill right after it (in the top bar, next to the Passive/Active pill): the
+  pill shows "RU" or "UA" with a chevron and opens a small menu, **Russian** / **Українська**; the choice is
+  remembered. When on, each English line of the other side gets a translation right under it, and the SAY line
+  keeps its English text (you say it in the language of the call) with its translation under it. A new language
+  applies to new lines; lines still waiting are dropped.
   - The translation is a tinted block, not small grey text: accent-tint background, 8 px radius, a 3 px accent
-    bar on the left, a small "RU" pill at the start, normal-size body text in the normal text colour. It reads
-    easily and is clearly not the original.
+    bar on the left, a small "RU" or "UA" pill at the start (the language of that block), normal-size body text in
+    the normal text colour. It reads easily and is clearly not the original.
   - While a line is being translated, the block shows a short shimmer with "Translating…".
   - Translations are shown on screen only. Copy and Save always give the transcript in the original language.
+- Echo hint: when the microphone keeps hearing the call (three repeated lines removed), an info banner with a
+  headphones icon says "Your microphone hears the call. Duplicates are removed; headphones give cleaner results."
+  It shows once per meeting; × hides it.
+- **Agenda** panel (only when the meeting has an agenda), a card between the action row and the transcript. It is
+  built to stay small: the window must still fit a 720 px high screen.
+  - Header: a status icon, a small "ASK" label (accent; "FOLLOW-UP" in amber when the question was partly
+    answered), the state in muted caption ("Ask it when it fits", "Waiting for their answer", "Checking their
+    answer…", "Partly answered"); on the right a strip of 10 px status icons for all questions, the progress
+    "2 of 5 done" and a chevron that hides or shows the checklist.
+  - The line to ask in subtitle type (18 semibold, up to two lines): the ASK line, or the follow-up question when
+    the question was partly answered.
+  - One row under it: a muted caption (the original question when the ASK line differs, "So far: …" for a partial
+    answer, otherwise "Question 3 of 5") and small buttons **Asked** (tonal; disabled once asked), **Mark
+    answered** (secondary) and **Skip** (ghost). When every question is done the header says "All your questions
+    are done." and the buttons go away.
+  - Checklist (under a divider, at most 4½ rows, scrolls; it shrinks first when the window is short): one 30 px
+    row per other question with its status icon: open ○ (outline), now ▶ (accent dot with a play mark), partial ◐
+    (amber half circle) with the follow-up in an amber-tint block with a "Follow-up" pill, answered ✓ (success dot)
+    with the one-line answer muted on the right, skipped ⤼ (muted outline with a skip mark) and muted text. A row
+    click makes that question current; done and partial rows have a Reopen icon button.
 - Composer: one rounded field "Add a note or paste a screenshot (Ctrl+V)…" with Screenshot, Attach and Send
   icon buttons; thumbnails with × above it.
 - Transcript: a collapsible panel (collapsed shows the last three lines); header actions **Copy** and
@@ -63,8 +90,9 @@ References: live-suggestion overlays (Cluely, Final Round AI) for the floating p
 
 ### 4. Mini prompter
 - Frameless, always on top, about 440 × 130, rounded, slightly translucent, draggable; remembers its position.
-- Shows the state dot, the SAY line (18 px semibold, up to three lines) and the source chip. Red border when
-  you are asked. Click opens the main window; the × closes the mini window, and so does Esc while the mini window
+- Shows the state dot, the SAY line (18 px semibold, up to three lines) and the source chip. When there is no SAY
+  line (none yet, or the last answer was "nothing to say") and no answer is being written, it shows the agenda's
+  line to ask with an "ASK" label instead. Red border when you are asked. Click opens the main window; the × closes the mini window, and so does Esc while the mini window
   has focus.
 
 ### 5. Start over (a second Prepare)

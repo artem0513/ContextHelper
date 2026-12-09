@@ -84,11 +84,22 @@ def test_language_is_auto_or_english_and_the_old_ru_means_auto(tmp_path, value, 
     assert json.loads(path.read_text(encoding="utf-8"))["language"] == expected
 
 
-def test_translation_goes_to_russian_the_only_target_the_window_shows(tmp_path):
+def test_translation_goes_to_russian_or_ukrainian(tmp_path):
     path = tmp_path / "settings.json"
     assert Settings.load(path).translate_to == "ru"
-    path.write_text(json.dumps({"translate_to": "ru"}), encoding="utf-8")
-    assert Settings.load(path).translate_to == "ru"
+    for target in ("ru", "uk"):
+        path.write_text(json.dumps({"translate_to": target}), encoding="utf-8")
+        assert Settings.load(path).translate_to == target
+
+
+def test_the_echo_filter_is_on_by_default_and_can_be_tuned(tmp_path):
+    path = tmp_path / "settings.json"
+    settings = Settings.load(path)
+    assert (settings.echo_filter, settings.echo_hold_s, settings.echo_window_s, settings.echo_similarity) == (
+        True, 4.0, 8.0, 0.6)
+    path.write_text(json.dumps({"echo_filter": False, "echo_hold_s": 3, "echo_similarity": 0.7}), encoding="utf-8")
+    settings = Settings.load(path)
+    assert settings.echo_filter is False and settings.echo_hold_s == 3.0 and settings.echo_similarity == 0.7
 
 
 def test_defaults_are_not_shared_between_instances():
@@ -104,6 +115,8 @@ def test_defaults_are_not_shared_between_instances():
     ('{"pause_s": true}', "pause_s"), ('{"meetings_dir": ""}', "meetings_dir"), ('{"language": "de"}', "language"),
     ('{"language": 1}', "language"), ('{"translate_to": "de"}', "translate_to"),
     ('{"translate_to": ""}', "translate_to"), ('{"translate_to": 1}', "translate_to"),
+    ('{"echo_similarity": 0}', "echo_similarity"), ('{"echo_similarity": 1.5}', "echo_similarity"),
+    ('{"echo_filter": "yes"}', "echo_filter"),
 ])
 def test_invalid_file_is_reported_with_the_path(tmp_path, content, key):
     path = tmp_path / "settings.json"

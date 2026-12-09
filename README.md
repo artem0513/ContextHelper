@@ -74,12 +74,17 @@ Design: [docs/ui-design.md](docs/ui-design.md).
    - **General**: no working session. The assistant answers from general knowledge and cannot read your code
      (source `general`). There is no brief.
 
+   **Agenda** (optional): the questions you want to ask, one per line, for example the blockers you want to
+   clear in an interview. The window keeps the agenda of each working session (and one for General).
+
    Then name the meeting (the placeholder is the session title or "General meeting"), choose the mode
    (**Defend my code**, the default, uses the stronger model; **Normal** is faster and cheaper) and the audio
    (system sound + microphone; on macOS the system sound comes from BlackHole, see
    [docs/install.md](docs/install.md)). The window remembers these choices.
-   **Prepare & start** starts listening and prepares a short brief from the fork at the same time;
-   **Start without brief** only starts listening. For a general meeting the button is **Start**.
+   **Prepare & start** starts listening and prepares a short brief from the fork at the same time, and then
+   turns each agenda question into a line you can say plus what a full answer must contain;
+   **Start without brief** only starts listening (the agenda keeps your wording). For a general meeting the button
+   is **Start**; with an agenda it prepares the questions first.
    There is no language to choose: recognition detects the language of each phrase, so a call can start
    in Ukrainian or Russian and switch to English when an English speaker joins. The fork answers in the
    language of the question. For calls that are only in English, `"language": "en"` in the settings pins
@@ -90,9 +95,16 @@ Design: [docs/ui-design.md](docs/ui-design.md).
    banner: you are being asked. Click the banner or the card when you have seen the line.
    - **What do I answer?** asks now, **Ask the strong model** asks the strong model once, **Not for me**
      clears the alert and notes a false alarm. The **Passive / Active** pill in the top bar switches the mode.
-   - **Translate** (English to Russian; `translate_to` in the settings, `ru` is the default and the only value):
-     each English line of the other side and the English SAY line get a tinted "RU" block under them
-     ("Translating…" while it runs). A separate cheap assistant session translates. When the other side talks
+   - **Agenda** (when you gave one): the question to ask now in large type, with **Asked**, **Mark answered** and
+     **Skip**, and the other questions as a checklist (click one to ask it now; done ones can be reopened). It
+     notices when you ask the question, and after the other side answers and pauses, a separate cheap assistant
+     session checks the answer: answered gets ✓ with a one-line summary and the next question comes up; a partial
+     answer shows a follow-up question. The hint can steer you back to an open question. The summary gets an
+     Agenda section. The mini window shows the question when there is no line to say.
+   - **Translate** (English to Russian or Ukrainian; the "RU"/"UA" pill next to it picks the language, and
+     `translate_to` in the settings is the default): each English line of the other side and the English SAY line
+     get a tinted "RU" or "UA" block under them ("Translating…" while it runs). A separate cheap assistant session
+     translates. When the other side talks
      faster than it translates, only the newest 6 lines wait; older ones get no translation. The translation is only shown live: it is not saved, not
      in the copied transcript and not in the summary.
    - The note field at the bottom: type a note or a question and press Enter (Shift+Enter for a new line),
@@ -131,6 +143,11 @@ writes them.
 Audio devices: `mic_device` and `them_device` in the settings pick an input by part of its name (empty: the
 default microphone; for the other side the speaker loopback on Windows and the first "BlackHole" input on
 macOS).
+
+With speakers instead of headphones the microphone also hears the other side. Their words then come back as your
+lines a few seconds apart. The echo filter removes such copies (your lines appear about 4 seconds late for this);
+after three of them the live screen suggests headphones. `"echo_filter": false` in the settings turns it off;
+`echo_hold_s`, `echo_window_s` and `echo_similarity` tune it.
 
 Without `OPENAI_API_KEY` the window still opens and says so. You can still prepare a brief and type questions,
 but the call is not heard until you add the key with **Settings**.

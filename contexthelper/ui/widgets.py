@@ -4,6 +4,7 @@ from PySide6.QtGui import (QFontMetricsF, QIcon, QLinearGradient, QPainter, QPai
 from PySide6.QtWidgets import (QButtonGroup, QComboBox, QFrame, QHBoxLayout, QLabel, QPushButton, QSizePolicy,
                                QVBoxLayout, QWidget)
 
+from contexthelper.prompts import TRANSLATION_LANGUAGES
 from contexthelper.ui import theme
 
 ICON_SIZE = QSize(16, 16)
@@ -20,7 +21,8 @@ MARKDOWN_LINE_HEIGHT = 140
 HEADING_TOP = 16
 HEADING_BOTTOM = 6
 ITEM_BOTTOM = 4
-RU = "RU"
+LANGUAGE_CODES = {"ru": "RU", "uk": "UA"}
+DEFAULT_LANGUAGE = "ru"
 
 
 def label(text: str = "", kind: str = "body", tone: str | None = None, wrap: bool = False,
@@ -352,11 +354,12 @@ class Stripe(QWidget):
 
 
 class TranslationBlock(QWidget):
-    def __init__(self, kind: str = "body"):
+    def __init__(self, kind: str = "body", language: str = DEFAULT_LANGUAGE):
         super().__init__()
         self.pending = False
         self.phase = 0.0
-        self.pill = chip(RU, "ru", "label")
+        self.language = ""
+        self.pill = chip("", "ru", "label")
         self.pill.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.text = label("", kind, wrap=True, selectable=True)
         self.text.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
@@ -371,11 +374,16 @@ class TranslationBlock(QWidget):
         self.animation.setDuration(SHIMMER_MS)
         self.animation.setLoopCount(-1)
         self.animation.valueChanged.connect(self.step)
-        self.setAccessibleName("Russian translation")
+        self.set_language(language)
 
     def step(self, value) -> None:
         self.phase = float(value)
         self.update()
+
+    def set_language(self, language: str) -> None:
+        self.language = language
+        self.pill.setText(LANGUAGE_CODES.get(language, language.upper()))
+        self.setAccessibleName(f"{TRANSLATION_LANGUAGES.get(language, language)} translation")
 
     def set_text(self, text: str) -> None:
         self.pending = False

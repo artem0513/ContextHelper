@@ -409,7 +409,7 @@ def test_saved_choices_are_restored(tmp_path):
     view.kind.set_value(GENERAL)
     view.primary.click()
     assert window.settings.ui_state == {"kind": "general", "mode": "normal", "audio": "system",
-                                        "session": "work-session"}
+                                        "session": "work-session", "agendas": {}}
     saved = json.loads(window.settings.path.read_text(encoding="utf-8"))["ui_state"]
     assert saved["kind"] == "general"
     end(window)
@@ -1064,3 +1064,223 @@ def test_a_start_over_that_cannot_delete_the_old_folder_says_so_on_the_screen_th
         assert window.stack.currentWidget() is live and live.meeting.listening
         assert live.notice.text.text() == problem and live.notice.isVisibleTo(live)
         end(window)
+
+
+QUESTIONS = ["When do we freeze the release branch?", "Who owns the database migration?",
+             "Is the file limit checked on the server too?", "Budget for load tests", "Next steps"]
+
+
+def agenda_state(current=3, checking=False, asked=True):
+    statuses = ["answered", "partial", "current", "skipped", "open"]
+    items = []
+    for number, (text, status) in enumerate(zip(QUESTIONS, statuses), 1):
+        items.append({"id": number, "text": text, "ask": f"{text} (spoken)" if number == 3 else text, "criteria": [],
+                      "status": status, "answer": {1: "Friday 18:00", 2: "Maria owns it"}.get(number, ""),
+                      "follow_up": "And who rolls it back?" if number == 2 else "", "asked": number == 3 and asked})
+    return {"items": items, "current": current, "checking": checking}
+
+
+def agenda_meeting(tmp_path, bus=None, **overrides):
+    return Meeting(config(tmp_path, **overrides), bus or EventBus(), FakeEngine(), ScriptedRecognizer(), NullSource(),
+                   None, "Release sync", "review", "en", agenda=QUESTIONS)
+
+
+def test_the_agenda_panel_shows_the_current_question_progress_and_the_checklist(tmp_path):
+    meeting = agenda_meeting(tmp_path)
+    live = LiveView(meeting)
+    panel = live.agenda
+    assert not panel.isHidden() and panel.progress.text() == "0 of 5 done"
+    assert panel.line.text == QUESTIONS[0] and panel.caption.text() == "ASK"
+    assert panel.state.text() == "Ask it when it fits" and len(panel.rows) == 4
+    live.handle(event(meeting, "agenda", **agenda_state()))
+    assert panel.progress.text() == "2 of 5 done" and panel.strip.statuses == ["answered", "partial", "current",
+                                                                               "skipped", "open"]
+    assert panel.line.text == f"{QUESTIONS[2]} (spoken)" and panel.question.full_text == f"3. {QUESTIONS[2]}"
+    assert panel.state.text() == "Waiting for their answer" and not panel.asked_button.isEnabled()
+    answered, partial, skipped, waiting = panel.rows
+    assert [row.item_id for row in panel.rows] == [1, 2, 4, 5]
+    assert answered.answer.full_text == "Friday 18:00" and not answered.answer.isHidden()
+    assert answered.text.property("tone") == "muted" and not answered.reopen.isHidden()
+    assert not partial.follow_up.isHidden() and partial.follow_up.text.full_text == "And who rolls it back?"
+    assert partial.answer.isHidden() and skipped.icon.status == "skipped" and not skipped.reopen.isHidden()
+    assert waiting.reopen.isHidden() and waiting.answer.isHidden() and waiting.follow_up.isHidden()
+    live.handle(event(meeting, "agenda", **agenda_state(checking=True)))
+    assert panel.state.text() == "Checking their answer…"
+    live.handle(event(meeting, "agenda", **agenda_state(current=2)))
+    assert panel.caption.text() == "FOLLOW-UP" and panel.line.text == "And who rolls it back?"
+    assert panel.question.full_text == "2. So far: Maria owns it" and panel.icon.status == "partial"
+    assert panel.state.text() == "Partly answered" and panel.asked_button.isEnabled()
+    live.handle(event(meeting, "agenda", **agenda_state(current=None)))
+    assert panel.line.isHidden() and panel.details.isHidden() and not panel.empty.isHidden()
+    assert panel.empty.text() == "All your questions are done." and len(panel.rows) == 5
+    assert live.ask_line() == ""
+
+
+def test_the_agenda_buttons_rows_and_collapse_drive_the_meeting(tmp_path):
+    meeting = agenda_meeting(tmp_path)
+    calls = []
+    meeting.agenda_asked = lambda: calls.append(("asked",))
+    meeting.agenda_skip = lambda: calls.append(("skip",))
+    meeting.agenda_answered = lambda item_id: calls.append(("answered", item_id))
+    meeting.agenda_reopen = lambda item_id: calls.append(("reopen", item_id))
+    meeting.agenda_select = lambda item_id: calls.append(("select", item_id))
+    live = LiveView(meeting)
+    live.resize(820, 900)
+    live.show()
+    live.handle(event(meeting, "agenda", **agenda_state(asked=False)))
+    panel = live.agenda
+    panel.asked_button.click()
+    panel.answered_button.click()
+    panel.skip_button.click()
+    panel.rows[0].reopen.click()
+    QTest.mouseClick(panel.rows[3], Qt.MouseButton.LeftButton, pos=QPoint(40, 10))
+    assert calls == [("asked",), ("answered", 3), ("skip",), ("reopen", 1), ("select", 5)]
+    assert pump(lambda: panel.scroll.isVisible())
+    panel.toggle.click()
+    assert panel.collapsed and panel.scroll.isHidden() and panel.divider.isHidden() and not panel.line.isHidden()
+    panel.toggle.click()
+    assert not panel.scroll.isHidden()
+    live.set_controls(False)
+    panel.asked_button.setEnabled(True)
+    panel.asked_button.click()
+    live.agenda_action(meeting.agenda_skip)
+    QTest.mouseClick(panel.rows[3], Qt.MouseButton.LeftButton, pos=QPoint(40, 10))
+    assert len(calls) == 5 and not panel.skip_button.isEnabled()
+    live.close()
+
+
+def test_a_meeting_without_agenda_has_no_panel(tmp_path):
+    meeting = make_meeting(tmp_path)
+    live = LiveView(meeting)
+    assert live.agenda.isHidden() and live.ask_line() == ""
+
+
+def test_the_agenda_turn_shows_progress_and_the_mini_shows_the_ask_line(tmp_path):
+    bus = EventBus()
+    window = make_window(tmp_path, bus)
+    meeting = agenda_meeting(tmp_path, bus)
+    live = window.show_live(meeting)
+    live.handle(event(meeting, "turn_started", chars=100, reason="agenda"))
+    assert live.busy and live.hero.status.full_text == "Preparing your questions…"
+    window.on_event(event(meeting, "agenda", **agenda_state(asked=False)))
+    assert not live.busy
+    window.toggle_mini()
+    assert window.mini.say.text() == "ASK" and window.mini.line.text == f"{QUESTIONS[2]} (spoken)"
+    assert window.mini.line.tone == "text"
+    window.on_event(event(meeting, "hint", **HINT))
+    assert window.mini.say.text() == "SAY" and window.mini.line.text == HINT["say"]
+    window.on_event(event(meeting, "hint", **{**HINT, "id": 2, "say": ""}))
+    assert window.mini.say.text() == "ASK"
+    window.mini.close()
+    meeting.discard()
+
+
+def test_the_echo_hint_is_a_dismissible_banner(tmp_path):
+    meeting = make_meeting(tmp_path)
+    live = LiveView(meeting)
+    assert live.echo_banner.isHidden()
+    live.handle(event(meeting, "echo", drops=3))
+    assert not live.echo_banner.isHidden()
+    assert live.echo_banner.text.text() == ("Your microphone hears the call. Duplicates are removed; headphones give "
+                                            "cleaner results.")
+    live.echo_banner.close_button.click()
+    assert live.echo_banner.isHidden()
+
+
+def test_the_translation_language_can_be_switched_and_is_remembered(tmp_path):
+    window = make_window(tmp_path)
+    window.start_view.secondary.click()
+    live, meeting = window.live, window.meeting
+    assert live.language.text() == "RU" and meeting.translation_target == "ru"
+    assert "into Russian" in live.translate.toolTip()
+    assert [action.text() for action in live.languages.actions()] == ["Russian", "Українська"]
+    live.translate.click()
+    window.on_event(event(meeting, "utterance", index=0, speaker="them", text="Why do we retry twice here?",
+                          start=1.0, end=2.0, translating=True))
+    line = live.transcript.lines[0]
+    assert line.pending and line.block.pill.text() == "RU"
+    live.languages.actions()[1].trigger()
+    assert meeting.translation_target == "uk" and live.language.text() == "UA"
+    assert window.settings.ui_state["translate_to"] == "uk" and "into Ukrainian" in live.translate.toolTip()
+    assert not line.pending and live.languages.actions()[1].isChecked()
+    window.on_event(event(meeting, "utterance", index=1, speaker="them", text="And what about the timeout?",
+                          start=3.0, end=4.0, translating=True))
+    assert live.transcript.lines[1].block.pill.text() == "UA"
+    window.on_event(event(meeting, "translation", index=1, speaker="them", source="And what about the timeout?",
+                          text="А що з таймаутом?", language="uk"))
+    assert live.transcript.lines[1].block.text.text() == "А що з таймаутом?"
+    window.on_event(event(meeting, "hint", **HINT, translating=True))
+    window.on_event(event(meeting, "hint_translation", id=1, source=HINT["say"], text="Ми повторюємо двічі.",
+                          language="uk"))
+    assert live.hero.translation.pill.text() == "UA"
+    end(window)
+    again = make_window(tmp_path, ui_state={"translate_to": "uk"})
+    again.start_view.secondary.click()
+    assert again.meeting.translation_target == "uk" and again.live.language.text() == "UA"
+    end(again)
+    bad = make_window(tmp_path, ui_state={"translate_to": "de"}, translate_to="uk")
+    bad.start_view.secondary.click()
+    assert bad.meeting.translation_target == "uk"
+    end(bad)
+
+
+def test_the_start_screen_remembers_an_agenda_per_session(tmp_path):
+    view = picker(tmp_path, SESSIONS)
+    assert view.selected_session().id == "a1" and view.agenda() == []
+    assert view.agenda_edit.placeholderText() == "Questions I want to ask, one per line (optional)"
+    view.agenda_edit.setPlainText("  Freeze date?  \n\n Who owns the   migration? ")
+    assert view.agenda() == ["Freeze date?", "Who owns the migration?"]
+    view.tree.setCurrentItem(view.tree.topLevelItem(1).child(0))
+    assert view.selected_session().id == "b1" and view.agenda() == []
+    view.agenda_edit.setPlainText("Setup screen review?")
+    view.kind.set_value(GENERAL)
+    assert view.agenda() == []
+    view.agenda_edit.setPlainText("General question?")
+    view.kind.set_value("work")
+    assert view.agenda() == ["Setup screen review?"]
+    view.tree.setCurrentItem(view.tree.topLevelItem(0).child(0))
+    assert view.agenda() == ["Freeze date?", "Who owns the migration?"]
+    saved = view.choices()["agendas"]
+    assert saved == {"b1": ["Setup screen review?"], "general": ["General question?"],
+                     "a1": ["Freeze date?", "Who owns the migration?"]}
+    again = StartView(config(tmp_path), FakeEngine(), now=lambda: NOW)
+    again.restore({"kind": "work", "session": "b1", "agendas": {**saved, "bad": "text", "c1": [1, "Kept"]}})
+    again.sessions_loaded(SESSIONS, None)
+    assert again.agenda() == ["Setup screen review?"]
+    again.tree.setCurrentItem(again.tree.topLevelItem(2).child(0))
+    assert again.agenda() == ["Kept"]
+    general = StartView(config(tmp_path), FakeEngine(), now=lambda: NOW)
+    general.restore({"kind": "general", "agendas": saved})
+    assert general.agenda() == ["General question?"]
+
+
+def test_the_window_starts_a_general_meeting_with_an_agenda_and_prepares_it(tmp_path):
+    engine = FakeEngine()
+    window = make_window(tmp_path, engine=engine)
+    view = window.start_view
+    view.kind.buttons[GENERAL].click()
+    view.agenda_edit.setPlainText("When do we freeze?\nWho owns the migration?")
+    view.primary.click()
+    live, meeting = window.live, window.meeting
+    assert meeting.is_general and [item.text for item in meeting.agenda.items] == ["When do we freeze?",
+                                                                                   "Who owns the migration?"]
+    assert pump(lambda: live.prepared and live.agenda.line.text == "Question 1 said out loud?")
+    assert window.settings.ui_state["agendas"] == {"general": ["When do we freeze?", "Who owns the migration?"]}
+    assert engine.forks == [] and engine.sessions[0].sent[0].startswith("Meeting rules")
+    end(window)
+    plain = make_window(tmp_path, engine=FakeEngine())
+    plain.start_view.kind.buttons[GENERAL].click()
+    plain.start_view.agenda_edit.setPlainText("")
+    plain.start_view.primary.click()
+    assert not plain.live.preparing and not plain.live.prepared and plain.live.agenda.isHidden()
+    end(plain)
+
+
+def test_start_without_brief_keeps_the_agenda_without_a_turn(tmp_path):
+    engine = FakeEngine()
+    window = make_window(tmp_path, engine=engine)
+    window.start_view.agenda_edit.setPlainText("When do we freeze?")
+    window.start_view.secondary.click()
+    live = window.live
+    assert not live.preparing and live.agenda.line.text == "When do we freeze?" and engine.forks == []
+    end(window)

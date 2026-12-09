@@ -76,6 +76,9 @@ QFrame#composer[focused="true"] { border: 2px solid @accent; }
 QFrame#segmented { background: @surface_2; border: 1px solid @border; border-radius: 10px; }
 QFrame#divider { background: @border; border: none; }
 QFrame#thumbnail { background: @surface_2; border: 1px solid @border; border-radius: 8px; }
+QFrame#agendaCurrent { background: @surface_2; border: 1px solid @border; border-radius: 10px; }
+QFrame#agendaRow { background: transparent; border: none; border-radius: 8px; }
+QFrame#agendaRow:hover { background: @surface_2; }
 
 QPushButton { background: @surface; color: @text; border: 1px solid @border_strong; border-radius: 8px;
               padding: 0px 16px; }

@@ -14,15 +14,55 @@ from `contexthelper/engine/base.py` and never names Claude, Codex, models or CLI
   turn only on the normal pause / question / monologue / hotkey / note rules, never on a timer. The hotkey can
   still switch it to passive. Names and topics still raise alerts. `finish()` writes the summary from the full
   transcript, as for a fork.
+- **Echo filter** (`contexthelper/echo.py`): with speakers instead of headphones the microphone also hears the other
+  side, so their words come back as "me" lines. The "them" channel can never hold the owner's voice, so a "me" line
+  that repeats a "them" line close in time is echo. Each "me" line is held for `echo_hold_s` (default 4 s) after its
+  end, and longer while the other side's overlapping speech goes on and is still being recognized (at most 40 s:
+  one 30 s segment plus recognition). A "them" line drops the held "me" lines it matches; a "me" line that matches a
+  "them" line already heard is dropped on arrival. "Close in time" means the two time ranges are at most
+  `echo_window_s` (default 8 s) apart. Matching: lowercase words without punctuation, with the Russian and Ukrainian
+  vowels that differ between the two spellings made the same (привет / привіт); a line is echo when its similarity
+  to one "them" line is at least `echo_similarity` (default 0.6), or when a line of 3 or more words is found, in
+  order, inside the "them" speech around it (a fragment of a long line, or a line that spans two). A "them" line
+  inside a longer "me" line does not count: the other words are the owner's own. Held lines are released by the
+  meeting tick; `finish()` commits the held lines and `discard()` drops them. Typed notes are never filtered.
+  `echo_filter: false` turns it off. Only committed lines reach the transcript, the triggers ("I start talking"),
+  the agenda and the window.
+- **Agenda** (`contexthelper/agenda.py`): the owner's own questions for the call, given as `Meeting(..., agenda=[...])`.
+  Each item is `{id, text, ask, criteria, status, answer, follow_up, asked}` with status `open`, `current`, `partial`,
+  `answered` or `skipped`; the first open item is current. `prepare()` asks the assistant for the spoken question
+  (ASK, in the language the owner wrote it in, or English when `language` is `en`) and what a complete answer holds
+  (CRITERIA, 1–3 points), in one more turn right after the brief on the fork, or as the only prepare turn of a
+  general meeting (with the general rules). The reply is parsed leniently; an item without an ASK keeps its text and
+  no criteria. "Start without brief" sends no turn, so the asks are the texts. The current item counts as asked when
+  a committed "me" line (alone or with the previous one) has at least half of the content words of its ask, text or
+  follow-up, or when the owner presses Asked. After that, speech of the other side and a pause of `pause_s` start
+  one check on the **evaluator**: its own long-lived `new_session("filter")` session (no tools, never the hint
+  session, replaced after 20 checks) on its own thread, so it never waits for or blocks a hint turn. The check gets
+  the item, its criteria, the earlier partial answer and the transcript since the question (at most 12 000
+  characters) and replies, in the language of the transcript, `STATUS: answered | partial | not_yet` (answered when
+  the answer basically covers the question; the criteria are a guide, so a missing minor detail is not partial),
+  `ANSWER:` (one line) and `FOLLOW_UP:`. `answered`
+  stores the answer and moves to the next open item (then to a partial one); `partial` stores the answer and the
+  follow-up and stays current; `not_yet` changes nothing. At most one check runs; speech during a check goes into the
+  next one, and a check starts only after new speech of the other side, never on a timer. A result for an item that
+  is no longer current is ignored. Manual controls: Asked, Skip, Mark answered ("marked by you"), Reopen, and picking
+  an item. Hint turns get a short agenda status (the question to ask now and the open ones) so SAY can steer back to
+  an open question when the others have finished; it is not forced. The summary turn gets the agenda with statuses
+  and captured answers and writes an `## Agenda` section; a meeting without speech lists the agenda in `summary.md`.
+  `transcript_text()` and `transcript.md` never contain agenda text.
 - **Translator** (`contexthelper/translation.py`): optional live translation of the other side's lines into
-  `translate_to` (settings; `ru` is the default and the only value, since the window shows only Russian). It runs
+  Russian (`ru`) or Ukrainian (`uk`); `translate_to` in the settings is the default, and the window remembers the
+  last choice. It runs
   on its own long-lived `new_session("filter")` session and its own worker, one translation at a time, so it never
   blocks or counts as the meeting's hint turn. The session is replaced after 40 translations to keep its history
   small, and after a fatal engine error. At most 6 lines wait for a translation (`MAX_PENDING_LINES`); when a new
   line comes and the queue is full, the oldest waiting line is dropped and reported as failed. The SAY line goes
   before the waiting lines and is never dropped. Turning translation off closes the session, so no assistant
   process stays idle; turning it on again starts a new one. `close()` (finish, discard) closes the session first
-  and then waits for the worker, so a translation in flight ends at once instead of being waited for.
+  and then waits for the worker, so a translation in flight ends at once instead of being waited for. Switching the
+  target reports the waiting lines as failed and translates new lines into the new language; the line in flight
+  finishes in the old one. Every translation event names its language.
 - **Shared services**: recognizer (`contexthelper/stt/`), agent engine (`contexthelper/engine/`),
   event bus (`contexthelper/events.py`), window and notifications (`contexthelper/ui/`), settings
   (`contexthelper/config.py`).
@@ -30,8 +70,9 @@ from `contexthelper/engine/base.py` and never names Claude, Codex, models or CLI
 ## Flow
 audio source → per channel ("me" = mic, "them" = system sound: the speaker loopback on Windows, a BlackHole
 input on macOS) → VAD segmenter (cut on pauses) →
-recognizer (glossary keywords, tail of the previous chunk as prompt) → transcript →
-trigger engine → at most one agent turn at a time per meeting → hint in the window.
+recognizer (glossary keywords, tail of the previous chunk as prompt) → echo filter → transcript →
+trigger engine → at most one agent turn at a time per meeting → hint in the window; agenda → at most one check at a
+time on the evaluator.
 
 The recognizer gets no language, so it detects the language of each phrase and a call can switch between
 Russian, Ukrainian and English. There is no language choice in the window; only `language` in the settings
@@ -69,8 +110,10 @@ can pin English (`"en"`; default `"auto"`; an old `"ru"` reads as `"auto"`).
 | `turn_started` | `chars` |
 | `hint_delta` | `text` |
 | `hint` | `id` (1, 2, ... per meeting), `say`, `why`, `source` (`log`/`code`/`general`/`none`), `raw`, `translating` (`true` when the SAY line was queued for translation; a `hint_translation` event follows unless translation is turned off first) |
-| `translation` | `index` (of the `utterance`), `speaker`, `source` (original text), `text` (translation); on an error, an empty reply, or when the line was dropped from a full queue, `text` is `""` and `failed` is `true`, so the window stops showing "Translating…" |
-| `hint_translation` | `id` (of the `hint`), `source` (original SAY line), `text` (translation); `failed: true` with an empty `text` when it could not be translated |
+| `translation` | `index` (of the `utterance`), `speaker`, `source` (original text), `text` (translation), `language` (`ru`/`uk`); on an error, an empty reply, or when the line was dropped from a full queue or by a switch of the target, `text` is `""` and `failed` is `true`, so the window stops showing "Translating…" |
+| `hint_translation` | `id` (of the `hint`), `source` (original SAY line), `text` (translation), `language`; `failed: true` with an empty `text` when it could not be translated |
+| `agenda` | `items` (every item: `id`, `text`, `ask`, `criteria`, `status`, `answer`, `follow_up`, `asked`), `current` (id or null), `checking` (a check is running); published on every change |
+| `echo` | `drops` (3): published once, when the third echo line was dropped, so the window can suggest headphones |
 | `usage` | `turns`, `input_tokens`, `output_tokens`, `cache_read_tokens`, `cache_write_tokens`, `cost_usd`, `limit_kind`, `limit_utilization`, `limit_resets_at` |
 | `brief` | `path`, `text`, `glossary` |
 | `summary` | `path`, `text` |
@@ -94,6 +137,12 @@ can pin English (`"en"`; default `"auto"`; an old `"ru"` reads as `"auto"`).
   one that is still starting is closed as soon as it is up. The window then creates a new `Meeting` (new folder,
   new fork); if that fails, it goes back to the start screen with the error and discards the half-started meeting.
   The live view ignores its actions and hotkeys while the start over runs.
+- `agenda_state()` → the `agenda` event payload; `has_agenda`. `agenda_asked()`, `agenda_skip()`,
+  `agenda_answered(id)`, `agenda_reopen(id)`, `agenda_select(id)` queue the change for the meeting loop, which
+  publishes `agenda`; they do nothing after finish/discard.
+- `set_translation_target(target)` → bool (`ru` or `uk`; False for other values and after finish/discard),
+  `translation_target`.
+- The first echo line dropped publishes the status "the microphone hears the call: lines it repeats are removed".
 - `set_translation(enabled)` → bool (False after finish/discard), `translation_enabled`. When on, every new
   `them` line that is mostly Latin (at least 3 words, at least 80 % of the words Latin) is translated in order;
   a hint whose SAY line is mostly Latin is translated before the queued lines. Turning it off drops the queued
@@ -119,7 +168,8 @@ lists, no decorative dashes, no stacked hedges, no jargon the others did not use
 ## Triggers (pure logic, `contexthelper/triggers.py`, settings in `config.py`)
 - Passive by default: recognise and record, send nothing. A general meeting (`stay_active`) starts active and
   skips the passive timeout.
-- Active when: my name is said; my topics or tickets come up; I start talking; or the hotkey.
+- Active when: my name is said; my topics or tickets come up; I start talking (a committed "me" line of 3 or more
+  words, so echo never counts and the line comes a few seconds late); or the hotkey.
 - Back to passive after `passive_timeout_s` without my name or topics, or by hotkey.
 - In active mode a turn is sent when: the other side is silent for `pause_s` and at least `min_words`
   words built up; or a question is detected (`?`, "so?", "why", "чому", "чи", "почему", "зачем") and
@@ -140,7 +190,10 @@ lists, no decorative dashes, no stacked hedges, no jargon the others did not use
 
 ## Files
 - Settings: `~/.contexthelper/settings.json` (all numbers above, names, topics, role mapping,
-  sound, hotkeys, language, translation target `translate_to`, audio devices). Secrets: `~/.contexthelper/secrets.env`. `~` is `%USERPROFILE%` on Windows.
+  sound, hotkeys, language, translation target `translate_to`, audio devices, `echo_filter`, `echo_hold_s`,
+  `echo_window_s`, `echo_similarity`). The window keeps its own choices in `ui_state` (kind, mode, audio, session,
+  `translate`, `translate_to`, and `agendas`: the last agenda per working session id, or `general`, at most 20).
+  Secrets: `~/.contexthelper/secrets.env`. `~` is `%USERPROFILE%` on Windows.
 - Meeting folder: `~/.contexthelper/meetings/<yyyy-mm-dd_hhmm>_<name>/` with `transcript.md`,
   `brief.md`, `glossary.json`, `summary.md`, `usage.json`, `false_alarms.jsonl`, `screenshots/`. A general
   meeting has no `brief.md` or `glossary.json`. Translations are not written anywhere.

@@ -683,7 +683,8 @@ def test_translation_runs_on_its_own_cheap_session_in_order_and_is_never_written
         say(meeting, clock, "them", line)
     engine.translation_hold.set()
     assert wait_for(lambda: len(events.of("translation")) == 3)
-    assert events.of("translation") == [{"index": i + 1, "speaker": "them", "source": line, "text": translated(line)}
+    assert events.of("translation") == [{"index": i + 1, "speaker": "them", "source": line, "text": translated(line),
+                                         "language": "ru"}
                                         for i, line in enumerate(LINES)]
     assert meeting.translations == {i + 1: translated(line) for i, line in enumerate(LINES)}
     assert translation_sends(engine) == LINES
@@ -732,7 +733,8 @@ def test_a_hint_say_line_is_translated_before_the_queued_lines_and_does_not_wait
     assert wait_for(lambda: len(events.of("translation")) == 2 and events.of("hint_translation"))
     say_line = "We retry twice because the gateway times out."
     assert translation_sends(engine) == [LINES[0], say_line, LINES[1]]
-    assert events.of("hint_translation") == [{"id": 1, "source": say_line, "text": translated(say_line)}]
+    assert events.of("hint_translation") == [{"id": 1, "source": say_line, "text": translated(say_line),
+                                              "language": "ru"}]
     assert meeting.say_translation == events.of("hint_translation")[0]
     assert [kind for kind in events.kinds() if kind in ("translation", "hint_translation")] == [
         "translation", "hint_translation", "translation"]
@@ -803,7 +805,8 @@ def test_a_general_meeting_translates_on_a_second_session_apart_from_the_hint_se
     assert sorted(s.role for s in engine.sessions) == ["filter", "review"]
     assert not any(text.startswith(TRANSLATE) for text in agent_sends(engine))
     assert sorted(translation_sends(engine)) == sorted(["How is gRPC different from REST?", GENERAL_SAY])
-    assert events.of("hint_translation") == [{"id": 1, "source": GENERAL_SAY, "text": translated(GENERAL_SAY)}]
+    assert events.of("hint_translation") == [{"id": 1, "source": GENERAL_SAY, "text": translated(GENERAL_SAY),
+                                              "language": "ru"}]
     assert meeting.discard()
     assert all(s.closed for s in engine.sessions)
 
@@ -878,7 +881,8 @@ def test_only_the_newest_queued_lines_wait_for_a_translation_and_the_say_line_is
     say_line = "We retry twice because the gateway times out."
     assert wait_for(lambda: len(events.of("translation")) == len(lines) and events.of("hint_translation"))
     assert translation_sends(engine) == [lines[0], say_line] + lines[4:]
-    assert events.of("hint_translation") == [{"id": 1, "source": say_line, "text": translated(say_line)}]
+    assert events.of("hint_translation") == [{"id": 1, "source": say_line, "text": translated(say_line),
+                                              "language": "ru"}]
     assert meeting.translations == {index: translated(lines[index]) for index in [0] + list(range(4, len(lines)))}
     meeting.finish()
 
@@ -903,7 +907,7 @@ def test_the_events_say_whether_a_line_was_queued_for_translation(tmp_path):
     say(meeting, clock, "them", "Let us talk about the budget now")
     assert events.of("utterance")[-1]["translating"] is True
     assert events.of("translation")[-1] == {"index": 5, "speaker": "them", "source": "Let us talk about the budget now",
-                                            "text": "", "failed": True}
+                                            "text": "", "language": "ru", "failed": True}
     meeting.finish()
 
 
@@ -1011,3 +1015,96 @@ def test_a_usage_file_that_cannot_be_written_does_not_lose_the_hint(tmp_path):
     assert events.of("usage")[-1]["turns"] >= 2
     meeting.finish()
     assert all(s.closed for s in engine.sessions)
+
+
+ECHOED = "Подивимось у четвер, коли закінчимо тести."
+
+
+def test_echo_of_their_line_is_dropped_in_either_order_and_reported_once(tmp_path):
+    meeting, engine, events, clock = build(tmp_path, echo_filter=True)
+    meeting.start()
+    at = meeting.now()
+    meeting.on_utterance(Utterance("me", ECHOED, at, at + 2))
+    meeting.on_utterance(Utterance("them", ECHOED, at - 0.2, at + 2.1))
+    clock.advance(10)
+    meeting.on_utterance(Utterance("them", "Привет, вы меня видите?", at + 10, at + 11))
+    meeting.on_utterance(Utterance("me", "Привіт, ви мене бачите?", at + 10.1, at + 11.2))
+    clock.advance(10)
+    meeting.on_utterance(Utterance("them", "We ship it on Friday.", at + 20, at + 21))
+    meeting.on_utterance(Utterance("me", "We ship it on Friday.", at + 20, at + 21))
+    clock.advance(10)
+    time.sleep(TICKS)
+    assert [u["speaker"] for u in events.of("utterance")] == ["them"] * 3
+    assert "Me:" not in meeting.transcript_text()
+    assert "[me " not in (meeting.folder / "transcript.md").read_text(encoding="utf-8")
+    assert events.of("status").count({"text": meeting_module.ECHO_FOUND}) == 1
+    assert events.of("echo") == [{"drops": 3}]
+    meeting.on_utterance(Utterance("them", "One more line.", at + 30, at + 31))
+    meeting.on_utterance(Utterance("me", "One more line.", at + 30, at + 31))
+    assert events.of("echo") == [{"drops": 3}]
+    meeting.finish()
+
+
+def test_my_own_words_are_committed_after_the_hold_and_only_they_activate(tmp_path):
+    meeting, engine, events, clock = build(tmp_path, echo_filter=True)
+    meeting.prepare()
+    meeting.start()
+    say(meeting, clock, "them", "We need to decide how the retry should behave")
+    say(meeting, clock, "me", "We need to decide how the retry should behave", after=10)
+    time.sleep(TICKS)
+    assert events.of("mode") == [] and [u["speaker"] for u in events.of("utterance")] == ["them"]
+    say(meeting, clock, "me", "I can explain why I added the second retry", after=1.0)
+    time.sleep(TICKS)
+    assert events.of("mode") == [] and len(events.of("utterance")) == 1
+    clock.advance(4)
+    assert wait_for(lambda: events.of("mode"))
+    assert events.of("mode") == [{"mode": "active", "reason": "me"}]
+    assert events.of("utterance")[-1]["text"] == "I can explain why I added the second retry"
+    meeting.finish()
+
+
+def test_talk_over_typed_notes_and_finish_keep_my_lines(tmp_path):
+    meeting, engine, events, clock = build(tmp_path, echo_filter=True)
+    meeting.start()
+    at = meeting.now()
+    meeting.on_utterance(Utterance("them", "We deploy on Friday after the review.", at, at + 2))
+    meeting.on_utterance(Utterance("me", "Can you send me the logs first?", at + 0.5, at + 2.5))
+    assert meeting.send_note("We deploy on Friday after the review.")
+    meeting.on_utterance(Utterance("me", "And who owns the rollback plan?", at + 3, at + 4))
+    assert meeting.finish() == SUMMARY
+    text = meeting.transcript_text()
+    assert "Me: Can you send me the logs first?" in text and "Me: And who owns the rollback plan?" in text
+    assert "Me (typed): We deploy on Friday after the review." in text
+    assert "And who owns the rollback plan?" in sends(engine)[-1] and events.of("echo") == []
+
+
+def test_with_the_echo_filter_off_my_lines_are_committed_at_once(tmp_path):
+    meeting, engine, events, clock = build(tmp_path, echo_filter=False)
+    at = meeting.now()
+    meeting.on_utterance(Utterance("them", ECHOED, at, at + 2))
+    meeting.on_utterance(Utterance("me", ECHOED, at, at + 2))
+    assert [u["speaker"] for u in events.of("utterance")] == ["them", "me"]
+    meeting.finish()
+
+
+def test_the_translation_target_can_switch_to_ukrainian_for_new_lines(tmp_path):
+    meeting, engine, events, clock = build(tmp_path)
+    meeting.start()
+    assert meeting.translation_target == "ru" and meeting.set_translation(True)
+    engine.translation_hold.clear()
+    say(meeting, clock, "them", LINES[0])
+    assert engine.translation_started.wait(5)
+    say(meeting, clock, "them", LINES[1])
+    assert meeting.set_translation_target("uk") and meeting.translation_target == "uk"
+    assert events.of("translation") == [{"index": 1, "speaker": "them", "source": LINES[1], "text": "",
+                                         "language": "ru", "failed": True}]
+    engine.translation_hold.set()
+    say(meeting, clock, "them", LINES[2])
+    assert wait_for(lambda: len(events.of("translation")) == 3)
+    done = {t["index"]: t for t in events.of("translation") if not t.get("failed")}
+    assert (done[0]["language"], done[2]["language"]) == ("ru", "uk")
+    prompts_sent = [text for s in engine.sessions if s.role == "filter" for text in s.sent]
+    assert "natural spoken Russian" in prompts_sent[0] and "natural spoken Ukrainian" in prompts_sent[-1]
+    assert not meeting.set_translation_target("de") and meeting.translation_target == "uk"
+    meeting.finish()
+    assert not meeting.set_translation_target("ru")

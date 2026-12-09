@@ -15,13 +15,22 @@ REASONS = {
 GLOSSARY_KEYS = ("names", "tickets", "terms")
 GENERAL_SOURCE = "general"
 SOURCES = ("log", "code", GENERAL_SOURCE)
-TRANSLATION_LANGUAGES = {"ru": "Russian"}
+TRANSLATION_LANGUAGES = {"ru": "Russian", "uk": "Ukrainian"}
 NOTHING = {"", "-", "—", "–", "none", "n/a"}
 FIELD = re.compile(r"^[\s>*_#`-]*(say|why|source)[\s*_`]*:[\s*_`]*(.*)$", re.I)
 EDGE_MARKS = " \t\"'«»“”*`"
 TRANSCRIPT_LINES = ('- I will send you the transcript of a live call as it builds up. Lines look like "[them 12:03:05] '
                     'text": "me" is the owner, "them" is everyone else. Only the owner sees your answers.')
 ANSWER = "Answer in the language of the conversation, in the SAY/WHY/SOURCE format, with a short, plain SAY."
+NOT_HINT = "Do not use the SAY/WHY/SOURCE format for this answer."
+AGENDA_ITEM = re.compile(r"^[\s>*_#`-]*item[\s*_`#]*(\d+)", re.I)
+AGENDA_FIELD = re.compile(r"^[\s>*_#`-]*(?:\d+[.)]\s*)?(ask|criteria)[\s*_`]*:[\s*_`]*(.*)$", re.I)
+CHECK_FIELD = re.compile(r"^[\s>*_#`-]*(status|answer|follow[\s_-]?up)[\s*_`]*:[\s*_`]*(.*)$", re.I)
+POINT_MARK = re.compile(r"^\s*(?:[-*•]|\d+[.)])\s*")
+MAX_CRITERIA = 3
+ANSWERED, PARTIAL, NOT_YET = "answered", "partial", "not_yet"
+AGENDA_STATUS_WORDS = {"open": "not asked", "current": "not answered yet", "partial": "partly answered",
+                       "answered": "answered", "skipped": "skipped"}
 
 
 def answer_format(sources: str) -> str:
@@ -80,13 +89,19 @@ names: colleagues' names from this session; tickets: ticket keys; terms: classes
 {rules(language_mode, decision_log)}"""
 
 
-def turn(transcript_block: str, reason: str) -> str:
+def with_agenda(text: str, agenda: str) -> str:
+    return f"{agenda}\n\n{text}" if agenda else text
+
+
+def turn(transcript_block: str, reason: str, agenda: str = "") -> str:
     why = REASONS.get(reason, reason)
     body = transcript_block.strip() or "(no new speech)"
-    return f"New transcript since the last message ({why}):\n{body}\n\n{ANSWER}"
+    return f"New transcript since the last message ({why}):\n{body}\n\n{with_agenda(ANSWER, agenda)}"
 
 
-def activated(context_block: str, passive_summary: str) -> str:
+def activated(context_block: str, passive_summary: str, agenda: str = "") -> str:
+    answer = ('Answer in the language of the conversation, in the SAY/WHY/SOURCE format ("SAY: -" if the owner does '
+              'not need to say anything yet).')
     return f"""You are now following the call live: the owner's name or topic came up, the owner started talking, or the owner switched you on.
 
 Summary of the earlier part of the call:
@@ -95,10 +110,11 @@ Summary of the earlier part of the call:
 The last minutes, verbatim:
 {context_block.strip() or "(no speech yet)"}
 
-Answer in the language of the conversation, in the SAY/WHY/SOURCE format ("SAY: -" if the owner does not need to say anything yet)."""
+{with_agenda(answer, agenda)}"""
 
 
-def manual(note: str, images: int, transcript_block: str, passive_summary: str = "", general: bool = False) -> str:
+def manual(note: str, images: int, transcript_block: str, passive_summary: str = "", general: bool = False,
+           agenda: str = "") -> str:
     shots = f"{images} screenshot{'' if images == 1 else 's'}"
     attached = (f" and attached {shots} from the call to this message (for example a shared screen with a diff or "
                 "code)" if images else "")
@@ -118,7 +134,7 @@ For each screenshot: first read what is visible: the file name, the function, th
 The owner's note:
 {note.strip() or "(no text, see the screenshots)"}
 {reading if images else ""}
-{ANSWER}"""
+{with_agenda(ANSWER, agenda)}"""
 
 
 def passive_summary(text: str) -> str:
@@ -140,8 +156,21 @@ def filter_passed(answer: str) -> bool:
     return not answer.strip().strip(EDGE_MARKS).upper().startswith("NO")
 
 
-def summary(transcript_block: str = "") -> str:
-    return f"""The call is over. Do not use the SAY/WHY/SOURCE format for this answer. Write the meeting summary for the owner in Markdown, in the language of the call, with exactly these sections:
+def agenda_lines(items: list[dict] | tuple) -> str:
+    lines = []
+    for item in items:
+        status = AGENDA_STATUS_WORDS.get(item["status"], item["status"])
+        answer = f": {item['answer']}" if item.get("answer") else ""
+        lines.append(f"- {item['text']} ({status}{answer})")
+    return "\n".join(lines)
+
+
+def summary(transcript_block: str = "", agenda: list[dict] | tuple = ()) -> str:
+    section = f"""## Agenda
+The owner's own questions for this call, each on one line in its original wording, with its status and what the others answered. Start from these captured answers and add what the transcript says:
+{agenda_lines(agenda)}
+""" if agenda else ""
+    return f"""The call is over. {NOT_HINT} Write the meeting summary for the owner in Markdown, in the language of the call, with exactly these sections:
 ## Decisions
 What was decided and who decided it.
 ## What to change
@@ -151,18 +180,114 @@ What the owner promised, to whom, and by when if it was said.
 ## Open questions
 ## Quotes on disputed points
 Verbatim quotes from the transcript, with speaker and time.
-Use only what was said in the call and what you checked; write "-" under an empty section. Read only; change nothing.
+{section}Use only what was said in the call and what you checked; write "-" under an empty section. Read only; change nothing.
 
 The full transcript of the call, verbatim:
 {transcript_block.strip() or "(no speech)"}"""
 
 
-def hard(transcript_block: str, general: bool = False) -> str:
+def hard(transcript_block: str, general: bool = False, agenda: str = "") -> str:
     check = ("Think it through before you answer and say plainly what you are not sure about." if general else
              "Check the decision log and the code before you answer.")
-    return f"""The owner wants a more careful answer to this part of the call. {check} Same rules, same SAY/WHY/SOURCE format.
+    text = f"""The owner wants a more careful answer to this part of the call. {check} Same rules, same SAY/WHY/SOURCE format.
 
 {transcript_block.strip() or "(no new speech)"}"""
+    return f"{text}\n\n{agenda}" if agenda else text
+
+
+def agenda_status(current: str, follow_up: str, waiting: list[str] | tuple) -> str:
+    if not current and not waiting:
+        return ""
+    lines = ["The owner also has their own questions for this call. When the others have finished and nothing else "
+             "needs an answer, SAY can be the next of these questions; do not force it."]
+    if current:
+        lines.append(f"- to ask now: {current}" + (f" (follow-up: {follow_up})" if follow_up else ""))
+    if waiting:
+        lines.append("- still open: " + "; ".join(waiting))
+    return "\n".join(lines)
+
+
+def agenda_prepare(questions: list[str] | tuple, language_mode: str, general: bool = False) -> str:
+    language = "English" if language_mode == "en" else "the language the owner wrote the question in"
+    source = ("Use general knowledge." if general else
+              "Use what you know from this session, the task and the code to make each question concrete; use only "
+              "the read tools.")
+    numbered = "\n".join(f"{number}. {text}" for number, text in enumerate(questions, 1))
+    return f"""Before the call the owner wrote down questions they want to ask the others. {NOT_HINT} {source}
+
+For each question write how the owner can ask it out loud, and what a complete answer must contain. Reply in exactly this format, one block per question, in the same order, and nothing else:
+ITEM 1
+ASK: <the question as the owner can say it: one or two short spoken sentences in {language}; plain words, names, tickets and code identifiers exact>
+CRITERIA: <1 to 3 short points a complete answer must contain, separated by ";"; only what the question itself asks for, nothing extra>
+
+The owner's questions:
+{numbered}"""
+
+
+def points(text: str) -> list[str]:
+    return [point for point in (clean(POINT_MARK.sub("", part)) for part in text.split(";")) if point]
+
+
+def parse_agenda(text: str, count: int) -> list[tuple[str, list[str]]]:
+    asks = [""] * count
+    criteria: list[list[str]] = [[] for _ in range(count)]
+    index, field = -1, None
+    for line in (text or "").splitlines():
+        marker = AGENDA_ITEM.match(line)
+        match = AGENDA_FIELD.match(line)
+        if marker and not match:
+            index, field = int(marker[1]) - 1, None
+            continue
+        if match:
+            field, value = match[1].lower(), match[2]
+            if field == "ask" and (index < 0 or (index < count and asks[index])):
+                index += 1
+        elif not line.strip() or field is None:
+            field = None
+            continue
+        else:
+            value = line
+        if not 0 <= index < count:
+            continue
+        if field == "ask":
+            asks[index] = clean(f"{asks[index]} {value}")
+        else:
+            criteria[index] += points(value)
+    return [(ask if ask.lower() not in NOTHING else "", found[:MAX_CRITERIA]) for ask, found in zip(asks, criteria)]
+
+
+def agenda_check(question: str, ask: str, criteria: list[str] | tuple, transcript_block: str,
+                 earlier: str = "") -> str:
+    needed = "; ".join(criteria) or "what the question asks"
+    asked = f"\nThe owner asked it as: {ask}" if ask and ask != question else ""
+    before = f"\nAn earlier check found only part of the answer: {earlier}" if earlier else ""
+    return f"""You check whether the others in a live call have answered one of the owner's questions. Lines look like "[them 12:03:05] text": "me" is the owner, "them" is everyone else.
+
+The owner's question: {question}{asked}
+A good answer covers: {needed}{before}
+
+The call since the question was asked:
+{transcript_block.strip() or "(no speech)"}
+
+Reply in exactly this format and nothing else, in the language the others speak in the transcript above:
+STATUS: answered | partial | not_yet
+ANSWER: <one line: what they answered; "-" if nothing yet>
+FOLLOW_UP: <only for partial: one short question the owner can ask to get the missing part; otherwise ->
+answered: the answer basically covers the question, even if a minor detail is missing. partial: an important part of what the question asks is still missing, or the answer stayed vague. not_yet: they have not answered it yet."""
+
+
+def parse_check(text: str) -> tuple[str, str, str]:
+    found: dict[str, str] = {}
+    for line in (text or "").splitlines():
+        match = CHECK_FIELD.match(line)
+        if match:
+            key = "follow_up" if match[1].lower().startswith("follow") else match[1].lower()
+            found.setdefault(key, clean(match[2]))
+    words = re.findall(r"[a-z]+", found.get("status", "").lower())
+    status = {"answered": ANSWERED, "partial": PARTIAL, "partially": PARTIAL}.get(words[0] if words else "", NOT_YET)
+    answer, follow_up = (found.get(key, "") for key in ("answer", "follow_up"))
+    return (status, "" if answer.lower() in NOTHING else answer,
+            "" if follow_up.lower() in NOTHING or status != PARTIAL else follow_up)
 
 
 def translate(text: str, target: str) -> str:

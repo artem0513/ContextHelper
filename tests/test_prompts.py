@@ -163,7 +163,19 @@ def test_translate_prompt_keeps_names_and_asks_for_the_translation_only():
                  "Do not answer", "translation only"):
         assert part in text
     assert text.endswith("\n\nWe ship PROJ-142 on Friday")
+    assert "natural spoken Ukrainian" in prompts.translate("x", "uk")
     assert "natural spoken de" in prompts.translate("x", "de")
+
+
+def test_hint_prompts_carry_the_agenda_status_only_when_there_is_one():
+    note = prompts.agenda_status("When is the freeze?", "And the rollback?", ["Budget"])
+    for text in (prompts.turn("[them] a", "pause", note), prompts.activated("[them] a", "", note),
+                 prompts.manual("why?", 0, "[them] a", agenda=note), prompts.hard("[them] a", agenda=note)):
+        assert "to ask now: When is the freeze? (follow-up: And the rollback?)" in text and "still open: Budget" in text
+    for text in (prompts.turn("[them] a", "pause"), prompts.activated("[them] a", ""), prompts.manual("why?", 0, "a"),
+                 prompts.hard("[them] a")):
+        assert "own questions" not in text
+    assert prompts.turn("a", "pause", note).endswith(prompts.ANSWER)
 
 
 def test_prompts_are_engine_neutral():
@@ -171,6 +183,8 @@ def test_prompts_are_engine_neutral():
              prompts.activated("a", "b"), prompts.passive_summary("a"), prompts.filter_check("a"),
              prompts.summary("a"), prompts.hard("a"), prompts.manual("a", 1, "b", "c"), prompts.general_rules("en"),
              prompts.general_rules("auto"), prompts.hard("a", True), prompts.manual("a", 1, "b", "c", True),
-             prompts.translate("a", "ru")]
+             prompts.translate("a", "ru"), prompts.translate("a", "uk"), prompts.agenda_prepare(["a"], "auto"),
+             prompts.agenda_prepare(["a"], "en", True), prompts.agenda_check("a", "b", ["c"], "d", "e"),
+             prompts.agenda_status("a", "b", ["c"]), prompts.summary("a", [{"text": "a", "status": "open"}])]
     for text in texts:
         assert not re.search(r"cl" r"aude|co" r"dex|op" r"us|son" r"net|hai" r"ku|--\w", text, re.I)
