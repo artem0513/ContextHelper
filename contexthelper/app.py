@@ -71,7 +71,7 @@ def self_test(settings_path: Path | None, engine_name: str | None) -> int:
         engine = ENGINES[engine_name](models=settings.models(engine_name))
         window = MainWindow(settings, EventBus(), engine, None, "self-test")
         deadline = time.monotonic() + SELF_TEST_WAIT_S
-        while not window.setup.refresh.isEnabled() and time.monotonic() < deadline:
+        while window.start_view.loading and time.monotonic() < deadline:
             app.processEvents()
             time.sleep(SELF_TEST_STEP_S)
         window.close()

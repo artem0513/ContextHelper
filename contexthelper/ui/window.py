@@ -1,21 +1,28 @@
+from dataclasses import dataclass
+from pathlib import Path
 from typing import Callable
 
-from PySide6.QtCore import Qt, QTimer, Signal
-from PySide6.QtGui import QFont, QGuiApplication, QKeySequence, QShortcut
-from PySide6.QtWidgets import (QApplication, QCheckBox, QFrame, QMainWindow, QMessageBox, QScrollArea,
-                               QSizePolicy, QSystemTrayIcon, QTabWidget, QTextBrowser, QVBoxLayout, QWidget)
+from PySide6.QtCore import QPoint, QStandardPaths, Qt, QTimer, QUrl, Signal
+from PySide6.QtGui import QDesktopServices, QGuiApplication, QKeySequence, QShortcut
+from PySide6.QtWidgets import (QApplication, QDialog, QFileDialog, QMainWindow, QMessageBox, QStackedWidget,
+                               QSystemTrayIcon, QWidget)
 
 from contexthelper.audio_source import AudioSource, FileAudioSource, SystemAudioSource
 from contexthelper.config import Settings
-from contexthelper.engine.base import AgentEngine
+from contexthelper.engine.base import AgentEngine, SessionInfo
 from contexthelper.events import Event, EventBus
-from contexthelper.meeting import Meeting
+from contexthelper.meeting import BAD_FILENAME, Meeting
 from contexthelper.stt.base import Recognizer
 from contexthelper.triggers import ASKED
-from contexthelper.ui.card import HOTKEY_ACTIONS, MeetingCard, dim, plain_label, scaled, themed
+from contexthelper.ui import theme
+from contexthelper.ui.background import Background
+from contexthelper.ui.dialogs import BriefDialog, ConfirmDialog
 from contexthelper.ui.hotkeys import GlobalHotkeys, key_sequence
 from contexthelper.ui.icon import app_icon
-from contexthelper.ui.setup import START_TIP, SetupView
+from contexthelper.ui.live import HOTKEY_ACTIONS, NORMAL, SOURCE_LABELS, LiveView, limit_text
+from contexthelper.ui.mini import MiniPrompter
+from contexthelper.ui.start import NO_SESSION, StartView
+from contexthelper.ui.summary import SummaryView
 from contexthelper.version import VERSION
 
 try:
@@ -24,16 +31,30 @@ except ImportError:
     winsound = None
 
 APP_NAME = "ContextHelper"
-MEETING_COLORS = ("#4c8bf5", "#e8710a", "#12a4b8", "#9334e6", "#d01884", "#188038")
-ACTION_LABELS = {"ask_now": "ask", "toggle_active": "active/passive", "ask_hard": "strong model",
-                 "not_for_me": "not for me"}
-NOTICE_COLORS = ("#fff1b8", "#4a3d00")
-BANNER_COLOR = "#c62828"
-BANNER_SCALE = 1.2
-WINDOW_SIZE = (600, 720)
+WINDOW_SIZE = (820, 720)
+MIN_SIZE = (640, 560)
 NOTIFY_MS = 10000
-MESSAGE_MS = 4000
+ACTION_LABELS = {"ask_now": "answer", "toggle_active": "passive/active", "ask_hard": "strong model",
+                 "not_for_me": "not for me"}
 GLOBAL_ONLY_ON_WINDOWS = "global hotkeys work only on Windows"
+COPY_KEY = "Ctrl+Shift+C"
+MINI_KEY = "Ctrl+Shift+M"
+TRANSCRIPT_SUFFIX = "-transcript.md"
+TRANSCRIPT_FILTER = "Markdown (*.md);;Text files (*.txt);;All files (*)"
+START_OVER_TITLE = "Start over?"
+START_OVER_TEXT = "This deletes the current transcript and starts a new assistant {what}. The same settings are used."
+START_OVER_FORK = {False: "fork", True: "session"}
+NO_MEETING = "No meeting is running"
+
+
+@dataclass
+class Choices:
+    general: bool
+    session: SessionInfo | None
+    name: str
+    role: str
+    wav: tuple[Path | None, Path | None] | None
+    prepare: bool
 
 
 def beep() -> None:
@@ -43,44 +64,12 @@ def beep() -> None:
         QApplication.beep()
 
 
-class Banner(QFrame):
-    clicked = Signal()
+def key_name(text: str) -> str:
+    return key_sequence(text).toString(QKeySequence.SequenceFormat.NativeText)
 
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self.setObjectName("banner")
-        self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setToolTip("Bring the window forward and show the line")
-        self.full_line = ""
-        self.title = plain_label()
-        scaled(self.title, BANNER_SCALE, QFont.Weight.Bold)
-        self.line = plain_label(wrap=False)
-        self.line.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-        scaled(self.line, BANNER_SCALE)
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(12, 8, 12, 8)
-        layout.setSpacing(2)
-        layout.addWidget(self.title)
-        layout.addWidget(self.line)
-        self.setStyleSheet(f"QFrame#banner {{ background: {BANNER_COLOR}; border-radius: 8px; }} "
-                           "QFrame#banner QLabel { color: white; }")
 
-    def show_line(self, text: str) -> None:
-        self.full_line = text
-        self.elide()
-
-    def elide(self) -> None:
-        self.line.setText(self.line.fontMetrics().elidedText(self.full_line, Qt.TextElideMode.ElideRight,
-                                                             self.line.width()))
-
-    def resizeEvent(self, event) -> None:
-        super().resizeEvent(event)
-        self.elide()
-
-    def mouseReleaseEvent(self, event) -> None:
-        if self.rect().contains(event.position().toPoint()):
-            self.clicked.emit()
-        super().mouseReleaseEvent(event)
+def transcript_name(meeting_name: str) -> str:
+    return (BAD_FILENAME.sub("_", meeting_name).strip(" ._") or "meeting") + TRANSCRIPT_SUFFIX
 
 
 class MainWindow(QMainWindow):
@@ -90,106 +79,91 @@ class MainWindow(QMainWindow):
                  recognizer_error: str | None = None,
                  open_settings: Callable[[QWidget], tuple[Recognizer | None, str | None] | None] | None = None):
         super().__init__()
+        theme.ensure()
         self.settings = settings
         self.bus = bus
         self.engine = engine
         self.open_settings = open_settings
-        self.cards: list[MeetingCard] = []
-        self.created = 0
+        self.recognizer: Recognizer | None = None
+        self.problem = ""
+        self.live: LiveView | None = None
+        self.choices: Choices | None = None
         self.closing = False
-        self.alert_card: MeetingCard | None = None
+        self.restarting = False
         self.shortcuts: list[QShortcut] = []
+        self.keys: dict[str, str] = {}
+        self.keys_text = ""
+        self.keys_tip = ""
         self.setWindowTitle(f"{APP_NAME} {VERSION}")
         self.setWindowIcon(app_icon())
         self.resize(*WINDOW_SIZE)
 
-        self.notice = plain_label()
-        self.banner = Banner()
-        self.banner.clicked.connect(self.answer_alert)
-        self.banner.hide()
+        self.start_view = StartView(settings, engine)
+        self.start_view.begin.connect(self.begin)
+        self.start_view.settings_clicked.connect(self.edit_settings)
+        self.start_view.settings_button.setVisible(open_settings is not None)
+        self.summary_view = SummaryView()
+        self.summary_view.copy_summary.connect(self.copy_summary)
+        self.summary_view.copy_transcript.connect(self.copy_transcript)
+        self.summary_view.save_transcript.connect(self.save_transcript)
+        self.summary_view.open_folder.connect(self.open_folder)
+        self.summary_view.new_meeting.connect(self.new_meeting)
+        self.stack = QStackedWidget()
+        self.stack.setObjectName("screens")
+        self.stack.addWidget(self.start_view)
+        self.stack.addWidget(self.summary_view)
+        self.stack.setMinimumWidth(MIN_SIZE[0])
+        self.start_view.setMinimumHeight(MIN_SIZE[1])
+        self.setCentralWidget(self.stack)
+        self.summary_meeting: Meeting | None = None
 
-        self.setup = SetupView(settings, engine)
-        self.setup.prepare_clicked.connect(self.prepare)
-        self.setup.start_clicked.connect(self.start)
-        self.setup.finish_clicked.connect(self.finish)
-        self.setup.settings_clicked.connect(self.edit_settings)
-        self.setup.settings_button.setVisible(open_settings is not None)
-        self.set_recognizer(recognizer, recognizer_error)
-
-        self.placeholder = plain_label("No meeting yet. Pick a working session in Setup, then press Prepare or Start.")
-        dim(self.placeholder, True)
-        cards_page = QWidget()
-        self.cards_layout = QVBoxLayout(cards_page)
-        self.cards_layout.setContentsMargins(0, 4, 0, 0)
-        self.cards_layout.addWidget(self.placeholder)
-        self.cards_layout.addStretch(1)
-        self.cards_scroll = QScrollArea()
-        self.cards_scroll.setWidgetResizable(True)
-        self.cards_scroll.setFrameShape(QFrame.Shape.NoFrame)
-        self.cards_scroll.setWidget(cards_page)
-
-        self.brief_path = plain_label()
-        self.brief_path.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        dim(self.brief_path, True)
-        self.brief = QTextBrowser()
-        self.brief.setOpenExternalLinks(False)
-        self.brief.setOpenLinks(False)
-        self.brief.setPlaceholderText("Press Prepare in Setup to get a short brief from the working session.")
-        self.brief_page = QWidget()
-        brief_layout = QVBoxLayout(self.brief_page)
-        brief_layout.addWidget(self.brief_path)
-        brief_layout.addWidget(self.brief, 1)
-
-        self.tabs = QTabWidget()
-        self.tabs.addTab(self.setup, "Setup")
-        self.tabs.addTab(self.cards_scroll, "Meeting")
-        self.tabs.addTab(self.brief_page, "Brief")
-        central = QWidget()
-        layout = QVBoxLayout(central)
-        layout.setContentsMargins(8, 8, 8, 4)
-        layout.addWidget(self.notice)
-        layout.addWidget(self.banner)
-        layout.addWidget(self.tabs, 1)
-        self.setCentralWidget(central)
-
-        self.hotkey_label = plain_label(wrap=False)
-        self.hotkey_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-        self.statusBar().addWidget(self.hotkey_label, 1)
-        self.on_top = QCheckBox("Always on top")
-        self.on_top.toggled.connect(self.set_on_top)
-        self.statusBar().addPermanentWidget(self.on_top)
+        self.mini = MiniPrompter()
+        self.mini.open_main.connect(self.answer_alert)
+        self.mini.moved.connect(lambda point: self.remember(mini=[point.x(), point.y()]))
+        self.mini.closed.connect(lambda: self.live is not None and self.live.mini.setChecked(False))
 
         self.tray = None
         if QSystemTrayIcon.isSystemTrayAvailable():
             self.tray = QSystemTrayIcon(self.windowIcon(), self)
             self.tray.setToolTip(APP_NAME)
             self.tray.messageClicked.connect(self.answer_alert)
-            self.tray.activated.connect(self.tray_activated)
+            self.tray.activated.connect(lambda reason: self.bring_forward())
             self.tray.show()
 
         self.hotkeys = GlobalHotkeys()
         QApplication.instance().installNativeEventFilter(self.hotkeys)
         self.register_hotkeys()
+        for keys, action in ((COPY_KEY, self.copy_transcript), (MINI_KEY, self.toggle_mini)):
+            shortcut = QShortcut(QKeySequence(keys), self)
+            shortcut.activated.connect(action)
+        self.set_recognizer(recognizer, recognizer_error)
         self.events.connect(self.on_event, Qt.ConnectionType.QueuedConnection)
         bus.subscribe(self.events.emit)
-        QGuiApplication.styleHints().colorSchemeChanged.connect(self.scheme_changed)
-        self.restyle()
-        self.update_setup()
-        self.setup.load_sessions()
+        QGuiApplication.styleHints().colorSchemeChanged.connect(lambda scheme: QTimer.singleShot(0, self.restyle))
+        self.start_view.restore(settings.ui_state)
+        self.start_view.load_sessions()
+        self.start_view.tree.setFocus()
+
+    @property
+    def meeting(self) -> Meeting | None:
+        return self.live.meeting if self.live is not None else None
+
+    def running(self) -> bool:
+        return self.live is not None and not self.live.closed
 
     def set_recognizer(self, recognizer: Recognizer | None, problem: str | None) -> None:
         self.recognizer = recognizer
-        self.notice.setText(f"Speech recognition is off: {problem}. Prepare works; Start needs the key: add it with "
-                            "Settings… in the Setup tab." if problem else "")
-        self.notice.setVisible(bool(problem))
-        self.setup.start.setToolTip(START_TIP if recognizer else
-                                    "Speech recognition is off; see the message at the top")
+        self.problem = problem or ""
+        self.start_view.set_recognizer_problem(problem)
+        if self.live is not None:
+            self.live.set_recognizer(problem)
 
     def edit_settings(self) -> None:
+        if self.open_settings is None:
+            return
         result = self.open_settings(self)
         if result is not None:
             self.set_recognizer(*result)
-            self.update_setup()
 
     def register_hotkeys(self) -> None:
         working, problems = [], []
@@ -209,70 +183,61 @@ class MainWindow(QMainWindow):
             shortcut.activated.connect(lambda a=action: self.on_hotkey(a))
             self.shortcuts.append(shortcut)
             problem = self.hotkeys.register(text, lambda a=action: self.on_hotkey(a)) if is_global else None
-            name = text if is_global else sequence.toString(QKeySequence.SequenceFormat.NativeText)
+            name = sequence.toString(QKeySequence.SequenceFormat.NativeText)
             if problem:
                 problems.append(problem)
             else:
+                self.keys[action] = name
                 working.append(f"{name} {ACTION_LABELS[action]}")
+        self.keys["mini"] = QKeySequence(MINI_KEY).toString(QKeySequence.SequenceFormat.NativeText)
         title = "Hotkeys: " if is_global else "Shortcuts in this window: "
         parts = ([title + ", ".join(working)] if working else []) + (
             ["not set: " + "; ".join(problems)] if problems else []) + ([] if is_global else [GLOBAL_ONLY_ON_WINDOWS])
-        self.hotkey_label.setText(" · ".join(parts))
-        self.hotkey_label.setToolTip("\n".join(parts))
+        self.keys_text = " · ".join(parts)
+        self.keys_tip = "\n".join(parts)
+        if problems:
+            self.start_view.message.show_message("warning", "Some hotkeys are not set: " + "; ".join(problems) +
+                                                 ". The buttons still work.")
 
     def on_hotkey(self, action: str) -> None:
-        card = self.current_card()
-        if card is None or card.closed:
-            self.statusBar().showMessage("No meeting is running", MESSAGE_MS)
+        if not self.running() or self.live.finishing:
+            self.say(NO_MEETING)
             return
-        card.run(action)
+        self.live.run(action)
+
+    def say(self, text: str) -> None:
+        if self.live is not None and self.stack.currentWidget() is self.live:
+            self.live.show_status(text)
+        else:
+            self.start_view.say(text)
 
     def on_event(self, event: Event) -> None:
-        owner = None
-        for card in self.cards:
-            if card.handle(event):
-                owner = card
-                break
-        if owner is None:
+        live = self.live
+        if live is None or not live.handle(event):
             return
         if event.kind == "alert" and event.data.get("level") == ASKED:
-            self.asked(owner, event.data.get("topic", ""))
-        elif event.kind == "brief":
-            self.show_brief(event.data)
-        self.update_banner()
+            self.asked(event.data.get("topic", ""))
+        elif event.kind == "usage":
+            self.start_view.set_limit(limit_text(event.data))
+        self.update_mini()
 
-    def asked(self, card: MeetingCard, topic: str) -> None:
-        self.alert_card = card
+    def asked(self, topic: str) -> None:
         if self.settings.sound:
             beep()
-        self.notify(f"{card.meeting.name}: you are being asked" + (f" about {topic}" if topic else ""))
+        name = self.meeting.name if self.meeting else APP_NAME
+        self.notify(f"{name}: you are being asked" + (f" about {topic}" if topic else ""))
         QApplication.alert(self)
 
     def notify(self, text: str) -> None:
         if self.tray is not None:
             self.tray.showMessage(APP_NAME, text, QSystemTrayIcon.MessageIcon.Warning, NOTIFY_MS)
 
-    def update_banner(self) -> None:
-        card = self.alert_card
-        if card is None or card.state != ASKED or card.acknowledged or card.closed:
-            self.banner.hide()
-            return
-        topic = f": {card.topic}" if card.topic else ""
-        self.banner.title.setText(f"You are being asked — {card.meeting.name}{topic}")
-        self.banner.show_line(card.line())
-        self.banner.show()
-
     def answer_alert(self) -> None:
         self.bring_forward()
-        self.tabs.setCurrentWidget(self.cards_scroll)
-        card = self.alert_card
-        if card is not None:
-            self.cards_scroll.ensureWidgetVisible(card)
-            card.acknowledge()
-        self.update_banner()
-
-    def tray_activated(self, reason) -> None:
-        self.bring_forward()
+        if self.live is not None and not self.live.closed:
+            self.stack.setCurrentWidget(self.live)
+            self.live.acknowledge()
+        self.update_mini()
 
     def bring_forward(self) -> None:
         if self.isMinimized():
@@ -281,59 +246,19 @@ class MainWindow(QMainWindow):
         self.raise_()
         self.activateWindow()
 
-    def show_brief(self, data: dict) -> None:
-        self.brief.setMarkdown(data.get("text", ""))
-        self.brief_path.setText(data.get("path", ""))
-        if self.tabs.currentWidget() is self.setup:
-            self.tabs.setCurrentWidget(self.brief_page)
-
-    def current_card(self) -> MeetingCard | None:
-        return self.cards[-1] if self.cards else None
-
-    def card_changed(self) -> None:
-        self.update_banner()
-        self.update_setup()
-        if self.closing and all(card.closed for card in self.cards):
-            self.close()
-
-    def update_setup(self) -> None:
-        card = self.current_card()
-        can_listen = self.recognizer is not None
-        if card is None or card.closed:
-            self.setup.lock(False)
-            self.setup.set_buttons(True, can_listen, False)
-            return
-        self.setup.lock(True)
-        busy = card.finishing
-        self.setup.set_buttons(not (card.preparing or card.prepared or busy),
-                               can_listen and not card.meeting.listening and not busy, not busy)
-
-    def ensure_card(self) -> MeetingCard | None:
-        card = self.current_card()
-        if card is not None and not card.closed:
-            return card
-        session = self.setup.selected_session()
-        if session is None:
-            self.setup.say("Pick a working session first.")
+    def make_choices(self, prepare: bool) -> Choices | None:
+        view = self.start_view
+        general = view.is_general()
+        session = None if general else view.selected_session()
+        if not general and session is None:
+            view.say(NO_SESSION)
             return None
-        try:
-            source = self.make_source()
-            meeting = Meeting(self.settings, self.bus, self.engine, self.recognizer, source, session,
-                              self.setup.meeting_name(), self.setup.role(), self.settings.language,
-                              color=MEETING_COLORS[self.created % len(MEETING_COLORS)])
-        except (OSError, ValueError, RuntimeError) as error:
-            self.setup.say(str(error))
-            self.statusBar().showMessage(str(error), MESSAGE_MS)
-            return None
-        self.created += 1
-        self.setup.say(f"Meeting folder: {meeting.folder}")
-        return self.add_card(meeting)
+        return Choices(general, session, view.meeting_name(), view.role(), view.wav_files(), prepare and not general)
 
-    def make_source(self) -> AudioSource:
-        files = self.setup.wav_files()
-        if files is None:
+    def make_source(self, wav) -> AudioSource:
+        if wav is None:
             return SystemAudioSource(self.settings.mic_device or None, self.settings.them_device or None)
-        me, them = files
+        me, them = wav
         if me is None and them is None:
             raise ValueError("Pick at least one WAV file (me or them).")
         for path in (me, them):
@@ -341,57 +266,232 @@ class MainWindow(QMainWindow):
                 raise ValueError(f"WAV file not found: {path}")
         return FileAudioSource(me=me, them=them)
 
-    def add_card(self, meeting: Meeting) -> MeetingCard:
-        for old in [card for card in self.cards if card.closed]:
-            self.cards.remove(old)
-            if self.alert_card is old:
-                self.alert_card = None
-            old.hide()
-            old.deleteLater()
-        card = MeetingCard(meeting)
-        card.changed.connect(self.card_changed)
-        self.cards.append(card)
-        self.cards_layout.insertWidget(self.cards_layout.count() - 1, card)
-        self.placeholder.hide()
-        self.brief.clear()
-        self.brief_path.clear()
-        self.update_setup()
-        return card
+    def create_meeting(self, choices: Choices) -> Meeting | None:
+        try:
+            source = self.make_source(choices.wav)
+            return Meeting(self.settings, self.bus, self.engine, self.recognizer, source, choices.session,
+                           choices.name, choices.role, self.settings.language)
+        except (OSError, ValueError, RuntimeError) as error:
+            self.say(str(error))
+            return None
 
-    def prepare(self) -> None:
-        card = self.ensure_card()
-        if card is not None:
-            card.prepare()
-
-    def start(self) -> None:
-        if self.recognizer is None:
-            self.setup.say("Speech recognition is off; see the message at the top.")
+    def begin(self, prepare: bool) -> None:
+        if self.running():
+            self.start_over()
             return
-        card = self.ensure_card()
-        if card is not None:
-            card.start()
-            self.tabs.setCurrentWidget(self.cards_scroll)
+        choices = self.make_choices(prepare)
+        if choices is None:
+            return
+        self.start_view.say("")
+        if self.launch(choices):
+            self.remember(**self.start_view.choices())
+
+    def launch(self, choices: Choices) -> bool:
+        meeting = self.create_meeting(choices)
+        if meeting is None:
+            return False
+        self.choices = choices
+        meeting.set_translation(bool(self.settings.ui_state.get("translate")))
+        self.show_live(meeting)
+        if self.recognizer is not None:
+            self.live.start()
+        else:
+            self.live.set_recognizer(self.problem)
+        if choices.prepare:
+            self.live.prepare()
+        return True
+
+    def show_live(self, meeting: Meeting) -> LiveView:
+        self.drop_live()
+        live = LiveView(meeting, self.keys)
+        live.set_keys_text(self.keys_text, self.keys_tip)
+        live.changed.connect(self.update_mini)
+        live.finishing_started.connect(self.show_waiting)
+        live.finished.connect(self.finished)
+        live.copy_transcript.connect(self.copy_transcript)
+        live.save_transcript.connect(self.save_transcript)
+        live.mini_clicked.connect(self.toggle_mini)
+        live.action_clicked.connect(self.live_action)
+        live.translate.toggled.connect(lambda on: self.remember(translate=on))
+        live.on_top_action.setChecked(bool(self.windowFlags() & Qt.WindowType.WindowStaysOnTopHint))
+        self.live = live
+        self.stack.addWidget(live)
+        self.stack.setCurrentWidget(live)
+        live.setFocus()
+        self.update_mini()
+        return live
+
+    def drop_live(self) -> None:
+        old, self.live = self.live, None
+        if old is not None:
+            self.stack.removeWidget(old)
+            old.deleteLater()
+
+    def live_action(self, name: str) -> None:
+        actions = {"brief": self.show_brief, "start_over": self.start_over, "folder": self.open_folder,
+                   "on_top": lambda: self.set_on_top(self.live.on_top_action.isChecked()),
+                   "settings": self.edit_settings}
+        actions[name]()
+
+    def show_brief(self) -> None:
+        if self.live is None or self.live.brief is None:
+            return
+        BriefDialog(self, self.live.meeting.name, self.live.brief.get("text", ""), self.live.brief.get("path", "")).exec()
+
+    def confirm_start_over(self) -> bool:
+        general = self.meeting.is_general if self.meeting else False
+        dialog = ConfirmDialog(self, START_OVER_TITLE, START_OVER_TEXT.format(what=START_OVER_FORK[general]),
+                               "Start over")
+        return dialog.exec() == QDialog.DialogCode.Accepted
+
+    def start_over(self) -> None:
+        live = self.live
+        if live is None or live.closed or live.finishing or self.restarting or self.choices is None:
+            return
+        if not self.confirm_start_over():
+            return
+        self.restarting = True
+        live.set_controls(False)
+        live.show_status("starting over…")
+        meeting = live.meeting
+        Background(self, meeting.discard, lambda ok, error: self.discarded(meeting, ok, error))
+
+    def discarded(self, meeting: Meeting, ok, error) -> None:
+        self.restarting = False
+        if self.live is None or self.live.meeting is not meeting:
+            return
+        if error is not None or not ok:
+            self.live.show_error(f"meeting: could not delete the old meeting folder"
+                                 f"{f' ({error})' if error else ''}; a new meeting starts anyway")
+        choices = self.choices
+        if not self.launch(Choices(choices.general, choices.session, choices.name, choices.role, choices.wav,
+                                   not choices.general)):
+            self.new_meeting()
 
     def finish(self) -> None:
-        card = self.current_card()
-        if card is not None and not card.closed:
-            card.finish()
+        if self.running():
+            self.live.finish()
+
+    def show_waiting(self) -> None:
+        meeting = self.live.meeting
+        self.summary_meeting = meeting
+        self.summary_view.set_meeting(meeting.name, meeting.transcript.started_at, meeting.is_general)
+        self.summary_view.set_waiting()
+        self.stack.setCurrentWidget(self.summary_view)
+        self.mini.close()
+
+    def finished(self, text, error) -> None:
+        live = self.live
+        if live is None:
+            return
+        self.summary_meeting = live.meeting
+        if text:
+            QGuiApplication.clipboard().setText(text)
+        path = live.summary_path or (str(live.meeting.folder / "summary.md") if text else "")
+        self.summary_view.set_summary(text, path, f"{error}" if error is not None else "")
+        self.stack.setCurrentWidget(self.summary_view)
+        self.mini.close()
+        if self.closing:
+            self.close()
+
+    def new_meeting(self) -> None:
+        self.drop_live()
+        self.summary_meeting = None
+        self.stack.setCurrentWidget(self.start_view)
+        self.start_view.tree.setFocus()
+
+    def current_meeting(self) -> Meeting | None:
+        return self.meeting or self.summary_meeting
+
+    def copy_summary(self) -> None:
+        if self.summary_view.text:
+            QGuiApplication.clipboard().setText(self.summary_view.text)
+            self.summary_view.banner.show_message("success", "Summary copied.")
+
+    def copy_transcript(self) -> None:
+        meeting = self.current_meeting()
+        if meeting is None:
+            self.say(NO_MEETING)
+            return
+        QGuiApplication.clipboard().setText(meeting.transcript_text())
+        self.confirm("Transcript copied.")
+
+    def confirm(self, text: str) -> None:
+        if self.stack.currentWidget() is self.summary_view:
+            self.summary_view.banner.show_message("success", text)
+        elif self.live is not None:
+            self.live.show_status(text)
+
+    def save_transcript(self) -> None:
+        meeting = self.current_meeting()
+        if meeting is None:
+            return
+        folder = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.DocumentsLocation) or str(Path.home())
+        start = str(Path(self.settings.ui_state.get("save_dir") or folder) / transcript_name(meeting.name))
+        path, _ = QFileDialog.getSaveFileName(self, "Save transcript", start, TRANSCRIPT_FILTER)
+        if not path:
+            return
+        try:
+            Path(path).write_text(meeting.transcript_text() + "\n", encoding="utf-8")
+        except OSError as error:
+            if self.stack.currentWidget() is self.summary_view:
+                self.summary_view.banner.show_message("danger", f"Could not save the transcript: {error}")
+            elif self.live is not None:
+                self.live.show_error(f"Could not save the transcript: {error}")
+            return
+        self.remember(save_dir=str(Path(path).parent))
+        self.confirm(f"Transcript saved to {path}")
+
+    def open_folder(self) -> None:
+        meeting = self.current_meeting()
+        if meeting is not None:
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(meeting.folder)))
+
+    def toggle_mini(self) -> None:
+        if self.mini.isVisible():
+            self.mini.close()
+            return
+        if not self.running():
+            self.say(NO_MEETING)
+            return
+        saved = self.settings.ui_state.get("mini")
+        point = QPoint(*saved) if isinstance(saved, list) and len(saved) == 2 and all(
+            isinstance(value, int) for value in saved) else None
+        self.mini.place(point)
+        self.mini.show()
+        self.update_mini()
+
+    def update_mini(self) -> None:
+        live = self.live
+        if live is None:
+            return
+        line = live.line()
+        muted = not line or live.busy
+        text = line or live.hero.line.text
+        source = SOURCE_LABELS.get(live.source, "") if live.say else ""
+        state = NORMAL if live.acknowledged else live.state
+        self.mini.show_line(text, source, state, live.meeting.listening, muted)
+        live.mini.setChecked(self.mini.isVisible())
 
     def set_on_top(self, on: bool) -> None:
         self.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, on)
         self.show()
 
-    def scheme_changed(self, scheme) -> None:
-        QTimer.singleShot(0, self.restyle)
+    def remember(self, **values) -> None:
+        self.settings.ui_state.update(values)
+        try:
+            self.settings.save_fields("ui_state")
+        except (OSError, ValueError):
+            return
 
     def restyle(self) -> None:
-        self.notice.setStyleSheet(f"background: {themed(NOTICE_COLORS)}; border-radius: 6px; padding: 6px 8px;")
-        for card in self.cards:
-            card.restyle()
+        theme.apply()
+        if self.live is not None:
+            self.live.restyle()
+            self.live.set_translation_shown(self.live.translate.isChecked())
 
     def closeEvent(self, event) -> None:
-        running = [card for card in self.cards if not card.closed]
-        if running and not self.closing:
+        if self.running() and not self.closing:
             answer = QMessageBox.question(
                 self, APP_NAME, "A meeting is still running. Finish it and write the summary before closing?",
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No | QMessageBox.StandardButton.Cancel,
@@ -401,15 +501,14 @@ class MainWindow(QMainWindow):
                 return
             if answer == QMessageBox.StandardButton.Yes:
                 self.closing = True
-                for card in running:
-                    card.finish()
+                self.live.finish()
                 event.ignore()
                 return
-            for card in running:
-                card.meeting.stop()
-        if self.closing and running:
+            self.live.meeting.stop()
+        if self.closing and self.running():
             event.ignore()
             return
+        self.mini.close()
         self.hotkeys.unregister_all()
         QApplication.instance().removeNativeEventFilter(self.hotkeys)
         if self.tray is not None:

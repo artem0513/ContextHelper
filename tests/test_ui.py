@@ -16,7 +16,7 @@ import pytest
 from PySide6.QtCore import QCoreApplication, QPoint, QSize, Qt
 from PySide6.QtGui import QGuiApplication, QImage, QKeySequence
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QAbstractButton, QApplication
+from PySide6.QtWidgets import QAbstractButton, QApplication, QDialog, QFileDialog
 
 from contexthelper import app as app_module
 from contexthelper.audio import write_wav
@@ -27,13 +27,13 @@ from contexthelper.meeting import Meeting
 from contexthelper.transcript import Utterance
 from contexthelper.triggers import ASKED, ATTENTION, Alert
 from contexthelper.ui import window as window_module
-from contexthelper.ui.card import (BACKGROUNDS, FLASH_BACKGROUND, NORMAL, NOTHING, PREPARING, WAITING, MeetingCard,
-                                   themed, usage_text)
 from contexthelper.ui.hotkeys import WM_HOTKEY, GlobalHotkeys
 from contexthelper.ui.icon import CANVAS, app_icon, icon_image
-from contexthelper.ui.setup import (COUNT_ROLE, ENGINE_COLUMN, NO_SESSION, PATH_ROLE, TIME_COLUMN, TITLE_COLUMN,
-                                    SetupView, friendly_time, group_sessions)
-from contexthelper.ui.window import GLOBAL_ONLY_ON_WINDOWS, MainWindow
+from contexthelper.ui.live import (IDLE_LISTENING, NORMAL, NOTHING, THINKING, LiveView, limit_text, usage_chip,
+                                   usage_text)
+from contexthelper.ui.start import (COUNT_ROLE, ENGINE_ROLE, GENERAL, GENERAL_NAME, NO_SESSION, PATH_ROLE,
+                                    PREPARE_TEXT, TIME_ROLE, StartView, friendly_time, group_sessions)
+from contexthelper.ui.window import GLOBAL_ONLY_ON_WINDOWS, MainWindow, transcript_name
 from contexthelper.version import VERSION
 from fakes import SUMMARY, FakeEngine, NullSource, ScriptedRecognizer, session_info, settings, silence
 
@@ -46,8 +46,8 @@ SESSIONS = [SessionInfo("fake", "c2", ARCHIVE, "Старый отчёт", dateti
             SessionInfo("fake", "b1", TOOLS, "Setup screen", datetime(2026, 12, 4, 18, 40)),
             SessionInfo("fake", "a1", BILLING, "PROJ-142 retry policy", datetime(2026, 12, 5, 22, 33)),
             SessionInfo("fake", "c1", ARCHIVE, "Export contacts", datetime(2026, 11, 2, 10, 0))]
-HINT = {"say": "We retry twice because the gateway times out.", "why": "decision log, PROJ-142", "source": "log",
-        "raw": "", "reason": "question"}
+HINT = {"id": 1, "say": "We retry twice because the gateway times out.", "why": "decision log, PROJ-142",
+        "source": "log", "raw": "", "reason": "question"}
 USAGE = {"turns": 3, "input_tokens": 1234, "output_tokens": 312, "cache_read_tokens": 45210,
          "cache_write_tokens": 2105, "cost_usd": 0.42, "limit_kind": "seven_day", "limit_utilization": 0.34,
          "limit_resets_at": "2026-12-05T23:00:00", "limit_status": "allowed"}
@@ -70,225 +70,266 @@ def config(tmp_path, **overrides):
     return settings(tmp_path, **values)
 
 
-def make_meeting(tmp_path, bus=None, engine=None, **overrides):
+def make_meeting(tmp_path, bus=None, engine=None, general=False, **overrides):
     return Meeting(config(tmp_path, **overrides), bus or EventBus(), engine or FakeEngine(), ScriptedRecognizer(),
-                   NullSource(), session_info(tmp_path / "work"), "Sprint review", "review", "en", color="#e8710a")
+                   NullSource(), None if general else session_info(tmp_path / "work"), "Sprint review", "review", "en")
 
 
 def event(meeting, kind, **data):
     return Event(meeting.id, kind, data)
 
 
-def make_window(tmp_path, bus=None, engine=None, recognizer="scripted", problem=None, **overrides):
+def make_window(tmp_path, bus=None, engine=None, recognizer="scripted", problem=None, open_settings=None,
+                **overrides):
     recognizer = ScriptedRecognizer() if recognizer == "scripted" else recognizer
-    window = MainWindow(config(tmp_path, **overrides), bus or EventBus(), engine or FakeEngine(), recognizer, problem)
-    assert pump(lambda: window.setup.refresh.isEnabled())
+    window = MainWindow(config(tmp_path, **overrides), bus or EventBus(), engine or FakeEngine(), recognizer, problem,
+                        open_settings=open_settings)
+    window.make_source = lambda wav: NullSource()
+    assert pump(lambda: not window.start_view.loading)
     return window
 
 
 def picker(tmp_path, sessions):
-    view = SetupView(config(tmp_path), FakeEngine(), now=lambda: NOW)
+    view = StartView(config(tmp_path), FakeEngine(), now=lambda: NOW)
     view.sessions_loaded(sessions, None)
     return view
 
 
-def test_hint_is_shown_big_with_why_and_source_tag(tmp_path):
+def end(window):
+    if window.meeting is not None:
+        window.meeting.discard()
+
+
+def test_hint_is_the_hero_with_why_and_source(tmp_path):
     meeting = make_meeting(tmp_path)
-    card = MeetingCard(meeting)
-    assert card.hint.text() == WAITING and card.tag.isHidden()
-    assert card.handle(event(meeting, "hint", **HINT))
-    assert card.hint.text() == "Say: We retry twice because the gateway times out."
-    assert card.why.text() == "decision log, PROJ-142" and not card.why.isHidden()
-    assert card.tag.text() == "from the log" and not card.tag.isHidden()
-    card.handle(event(meeting, "hint", **{**HINT, "source": "code"}))
-    assert card.tag.text() == "my reading of the code"
-    card.handle(event(meeting, "hint", **{**HINT, "say": "", "why": "small talk", "source": "none"}))
-    assert card.hint.text() == NOTHING and card.tag.isHidden() and card.why.text() == "small talk"
+    live = LiveView(meeting)
+    assert live.hero.line.text == "Not listening. Notes and screenshots still work." and live.hero.footer.isHidden()
+    assert live.handle(event(meeting, "hint", **HINT))
+    assert live.hero.line.text == HINT["say"] and live.hero.line.tone == "text" and live.line() == HINT["say"]
+    assert live.hero.why.full_text == "decision log, PROJ-142" and not live.hero.footer.isHidden()
+    assert live.hero.source.text() == "From the decision log" and not live.hero.source_box.isHidden()
+    live.handle(event(meeting, "hint", **{**HINT, "source": "code"}))
+    assert live.hero.source.text() == "From the code"
+    live.handle(event(meeting, "hint", **{**HINT, "source": "general", "reason": "hard"}))
+    assert live.hero.source.text() == "General knowledge" and not live.hero.reason.isHidden()
+    live.handle(event(meeting, "hint", **{**HINT, "say": "", "why": "small talk", "source": "none"}))
+    assert live.hero.line.text == NOTHING and live.hero.source_box.isHidden() and live.hero.why.full_text == "small talk"
 
 
-def test_streaming_shows_preparing_until_the_hint_arrives(tmp_path):
+def test_streaming_shows_thinking_and_the_line_as_it_comes(tmp_path):
     meeting = make_meeting(tmp_path)
-    card = MeetingCard(meeting)
-    card.handle(event(meeting, "turn_started", chars=500, reason="question"))
-    assert card.busy and card.stream_label.text() == PREPARING and not card.stream_label.isHidden()
-    card.handle(event(meeting, "hint_delta", text="Let me check.\nSAY: We retry tw", reason="question"))
-    card.handle(event(meeting, "hint_delta", text="ice", reason="question"))
-    assert card.stream_label.text() == f"{PREPARING} We retry twice"
-    card.handle(event(meeting, "hint", **HINT))
-    assert not card.busy and card.stream_label.isHidden()
-    card.handle(event(meeting, "turn_started", chars=900, reason="prepare"))
-    assert card.stream_label.text() == "preparing the brief…"
-    card.handle(event(meeting, "brief", path="brief.md", text="## Brief", glossary={}))
-    assert not card.busy and card.stream_label.isHidden()
-    card.handle(event(meeting, "turn_started", chars=100, reason="pause"))
-    card.handle(event(meeting, "error", message="audio (me): device lost"))
-    assert card.busy and card.error.text().endswith("audio (me): device lost") and not card.error.isHidden()
-    card.handle(event(meeting, "error", message="agent: claude exited (code 1)"))
-    assert not card.busy and card.stream_label.isHidden()
-    assert card.hint.text() == "Say: We retry twice because the gateway times out."
+    live = LiveView(meeting)
+    live.handle(event(meeting, "turn_started", chars=500, reason="question"))
+    assert live.busy and live.hero.status.full_text == THINKING and not live.hero.stripe.isHidden()
+    live.handle(event(meeting, "hint_delta", text="Let me check.\nSAY: We retry tw", reason="question"))
+    live.handle(event(meeting, "hint_delta", text="ice", reason="question"))
+    assert live.hero.line.text == "We retry twice" and live.hero.line.tone == "muted"
+    live.handle(event(meeting, "hint", **HINT))
+    assert not live.busy and live.hero.stripe.isHidden() and live.hero.status.full_text == ""
+    live.handle(event(meeting, "turn_started", chars=900, reason="prepare"))
+    assert live.hero.status.full_text == "Preparing the brief…"
+    live.handle(event(meeting, "brief", path="brief.md", text="## Brief", glossary={}))
+    assert not live.busy and live.brief_action.isEnabled()
+    live.handle(event(meeting, "turn_started", chars=100, reason="pause"))
+    live.handle(event(meeting, "error", message="audio (me): device lost"))
+    assert live.busy and not live.notice.isHidden() and live.notice.text.text() == "Audio (me): device lost"
+    live.handle(event(meeting, "error", message="agent: claude exited (code 1)"))
+    assert not live.busy and live.notice.text.text() == "The assistant had a problem: claude exited (code 1)"
+    assert live.notice.button.text() == "Ask again" and live.hero.line.text == HINT["say"]
+    calls = []
+    meeting.ask_now = lambda: calls.append("ask")
+    live.notice.button.click()
+    assert calls == ["ask"] and live.notice.isHidden()
 
 
-def test_attention_turns_the_card_yellow_and_asked_flashes_it_red(tmp_path):
+def test_attention_turns_the_card_amber_and_asked_pulses_it_red(tmp_path):
     meeting = make_meeting(tmp_path)
-    card = MeetingCard(meeting)
-    assert card.state == NORMAL and card.background == themed(BACKGROUNDS[NORMAL])
-    card.handle(event(meeting, "alert", level=ATTENTION, topic="PROJ-142"))
-    assert card.state == ATTENTION and card.background == themed(BACKGROUNDS[ATTENTION])
-    assert card.background in card.styleSheet() and not card.flash_timer.isActive()
-    card.handle(event(meeting, "alert", level=ASKED, topic="PROJ-142"))
-    assert card.state == ASKED and card.flash_timer.isActive()
-    assert card.background == themed(FLASH_BACKGROUND)
-    while card.flash_timer.isActive():
-        card.flash()
-    assert card.background == themed(BACKGROUNDS[ASKED])
-    card.handle(event(meeting, "alert", level=ATTENTION, topic="other"))
-    assert card.state == ASKED and card.topic == "PROJ-142"
+    live = LiveView(meeting)
+    assert live.state == NORMAL and live.hero.property("state") == NORMAL
+    live.handle(event(meeting, "alert", level=ATTENTION, topic="PROJ-142"))
+    assert live.hero.property("state") == ATTENTION and live.hero.topic.text() == "PROJ-142"
+    assert live.hero.topic.property("chip") == "amber" and live.asked.isHidden() and not live.flash_timer.isActive()
+    live.handle(event(meeting, "alert", level=ASKED, topic="PROJ-142"))
+    assert live.hero.property("state") == ASKED and live.flash_timer.isActive() and live.hero.property("pulse")
+    assert not live.asked.isHidden() and live.asked.text.text() == "You are being asked — PROJ-142"
+    while live.flash_timer.isActive():
+        live.flash()
+    assert not live.hero.property("pulse") and live.hero.property("state") == ASKED
+    live.handle(event(meeting, "alert", level=ATTENTION, topic="other"))
+    assert live.state == ASKED and live.topic == "PROJ-142"
 
 
-def test_passive_mode_resets_the_alert_colours(tmp_path):
+def test_passive_mode_resets_the_alert(tmp_path):
     meeting = make_meeting(tmp_path)
-    card = MeetingCard(meeting)
-    card.handle(event(meeting, "mode", mode="active", reason="name"))
-    card.handle(event(meeting, "alert", level=ASKED, topic="Artem"))
-    card.handle(event(meeting, "mode", mode="passive", reason="timeout"))
-    assert card.state == NORMAL and not card.flash_timer.isActive()
-    assert card.background == themed(BACKGROUNDS[NORMAL])
+    live = LiveView(meeting)
+    live.handle(event(meeting, "mode", mode="active", reason="name"))
+    live.handle(event(meeting, "alert", level=ASKED, topic="Artem"))
+    live.handle(event(meeting, "mode", mode="passive", reason="timeout"))
+    assert live.state == NORMAL and not live.flash_timer.isActive() and live.asked.isHidden()
+    assert live.hero.property("state") == NORMAL
 
 
 @pytest.mark.parametrize("acknowledge_first", [False, True])
 def test_alert_resets_after_a_hint_is_shown_and_acknowledged(tmp_path, acknowledge_first):
     meeting = make_meeting(tmp_path)
-    card = MeetingCard(meeting)
-    card.handle(event(meeting, "alert", level=ASKED, topic="PROJ-142"))
+    live = LiveView(meeting)
+    live.handle(event(meeting, "alert", level=ASKED, topic="PROJ-142"))
     if acknowledge_first:
-        card.acknowledge()
-        assert card.state == ASKED
-        card.handle(event(meeting, "hint", **HINT))
+        live.acknowledge()
+        assert live.state == ASKED and live.asked.isHidden()
+        live.handle(event(meeting, "hint", **HINT))
     else:
-        card.handle(event(meeting, "hint", **HINT))
-        assert card.state == ASKED and card.line() == "Say: We retry twice because the gateway times out."
-        card.acknowledge()
-    assert card.state == NORMAL and card.background == themed(BACKGROUNDS[NORMAL])
+        live.handle(event(meeting, "hint", **HINT))
+        assert live.state == ASKED and live.line() == HINT["say"]
+        live.hero.clicked.emit()
+    assert live.state == NORMAL and live.hero.property("state") == NORMAL
 
 
-def test_mode_indicator_and_toggle_text(tmp_path):
+def test_mode_pill_shows_and_switches_the_mode(tmp_path):
     meeting = make_meeting(tmp_path)
-    card = MeetingCard(meeting)
-    assert card.mode_label.text() == "PASSIVE" and card.toggle.text() == "Go active"
-    card.handle(event(meeting, "mode", mode="active", reason="hotkey"))
-    assert card.mode_label.text() == "ACTIVE" and card.toggle.text() == "Go passive"
-    card.handle(event(meeting, "mode", mode="passive", reason="hotkey"))
-    assert card.mode_label.text() == "PASSIVE"
+    calls = []
+    meeting.toggle_active = lambda: calls.append("toggle")
+    live = LiveView(meeting)
+    assert live.mode_pill.text() == "Passive" and not live.mode_pill.isChecked()
+    live.handle(event(meeting, "mode", mode="active", reason="hotkey"))
+    assert live.mode_pill.text() == "Active" and live.mode_pill.isChecked()
+    live.mode_pill.click()
+    assert calls == ["toggle"]
+    live.handle(event(meeting, "mode", mode="passive", reason="hotkey"))
+    assert live.mode_pill.text() == "Passive"
 
 
-def test_usage_text():
+def test_usage_texts():
     now = datetime(2026, 12, 5, 21, 0)
     assert usage_text(USAGE, now) == ("3 turns · in 1.2k / out 312 · cache 45k read / 2.1k written · "
-                                      "seven day limit 34%, resets 23:00")
+                                      "7-day limit 34%, resets 23:00")
     assert usage_text({**USAGE, "limit_resets_at": "2026-12-06T03:00:00"}, now).endswith("resets Sun 03:00")
     assert usage_text({**USAGE, "limit_kind": "five_hour", "limit_utilization": None, "limit_status": "rejected",
-                       "limit_resets_at": None}, now).endswith("five hour limit: rejected")
+                       "limit_resets_at": None}, now).endswith("5-hour limit: rejected")
     assert usage_text({"turns": 1, "input_tokens": 100, "output_tokens": 10, "cache_read_tokens": 1000,
                        "cache_write_tokens": 50, "limit_kind": None}) == "1 turn · in 100 / out 10 · cache 1.0k read / 50 written"
     assert usage_text({"turns": 2, "input_tokens": 2_500_000}).startswith("2 turns · in 2.5M / out 0")
+    assert usage_chip(USAGE) == "3 turns · 7-day limit 34%" and usage_chip({"turns": 1}) == "1 turn"
+    assert limit_text({**USAGE, "limit_kind": "new_kind"}) == "new kind limit 34%" and limit_text({}) == ""
 
 
-def test_usage_event_updates_the_counter(tmp_path):
+def test_usage_event_updates_the_chip(tmp_path):
     meeting = make_meeting(tmp_path)
-    card = MeetingCard(meeting)
-    card.handle(event(meeting, "usage", **USAGE))
-    assert card.usage.text() == usage_text(USAGE)
-    assert "0.42" in card.usage.toolTip()
+    live = LiveView(meeting)
+    assert live.usage_label.text() == "No answers yet"
+    live.handle(event(meeting, "usage", **USAGE))
+    assert live.usage_label.text() == "3 turns · 7-day limit 34%"
+    assert usage_text(USAGE) in live.usage_label.toolTip() and "$0.42" in live.usage_label.toolTip()
 
 
 def test_events_for_another_meeting_are_ignored(tmp_path):
     meeting = make_meeting(tmp_path)
-    card = MeetingCard(meeting)
+    live = LiveView(meeting)
     for kind, data in (("hint", HINT), ("alert", {"level": ASKED, "topic": "x"}), ("mode", {"mode": "active"}),
-                       ("usage", USAGE), ("utterance", {"speaker": "them", "text": "hi", "start": 0, "end": 1}),
-                       ("turn_started", {"chars": 1, "reason": "pause"}), ("error", {"message": "agent: x"})):
-        assert not card.handle(Event("another-meeting", kind, dict(data)))
-    assert card.hint.text() == WAITING and card.state == NORMAL and card.mode_label.text() == "PASSIVE"
-    assert card.usage.text() == "no agent turns yet" and card.transcript.toPlainText() == ""
-    assert not card.busy and card.error.isHidden()
+                       ("usage", USAGE), ("utterance", {"index": 0, "speaker": "them", "text": "hi", "start": 0,
+                                                        "end": 1}),
+                       ("turn_started", {"chars": 1, "reason": "pause"}), ("error", {"message": "agent: x"}),
+                       ("translation", {"index": 0, "speaker": "them", "source": "hi", "text": "привет"})):
+        assert not live.handle(Event("another-meeting", kind, dict(data)))
+    assert live.say == "" and live.state == NORMAL and live.mode_pill.text() == "Passive"
+    assert live.usage_label.text() == "No answers yet" and live.transcript.lines == []
+    assert not live.busy and live.notice.isHidden()
 
 
-def test_utterances_go_to_the_transcript(tmp_path):
+def test_utterances_go_to_the_transcript_as_plain_text(tmp_path):
     meeting = make_meeting(tmp_path)
-    card = MeetingCard(meeting)
-    card.handle(event(meeting, "utterance", speaker="them", text="Why <b>retry</b> twice?", start=3.0, end=5.0))
-    card.handle(event(meeting, "utterance", speaker="me", text="Let me check.", start=6.0, end=7.0))
-    lines = card.transcript.toPlainText().splitlines()
-    assert lines[0].endswith("them Why <b>retry</b> twice?") and lines[1].endswith("me Let me check.")
+    live = LiveView(meeting)
+    assert live.transcript.pages.currentWidget() is live.transcript.empty and not live.transcript.copy.isEnabled()
+    live.handle(event(meeting, "utterance", index=0, speaker="them", text="Why <b>retry</b> twice?", start=3.0, end=5.0))
+    live.handle(event(meeting, "utterance", index=1, speaker="me", text="Let me check.", start=6.0, end=7.0))
+    live.handle(event(meeting, "utterance", index=2, speaker="me (typed)", text="which line?", start=8.0, end=8.0))
+    lines = live.transcript.lines
+    assert [(line.who.text(), line.text.text()) for line in lines] == [
+        ("Them", "Why <b>retry</b> twice?"), ("Me", "Let me check."), ("Me (typed)", "which line?")]
+    assert lines[0].text.textFormat() == Qt.TextFormat.PlainText and lines[0].who.property("tone") == "accent"
+    assert lines[2].text.font().italic() and lines[1].who.property("tone") == "muted"
+    assert live.transcript.count.text() == "3 lines" and live.transcript.copy.isEnabled()
+    assert live.transcript.pages.currentWidget() is live.transcript.scroll
 
 
-def test_buttons_drive_the_meeting(tmp_path):
-    meeting = make_meeting(tmp_path, roles={"fake": {"hard": "big-model"}},
-                           hotkeys={"ask_now": "ctrl+alt+space"})
+def test_collapsed_transcript_shows_the_last_three_lines(tmp_path):
+    meeting = make_meeting(tmp_path)
+    live = LiveView(meeting)
+    live.resize(800, 700)
+    live.show()
+    for number in range(6):
+        live.handle(event(meeting, "utterance", index=number, speaker="them", text=f"line {number}", start=number,
+                          end=number + 1))
+    assert all(line.isVisible() for line in live.transcript.lines)
+    live.transcript.toggle.click()
+    assert live.transcript.collapsed and not live.spacer.isHidden()
+    assert [line.isVisible() for line in live.transcript.lines] == [False] * 3 + [True] * 3
+    live.transcript.toggle.click()
+    assert all(line.isVisible() for line in live.transcript.lines) and live.spacer.isHidden()
+    live.close()
+
+
+def test_buttons_drive_the_meeting_and_show_their_hotkeys(tmp_path):
+    meeting = make_meeting(tmp_path, roles={"fake": {"hard": "big-model"}})
     calls = []
     meeting.ask_now = lambda: calls.append("ask")
-    meeting.toggle_active = lambda: calls.append("toggle")
     meeting.ask_hard = lambda: calls.append("hard")
-    card = MeetingCard(meeting)
-    card.ask.click()
-    card.toggle.click()
-    card.hard.click()
-    assert calls == ["ask", "toggle", "hard"]
-    assert "big-model" in card.hard.toolTip() and "ctrl+alt+space" in card.ask.toolTip()
-    card.not_me.click()
-    assert card.status.text() == "no alert to mark as not for me"
+    live = LiveView(meeting, {"ask_now": "Ctrl+Alt+Space", "toggle_active": "Ctrl+Alt+A"})
+    live.ask.click()
+    live.hard.click()
+    assert calls == ["ask", "hard"]
+    assert live.ask.key.text() == "Ctrl+Alt+Space" and "Ctrl+Alt+Space" in live.ask.toolTip()
+    assert "big-model" in live.hard.toolTip() and "Ctrl+Alt+A" in live.mode_pill.toolTip()
+    live.not_me.click()
+    assert live.hero.status.full_text == "No alert to mark as not for me"
     meeting.last_alert = (Alert(ASKED, "PROJ-142"), 12.0)
-    card.handle(event(meeting, "alert", level=ASKED, topic="PROJ-142"))
-    card.not_me.click()
-    assert card.state == NORMAL
+    live.handle(event(meeting, "alert", level=ASKED, topic="PROJ-142"))
+    live.not_me.click()
+    assert live.state == NORMAL
     record = json.loads((meeting.folder / "false_alarms.jsonl").read_text(encoding="utf-8"))
     assert record["topic"] == "PROJ-142"
 
 
-def test_bus_events_from_a_worker_thread_reach_the_card_in_the_gui_thread(tmp_path):
+def test_bus_events_from_a_worker_thread_reach_the_live_view_in_the_gui_thread(tmp_path):
     bus = EventBus()
     window = make_window(tmp_path, bus)
     meeting = make_meeting(tmp_path, bus)
-    card = window.add_card(meeting)
+    live = window.show_live(meeting)
     threads = []
-    handle = card.handle
+    handle = live.handle
 
     def recording(item):
         threads.append(threading.current_thread())
         return handle(item)
 
-    card.handle = recording
+    live.handle = recording
     worker = threading.Thread(target=lambda: bus.publish(event(meeting, "hint", **HINT)))
     worker.start()
     worker.join()
-    assert card.hint.text() == WAITING
-    assert pump(lambda: card.hint.text().startswith("Say:"))
+    assert live.say == ""
+    assert pump(lambda: live.say == HINT["say"])
     assert threads and all(thread is threading.main_thread() for thread in threads)
 
 
-def test_asked_alert_beeps_notifies_and_shows_the_banner_until_answered(tmp_path, monkeypatch):
+def test_asked_alert_beeps_notifies_and_shows_the_banner_until_acknowledged(tmp_path, monkeypatch):
     calls = []
     monkeypatch.setattr(window_module, "beep", lambda: calls.append("beep"))
     window = make_window(tmp_path, sound=True)
     monkeypatch.setattr(window, "notify", lambda text: calls.append(text))
     meeting = make_meeting(tmp_path, window.bus)
-    card = window.add_card(meeting)
+    live = window.show_live(meeting)
     window.on_event(event(meeting, "alert", level=ATTENTION, topic="PROJ-142"))
-    assert calls == [] and window.banner.isHidden() and card.state == ATTENTION
+    assert calls == [] and live.asked.isHidden() and live.state == ATTENTION
     window.on_event(event(meeting, "alert", level=ASKED, topic="PROJ-142"))
     assert calls == ["beep", "Sprint review: you are being asked about PROJ-142"]
-    assert not window.banner.isHidden()
-    assert window.banner.title.text() == "You are being asked — Sprint review: PROJ-142"
-    assert window.banner.full_line == PREPARING
-    window.on_event(event(meeting, "turn_started", chars=10, reason="question"))
-    assert window.banner.full_line == PREPARING
+    assert not live.asked.isHidden() and live.asked.text.text() == "You are being asked — PROJ-142"
+    assert window.mini.state == ASKED
     window.on_event(event(meeting, "hint", **HINT))
-    assert window.banner.full_line == "Say: We retry twice because the gateway times out."
-    assert card.state == ASKED
-    window.tabs.setCurrentWidget(window.setup)
-    window.banner.clicked.emit()
-    assert window.banner.isHidden() and card.state == NORMAL
-    assert window.tabs.currentWidget() is window.cards_scroll
+    assert live.state == ASKED and window.mini.line.text == HINT["say"]
+    window.stack.setCurrentWidget(window.start_view)
+    window.answer_alert()
+    assert live.asked.isHidden() and live.state == NORMAL and window.stack.currentWidget() is live
+    assert window.mini.state == NORMAL
 
 
 def test_beep_uses_the_system_sound_where_there_is_no_winsound(monkeypatch):
@@ -305,106 +346,281 @@ def test_asked_alert_without_sound_still_notifies(tmp_path, monkeypatch):
     window = make_window(tmp_path)
     monkeypatch.setattr(window, "notify", lambda text: calls.append(text))
     meeting = make_meeting(tmp_path, window.bus)
-    window.add_card(meeting)
+    live = window.show_live(meeting)
     window.on_event(event(meeting, "alert", level=ASKED, topic=""))
-    assert calls == ["Sprint review: you are being asked"]
+    assert calls == ["Sprint review: you are being asked"] and live.asked.text.text() == "You are being asked"
     window.on_event(event(meeting, "mode", mode="passive", reason="timeout"))
-    assert window.banner.isHidden()
+    assert live.asked.isHidden()
 
 
-def test_finish_puts_the_summary_on_the_clipboard_and_shows_the_path(tmp_path):
-    bus = EventBus()
-    engine = FakeEngine()
-    window = make_window(tmp_path, bus, engine)
-    meeting = make_meeting(tmp_path, bus, engine)
-    meeting.transcript.append(Utterance("them", "Should we keep the retry?", 0.0, 2.0))
-    card = window.add_card(meeting)
-    QGuiApplication.clipboard().setText("")
-    assert window.setup.finish.isEnabled()
-    window.setup.finish.click()
-    assert card.finishing and not card.ask.isEnabled()
-    assert pump(lambda: card.closed, timeout=10)
-    assert QGuiApplication.clipboard().text() == SUMMARY
-    path = meeting.folder / "summary.md"
-    assert path.read_text(encoding="utf-8") == SUMMARY + "\n"
-    assert not card.summary.isHidden() and str(path) in card.summary.text()
-    assert card.mode_label.text() == "FINISHED"
-    assert not window.setup.finish.isEnabled() and window.setup.prepare.isEnabled()
-    assert window.setup.tree.isEnabled()
-
-
-def test_setup_creates_the_meeting_prepares_the_brief_starts_and_finishes(tmp_path):
+def test_flow_start_live_summary_and_back(tmp_path):
     me, them = tmp_path / "me.wav", tmp_path / "them.wav"
     write_wav(me, silence(0.3))
     write_wav(them, silence(0.3))
     bus = EventBus()
     engine = FakeEngine()
     window = make_window(tmp_path, bus, engine, language="en")
-    assert window.setup.tree.topLevelItemCount() == 1
-    assert window.setup.selected_session().id == "work-session"
-    assert window.setup.fork.full_text == "Fork: Working session — work"
-    assert not window.setup.finish.isEnabled()
-    window.setup.name.setText("Standup")
-    window.setup.review.setChecked(True)
-    window.setup.files.setChecked(True)
-    window.setup.me_file.setText(str(me))
-    window.setup.them_file.setText(str(them))
-    window.setup.prepare.click()
-    card = window.current_card()
-    assert card is not None and card.meeting.name == "Standup"
-    assert (card.meeting.role, card.meeting.language, card.meeting.listener.language) == ("review", "en", "en")
-    assert isinstance(card.meeting.source, FileAudioSource)
-    assert pump(lambda: card.prepared and window.brief.toPlainText())
-    assert "OrderService.cancelOrder retries twice." in window.brief.toPlainText()
-    assert "##" not in window.brief.toPlainText()
-    assert window.tabs.currentWidget() is window.brief_page
-    assert window.brief_path.text() == str(card.meeting.folder / "brief.md")
-    assert not window.setup.prepare.isEnabled() and window.setup.start.isEnabled()
-    assert not window.setup.tree.isEnabled() and not window.setup.name.isEnabled()
-    window.setup.start.click()
-    assert card.meeting.listening and not window.setup.start.isEnabled()
-    assert window.tabs.currentWidget() is window.cards_scroll
-    window.setup.finish.click()
-    assert pump(lambda: card.closed, timeout=30)
-    assert window.setup.start.isEnabled() and window.setup.name.isEnabled()
-    window.setup.prepare.click()
-    assert window.current_card() is not card and window.cards == [window.current_card()]
-    assert pump(lambda: window.current_card().prepared)
-    window.current_card().meeting.finish()
+    view = window.start_view
+    del window.make_source
+    assert window.stack.currentWidget() is view and view.tree.topLevelItemCount() == 1
+    assert view.selected_session().id == "work-session" and view.name.placeholderText() == "Working session"
+    assert view.primary.text() == PREPARE_TEXT and not view.secondary.isHidden()
+    view.name.setText("Standup")
+    view.audio.setCurrentIndex(view.audio.findData("files"))
+    view.me_file.setText(str(me))
+    view.them_file.setText(str(them))
+    view.primary.click()
+    live = window.live
+    assert window.stack.currentWidget() is live and live.meeting.name == "Standup"
+    meeting = live.meeting
+    assert (meeting.role, meeting.language, meeting.listener.language) == ("review", "en", "en")
+    assert isinstance(meeting.source, FileAudioSource) and meeting.listening and not meeting.is_general
+    assert live.state_label.text() == "Listening" and live.dot.tone == "danger"
+    assert pump(lambda: live.prepared and live.brief is not None)
+    assert "OrderService.cancelOrder retries twice." in live.brief["text"] and live.brief_action.isEnabled()
+    assert live.brief["path"] == str(meeting.folder / "brief.md")
+    QGuiApplication.clipboard().setText("")
+    meeting.transcript.append(Utterance("them", "Should we keep the retry?", 0.0, 2.0))
+    live.finish_button.click()
+    assert live.finishing and not live.ask.isEnabled() and live.state_label.text() == "Finishing…"
+    summary = window.summary_view
+    assert window.stack.currentWidget() is summary and not summary.waiting.isHidden() and not summary.copy.isEnabled()
+    assert summary.subtitle.text().startswith(f"Standup · {meeting.transcript.started_at:%d %b %Y}")
+    assert pump(lambda: summary.text, timeout=30)
+    assert summary.waiting.isHidden() and summary.copy.isEnabled()
+    assert QGuiApplication.clipboard().text() == SUMMARY
+    assert window.summary_view.text == SUMMARY and str(meeting.folder / "summary.md") in window.summary_view.path
+    assert (meeting.folder / "summary.md").read_text(encoding="utf-8") == SUMMARY + "\n"
+    assert window.summary_view.banner.text.text() == "The summary is on the clipboard."
+    QGuiApplication.clipboard().setText("")
+    window.summary_view.copy.click()
+    assert QGuiApplication.clipboard().text() == SUMMARY
+    window.summary_view.new.click()
+    assert window.stack.currentWidget() is view and window.live is None
+    view.secondary.click()
+    assert window.live is not None and window.live.meeting is not meeting and not window.live.preparing
+    window.live.meeting.discard()
 
 
-def test_setup_reports_missing_wav_files_and_missing_session(tmp_path):
+def test_saved_choices_are_restored(tmp_path):
     window = make_window(tmp_path)
-    assert window.setup.me_row.isHidden() and window.setup.them_row.isHidden()
-    window.setup.files.setChecked(True)
-    assert not window.setup.me_row.isHidden() and not window.setup.them_row.isHidden()
-    window.setup.prepare.click()
-    assert window.cards == [] and window.setup.message.text() == "Pick at least one WAV file (me or them)."
-    window.setup.me_file.setText(str(tmp_path / "missing.wav"))
-    window.setup.prepare.click()
-    assert window.cards == [] and window.setup.message.text().startswith("WAV file not found")
-    window.setup.tree.clearSelection()
-    assert window.setup.fork.full_text == NO_SESSION
-    window.setup.prepare.click()
-    assert window.setup.message.text() == "Pick a working session first."
+    view = window.start_view
+    view.mode.set_value("normal")
+    view.kind.set_value(GENERAL)
+    view.primary.click()
+    assert window.settings.ui_state == {"kind": "general", "mode": "normal", "audio": "system",
+                                        "session": "work-session"}
+    saved = json.loads(window.settings.path.read_text(encoding="utf-8"))["ui_state"]
+    assert saved["kind"] == "general"
+    end(window)
+    again = make_window(tmp_path, ui_state=saved)
+    assert again.start_view.kind.value() == GENERAL and again.start_view.mode.value() == "normal"
+    assert again.start_view.audio.currentData() == "system"
 
 
-def test_start_reports_a_meeting_that_cannot_be_created_in_the_status_bar(tmp_path, monkeypatch):
+def test_general_meeting_needs_no_session_and_skips_the_brief(tmp_path):
+    engine = FakeEngine()
+    window = make_window(tmp_path, engine=engine)
+    view = window.start_view
+    view.tree.clearSelection()
+    view.kind.buttons[GENERAL].click()
+    assert view.pages.currentIndex() == 1 and view.secondary.isHidden() and view.primary.text() == "Start"
+    assert view.name.placeholderText() == GENERAL_NAME and view.mode.buttons["review"].text() == "Strong model"
+    view.primary.click()
+    live = window.live
+    assert live.meeting.is_general and live.meeting.session_info is None and live.meeting.name == GENERAL_NAME
+    assert not live.preparing and not live.brief_action.isVisible() and live.meeting.listening
+    assert live.mode_pill.text() == "Active"
+    window.summary_meeting = None
+    end(window)
+    assert not any(call[0] == "fork" for call in engine.calls)
+
+
+def test_start_reports_missing_wav_files_and_missing_session(tmp_path):
+    window = make_window(tmp_path)
+    del window.make_source
+    view = window.start_view
+    assert view.me_row.isHidden() and view.them_row.isHidden()
+    view.audio.setCurrentIndex(view.audio.findData("files"))
+    assert not view.me_row.isHidden() and not view.them_row.isHidden()
+    view.primary.click()
+    assert window.live is None and view.message.text.text() == "Pick at least one WAV file (me or them)."
+    assert not view.message.isHidden()
+    view.me_file.setText(str(tmp_path / "missing.wav"))
+    view.primary.click()
+    assert window.live is None and view.message.text.text().startswith("WAV file not found")
+    view.tree.clearSelection()
+    view.primary.click()
+    assert view.message.text.text() == NO_SESSION
+
+
+def test_a_meeting_that_cannot_be_created_is_reported(tmp_path, monkeypatch):
     window = make_window(tmp_path)
 
     def broken(*args, **kwargs):
         raise RuntimeError("cannot create a meeting folder in X:\\meetings")
     monkeypatch.setattr(window_module, "Meeting", broken)
-    window.setup.start.click()
-    assert window.cards == []
-    assert window.statusBar().currentMessage() == "cannot create a meeting folder in X:\\meetings"
-    assert window.setup.message.text() == "cannot create a meeting folder in X:\\meetings"
-    assert window.setup.start.isEnabled()
+    window.start_view.secondary.click()
+    assert window.live is None and window.stack.currentWidget() is window.start_view
+    assert window.start_view.message.text.text() == "cannot create a meeting folder in X:\\meetings"
 
 
-def test_brief_links_do_not_open_anything(tmp_path):
+def test_copy_and_save_transcript_give_the_original_language(tmp_path, monkeypatch):
     window = make_window(tmp_path)
-    assert not window.brief.openExternalLinks() and not window.brief.openLinks()
+    window.start_view.name.setText("Sprint: review")
+    window.start_view.secondary.click()
+    meeting = window.meeting
+    meeting.transcript.append(Utterance("them", "Why retry twice?", 1.0, 2.0))
+    meeting.translations[0] = "Почему дважды?"
+    QGuiApplication.clipboard().setText("")
+    window.live.transcript.copy.setEnabled(True)
+    window.live.transcript.copy.click()
+    assert QGuiApplication.clipboard().text() == meeting.transcript_text()
+    assert "Why retry twice?" in meeting.transcript_text() and "Почему" not in QGuiApplication.clipboard().text()
+    QGuiApplication.clipboard().setText("")
+    window.show()
+    window.activateWindow()
+    assert pump(lambda: QApplication.activeWindow() is window)
+    QTest.keyClick(window, Qt.Key.Key_C, Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier)
+    assert QGuiApplication.clipboard().text() == meeting.transcript_text()
+    target = tmp_path / "out" / "saved.md"
+    target.parent.mkdir()
+    asked = []
+
+    def save_dialog(parent, title, start, filters):
+        asked.append(start)
+        return str(target), filters.split(";;")[0]
+
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", save_dialog)
+    window.save_transcript()
+    assert Path(asked[0]).name == "Sprint_ review-transcript.md" == transcript_name("Sprint: review")
+    assert target.read_text(encoding="utf-8") == meeting.transcript_text() + "\n"
+    assert window.settings.ui_state["save_dir"] == str(target.parent)
+    window.save_transcript()
+    assert Path(asked[1]).parent == target.parent
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *args: ("", ""))
+    window.save_transcript()
+    window.hide()
+    end(window)
+
+
+def test_start_over_asks_first_then_discards_and_starts_a_new_meeting(tmp_path, monkeypatch):
+    engine = FakeEngine()
+    window = make_window(tmp_path, engine=engine)
+    window.start_view.name.setText("Retro")
+    window.start_view.secondary.click()
+    first = window.meeting
+    marker = first.folder / "marker.txt"
+    marker.write_text("old", encoding="utf-8")
+    answers = [QDialog.DialogCode.Rejected, QDialog.DialogCode.Accepted]
+    shown = []
+
+    def fake_exec(dialog):
+        shown.append((dialog.heading.text(), dialog.text.text(), dialog.confirm.text(),
+                      dialog.confirm.property("variant")))
+        return answers.pop(0)
+
+    monkeypatch.setattr(window_module.ConfirmDialog, "exec", fake_exec)
+    window.live.start_over_action.trigger()
+    assert window.meeting is first and marker.exists() and not first.finished
+    assert shown[0] == ("Start over?", "This deletes the current transcript and starts a new assistant fork. The same "
+                                       "settings are used.", "Start over", "danger")
+    window.live.start_over_action.trigger()
+    assert pump(lambda: window.meeting is not first, timeout=10)
+    second = window.meeting
+    assert not marker.exists() and first.finished and first.discarded
+    assert (second.name, second.role, second.session_info.id) == ("Retro", first.role, first.session_info.id)
+    assert second.listening and window.live.preparing
+    assert pump(lambda: window.live.prepared)
+    end(window)
+
+
+def test_translation_blocks_follow_the_toggle(tmp_path):
+    window = make_window(tmp_path)
+    window.start_view.secondary.click()
+    live = window.live
+    meeting = live.meeting
+    assert not live.translate.isChecked() and not meeting.translation_enabled
+    live.translate.click()
+    assert meeting.translation_enabled and window.settings.ui_state["translate"] is True
+    window.on_event(event(meeting, "utterance", index=0, speaker="them", text="Why do we retry twice here?",
+                          start=1.0, end=2.0))
+    window.on_event(event(meeting, "utterance", index=1, speaker="me", text="Because of the gateway.", start=3.0,
+                          end=4.0))
+    window.on_event(event(meeting, "utterance", index=2, speaker="them", text="Понятно, спасибо", start=5.0, end=6.0))
+    them, me, russian = live.transcript.lines
+    assert them.pending and them.block.isVisibleTo(live) and them.block.text.text() == "Translating…"
+    assert not me.pending and not me.block.isVisibleTo(live) and not russian.block.isVisibleTo(live)
+    window.on_event(event(meeting, "translation", index=0, speaker="them", source="Why do we retry twice here?",
+                          text="Почему мы повторяем дважды?"))
+    assert not them.pending and them.block.text.text() == "Почему мы повторяем дважды?"
+    assert them.block.pill.text() == "RU" and them.block.text.textFormat() == Qt.TextFormat.PlainText
+    window.on_event(event(meeting, "hint", **HINT))
+    assert live.hero.translation.isVisibleTo(live) and live.hero.translation.pending
+    window.on_event(event(meeting, "hint_translation", id=7, source="old", text="старое"))
+    assert live.hero.translation.pending
+    window.on_event(event(meeting, "hint_translation", id=1, source=HINT["say"], text="Мы повторяем дважды."))
+    assert not live.hero.translation.pending and live.hero.translation.text.text() == "Мы повторяем дважды."
+    assert live.hero.line.text == HINT["say"]
+    live.translate.click()
+    assert not meeting.translation_enabled and not them.block.isVisibleTo(live)
+    assert not live.hero.translation.isVisibleTo(live)
+    live.translate.click()
+    assert them.block.isVisibleTo(live) and live.hero.translation.text.text() == "Мы повторяем дважды."
+    window.on_event(event(meeting, "utterance", index=3, speaker="them", text="And what about the timeout?",
+                          start=7.0, end=8.0))
+    assert live.transcript.lines[3].pending
+    window.on_event(event(meeting, "error", message="translation: limit reached"))
+    assert not live.transcript.lines[3].pending and not live.transcript.lines[3].block.isVisibleTo(live)
+    assert live.notice.text.text() == "Translation failed: limit reached"
+    assert "Почему" not in meeting.transcript_text()
+    end(window)
+
+
+def test_mini_prompter_follows_the_line_and_remembers_its_place(tmp_path):
+    window = make_window(tmp_path)
+    window.toggle_mini()
+    assert not window.mini.isVisible() and window.start_view.message.text.text() == "No meeting is running"
+    window.start_view.secondary.click()
+    live = window.live
+    meeting = live.meeting
+    live.mini.click()
+    mini = window.mini
+    assert mini.isVisible() and live.mini.isChecked()
+    assert mini.windowFlags() & Qt.WindowType.WindowStaysOnTopHint and mini.windowFlags() & Qt.WindowType.FramelessWindowHint
+    assert mini.size() == QSize(440, 130) and mini.line.text == IDLE_LISTENING and mini.dot.tone == "danger"
+    window.on_event(event(meeting, "hint", **HINT))
+    assert mini.line.text == HINT["say"] and mini.source.text() == "From the decision log" and mini.line.tone == "text"
+    window.on_event(event(meeting, "alert", level=ASKED, topic="Artem"))
+    assert mini.state == ASKED
+    mini.moved.emit(QPoint(120, 80))
+    assert window.settings.ui_state["mini"] == [120, 80]
+    opened = []
+    mini.open_main.connect(lambda: opened.append(True))
+    QTest.mouseClick(mini, Qt.MouseButton.LeftButton, pos=QPoint(200, 90))
+    assert opened and live.state == ASKED and live.acknowledged
+    QTest.keyClick(mini, Qt.Key.Key_Escape)
+    assert not mini.isVisible() and not live.mini.isChecked()
+    window.toggle_mini()
+    assert mini.isVisible() and mini.pos() == QPoint(120, 80)
+    window.toggle_mini()
+    assert not mini.isVisible()
+    end(window)
+
+
+def test_brief_dialog_opens_no_links(tmp_path, monkeypatch):
+    window = make_window(tmp_path)
+    window.start_view.secondary.click()
+    shown = []
+    monkeypatch.setattr(window_module.BriefDialog, "exec", lambda dialog: shown.append(dialog) or 0)
+    window.show_brief()
+    assert shown == []
+    window.live.brief = {"text": "## Brief\n- [link](https://example.com)", "path": "brief.md"}
+    window.live.brief_action.setEnabled(True)
+    window.live.brief_action.trigger()
+    assert len(shown) == 1 and not shown[0].browser.openExternalLinks() and not shown[0].browser.openLinks()
+    assert "link" in shown[0].browser.toPlainText() and shown[0].path.text() == "brief.md"
+    end(window)
 
 
 def test_friendly_time():
@@ -431,26 +647,37 @@ def test_session_picker_shows_projects_with_their_sessions(tmp_path):
     view = picker(tmp_path, SESSIONS)
     tree = view.tree
     projects = [tree.topLevelItem(number) for number in range(tree.topLevelItemCount())]
-    assert [project.text(TITLE_COLUMN) for project in projects] == ["billing", "ContextHelper", "crm"]
-    assert [project.data(TITLE_COLUMN, COUNT_ROLE) for project in projects] == ["2 sessions", "1 session", "2 sessions"]
-    assert projects[0].data(TITLE_COLUMN, PATH_ROLE) == str(BILLING) and projects[0].toolTip(TITLE_COLUMN) == str(BILLING)
+    assert [project.text(0) for project in projects] == ["billing", "ContextHelper", "crm"]
+    assert [project.data(0, COUNT_ROLE) for project in projects] == ["2 sessions", "1 session", "2 sessions"]
+    assert projects[0].data(0, PATH_ROLE) == str(BILLING) and projects[0].toolTip(0) == str(BILLING)
     assert [project.isExpanded() for project in projects] == [True, True, False]
-    rows = [[project.child(n).text(TITLE_COLUMN) for n in range(project.childCount())] for project in projects]
+    rows = [[project.child(n).text(0) for n in range(project.childCount())] for project in projects]
     assert rows == [["PROJ-142 retry policy", "Ревью PR #318"], ["Setup screen"], ["Export contacts", "Старый отчёт"]]
     first = projects[0].child(0)
-    assert first.text(TIME_COLUMN) == "today 22:33" and projects[1].child(0).text(TIME_COLUMN) == "yesterday 18:40"
-    assert projects[2].child(1).text(TIME_COLUMN) == "1 Oct 2026"
-    assert first.toolTip(TITLE_COLUMN) == "PROJ-142 retry policy\na1"
-    assert tree.isColumnHidden(ENGINE_COLUMN)
+    assert first.data(0, TIME_ROLE) == "today 22:33" and projects[1].child(0).data(0, TIME_ROLE) == "yesterday 18:40"
+    assert projects[2].child(1).data(0, TIME_ROLE) == "1 Oct 2026"
+    assert first.toolTip(0) == "PROJ-142 retry policy\na1\n2026-12-05 22:33" and first.data(0, ENGINE_ROLE) is None
     assert view.selected_session().id == "a1" and first.isSelected()
-    assert view.fork.full_text == "Fork: PROJ-142 retry policy — billing"
+    assert view.name.placeholderText() == "PROJ-142 retry policy" and view.meeting_name() == "PROJ-142 retry policy"
     assert view.count.text() == "5 sessions in 3 projects"
     view.sessions_loaded(SESSIONS + [SessionInfo("other", "x1", TOOLS, "Other engine", datetime(2026, 12, 5, 8))], None)
-    assert not tree.isColumnHidden(ENGINE_COLUMN) and tree.topLevelItem(1).child(0).text(ENGINE_COLUMN) == "other"
+    assert tree.topLevelItem(1).child(0).data(0, ENGINE_ROLE) == "other"
     assert view.selected_session().id == "a1"
     view.sessions_loaded([], None)
     assert tree.topLevelItemCount() == 0 and view.count.text() == "No sessions found"
-    assert view.selected_session() is None and view.fork.full_text == NO_SESSION
+    assert view.selected_session() is None and view.name.placeholderText() == "Meeting"
+    view.sessions_loaded(None, RuntimeError("cli missing"))
+    assert view.message.text.text() == "Could not list your sessions: cli missing"
+
+
+def test_the_remembered_session_is_selected(tmp_path):
+    view = StartView(config(tmp_path), FakeEngine(), now=lambda: NOW)
+    view.restore({"kind": "work", "mode": "normal", "audio": "files", "session": "b1"})
+    view.sessions_loaded(SESSIONS, None)
+    assert view.selected_session().id == "b1" and view.mode.value() == "normal"
+    assert view.audio.currentData() == "files" and not view.me_row.isHidden()
+    view.restore({"kind": "bogus", "mode": 3, "audio": None, "session": 5})
+    assert view.kind.value() == "work" and view.mode.value() == "normal"
 
 
 def test_session_filter_expands_matching_projects_and_selects_a_match(tmp_path):
@@ -460,7 +687,6 @@ def test_session_filter_expands_matching_projects_and_selects_a_match(tmp_path):
     assert billing.isHidden() and tools.isHidden() and not archive.isHidden() and archive.isExpanded()
     assert not archive.child(0).isHidden() and not archive.child(1).isHidden()
     assert view.selected_session().id == "c1"
-    assert view.fork.full_text == "Fork: Export contacts — crm"
     view.filter.setText("c2")
     assert archive.child(0).isHidden() and not archive.child(1).isHidden() and view.selected_session().id == "c2"
     view.filter.setText("ОТЧЁТ")
@@ -469,7 +695,6 @@ def test_session_filter_expands_matching_projects_and_selects_a_match(tmp_path):
     assert not billing.isHidden() and billing.child(1).isHidden() and view.selected_session().id == "a1"
     view.filter.setText("nothing like this")
     assert all(project.isHidden() for project in (billing, tools, archive)) and view.selected_session() is None
-    assert view.fork.full_text == NO_SESSION
     view.filter.setText("")
     assert not any(project.isHidden() for project in (billing, tools, archive))
     assert billing.isExpanded() and tools.isExpanded() and view.selected_session().id == "a1"
@@ -480,7 +705,7 @@ def test_session_filter_expands_matching_projects_and_selects_a_match(tmp_path):
 
 def test_project_rows_are_not_sessions_and_a_double_click_picks_a_session(tmp_path):
     view = picker(tmp_path, SESSIONS)
-    view.resize(600, 600)
+    view.resize(800, 700)
     view.show()
     view.activateWindow()
     assert pump(lambda: view.isActiveWindow())
@@ -493,39 +718,42 @@ def test_project_rows_are_not_sessions_and_a_double_click_picks_a_session(tmp_pa
     assert view.selected_session().id == "a1" and not billing.isExpanded()
     QTest.mouseClick(tree.viewport(), Qt.MouseButton.LeftButton, pos=tree.visualItemRect(billing).center())
     assert billing.isExpanded()
-    arrow = QPoint(tree.indentation() // 2, tree.visualItemRect(billing).center().y())
-    QTest.mouseClick(tree.viewport(), Qt.MouseButton.LeftButton, pos=arrow)
-    assert not billing.isExpanded() and view.selected_session().id == "a1"
-    QTest.mouseClick(tree.viewport(), Qt.MouseButton.LeftButton, pos=arrow)
-    assert billing.isExpanded()
-    point =tree.visualItemRect(tools.child(0)).center()
+    point = tree.visualItemRect(tools.child(0)).center()
     QTest.mouseClick(tree.viewport(), Qt.MouseButton.LeftButton, pos=point)
     assert view.selected_session().id == "b1" and not view.name.hasFocus()
     QTest.mouseDClick(tree.viewport(), Qt.MouseButton.LeftButton, pos=point)
     QTest.mouseRelease(tree.viewport(), Qt.MouseButton.LeftButton, pos=point)
     assert view.selected_session().id == "b1" and view.name.hasFocus()
-    assert view.fork.full_text == "Fork: Setup screen — ContextHelper"
+    assert view.name.placeholderText() == "Setup screen"
     view.close()
 
 
 def test_there_is_no_language_choice_and_recognition_is_automatic(tmp_path):
     window = make_window(tmp_path)
     words = ("language", "english", "auto", "ru/ua", "en only")
-    texts = [button.text().lower() for button in window.setup.findChildren(QAbstractButton)]
+    texts = [button.text().lower() for button in window.start_view.findChildren(QAbstractButton)]
     assert texts and not [text for text in texts if any(word in text for word in words)]
-    window.setup.prepare.click()
-    card = window.current_card()
-    assert (card.meeting.language, card.meeting.listener.language) == ("auto", "auto")
-    texts = [button.text().lower() for button in card.findChildren(QAbstractButton)]
+    window.start_view.secondary.click()
+    live = window.live
+    assert (live.meeting.language, live.meeting.listener.language) == ("auto", "auto")
+    texts = [button.text().lower() for button in live.findChildren(QAbstractButton)]
     assert texts and not [text for text in texts if any(word in text for word in words)]
-    assert pump(lambda: card.prepared)
-    card.meeting.finish()
+    end(window)
 
 
-def test_missing_recognizer_shows_a_message_and_disables_start(tmp_path):
+def test_missing_recognizer_shows_a_banner_and_the_meeting_does_not_listen(tmp_path):
     window = make_window(tmp_path, recognizer=None, problem="OPENAI_API_KEY is not set (environment)")
-    assert not window.notice.isHidden() and "OPENAI_API_KEY is not set" in window.notice.text()
-    assert window.setup.prepare.isEnabled() and not window.setup.start.isEnabled()
+    banner = window.start_view.key_banner
+    assert not banner.isHidden() and "OPENAI_API_KEY is not set" in banner.text.text()
+    assert banner.button.text() == "Open settings" and window.start_view.primary.isEnabled()
+    window.start_view.secondary.click()
+    live = window.live
+    assert not live.meeting.listening and live.state_label.text() == "Not listening"
+    assert live.notice.text.text() == "Not listening: OPENAI_API_KEY is not set (environment)."
+    assert live.notice.button.text() == "Open settings"
+    window.set_recognizer(ScriptedRecognizer(), None)
+    assert banner.isHidden() and live.notice.button.text() == "Start over"
+    end(window)
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="global hotkeys are Win32")
@@ -533,13 +761,17 @@ def test_window_hotkeys_drive_the_current_meeting_and_report_problems(tmp_path):
     window = make_window(tmp_path, hotkeys={"ask_now": "ctrl+alt+shift+f23", "launch": "ctrl+alt+l",
                                             "toggle_active": "ctrl+bogus"})
     try:
-        text = window.hotkey_label.text()
-        assert text.startswith("Hotkeys: ctrl+alt+shift+f23 ask")
-        assert "unknown hotkey action 'launch'" in text and "unknown key 'bogus'" in text
+        native = QKeySequence("Ctrl+Alt+Shift+F23").toString(QKeySequence.SequenceFormat.NativeText)
+        assert window.keys_text.startswith(f"Hotkeys: {native} answer")
+        assert "unknown hotkey action 'launch'" in window.keys_text and "unknown key 'bogus'" in window.keys_text
+        assert "Some hotkeys are not set" in window.start_view.message.text.text()
+        window.on_hotkey("ask_now")
+        assert window.start_view.message.text.text() == "No meeting is running"
         meeting = make_meeting(tmp_path, window.bus)
         calls = []
         meeting.ask_now = lambda: calls.append("ask")
-        window.add_card(meeting)
+        live = window.show_live(meeting)
+        assert live.keys_label.full_text == window.keys_text and live.ask.key.text() == native
         number = next(iter(window.hotkeys.actions))
         ctypes.windll.user32.PostThreadMessageW(ctypes.windll.kernel32.GetCurrentThreadId(), WM_HOTKEY, number, 0)
         assert pump(lambda: calls == ["ask"], timeout=2)
@@ -553,14 +785,13 @@ def test_window_shortcuts_work_where_global_hotkeys_do_not(tmp_path, monkeypatch
     monkeypatch.setattr(GlobalHotkeys, "register", lambda self, text, action: pytest.fail("global hotkey registered"))
     window = make_window(tmp_path, hotkeys={"ask_now": "ctrl+alt+q", "toggle_active": "ctrl+bogus"})
     native = QKeySequence("Ctrl+Alt+Q").toString(QKeySequence.SequenceFormat.NativeText)
-    text = window.hotkey_label.text()
-    assert text.startswith(f"Shortcuts in this window: {native} ask · not set: ")
-    assert "unknown key 'bogus'" in text and text.endswith(GLOBAL_ONLY_ON_WINDOWS)
+    assert window.keys_text.startswith(f"Shortcuts in this window: {native} answer · not set: ")
+    assert "unknown key 'bogus'" in window.keys_text and window.keys_text.endswith(GLOBAL_ONLY_ON_WINDOWS)
     assert [shortcut.key() for shortcut in window.shortcuts] == [QKeySequence("Ctrl+Alt+Q")]
     meeting = make_meeting(tmp_path, window.bus)
     calls = []
     meeting.ask_now = lambda: calls.append("ask")
-    window.add_card(meeting)
+    window.show_live(meeting)
     window.show()
     window.activateWindow()
     assert pump(lambda: QApplication.activeWindow() is window)
@@ -569,16 +800,20 @@ def test_window_shortcuts_work_where_global_hotkeys_do_not(tmp_path, monkeypatch
     window.hide()
 
 
-def test_window_title_shows_the_version(tmp_path):
-    assert make_window(tmp_path).windowTitle() == f"ContextHelper {VERSION}"
+def test_window_title_size_and_version(tmp_path):
+    window = make_window(tmp_path)
+    assert window.windowTitle() == f"ContextHelper {VERSION}"
+    assert window.size() == QSize(820, 720) and window.stack.minimumWidth() == 640
+    assert window.minimumSizeHint().width() >= 640 and window.minimumSizeHint().height() >= 560
 
 
 def test_system_audio_uses_the_devices_from_the_settings(tmp_path):
-    window = make_window(tmp_path)
-    source = window.make_source()
+    window = MainWindow(config(tmp_path), EventBus(), FakeEngine(), ScriptedRecognizer())
+    source = window.make_source(None)
     assert isinstance(source, SystemAudioSource) and (source.mic, source.them) == (None, None)
-    window = make_window(tmp_path, mic_device="Headset", them_device="BlackHole 16ch")
-    source = window.make_source()
+    window = MainWindow(config(tmp_path, mic_device="Headset", them_device="BlackHole 16ch"), EventBus(),
+                        FakeEngine(), ScriptedRecognizer())
+    source = window.make_source(None)
     assert (source.mic, source.them) == ("Headset", "BlackHole 16ch")
 
 

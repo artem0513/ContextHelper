@@ -7,12 +7,13 @@ import time
 from PySide6.QtCore import QCoreApplication, QMimeData, QPointF, QSize, Qt, QUrl
 from PySide6.QtGui import QColor, QDragEnterEvent, QDropEvent, QGuiApplication, QImage, QPainter, QPixmap
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QFileDialog
 
 from contexthelper.events import Event, EventBus
 from contexthelper.meeting import Meeting
-from contexthelper.ui import card as card_module
-from contexthelper.ui.card import BLANK_SCREENSHOT, NOTE_PLACEHOLDER, MeetingCard
+from contexthelper.ui import composer as composer_module
+from contexthelper.ui.composer import BLANK_SCREENSHOT, note_placeholder
+from contexthelper.ui.live import LiveView
 from fakes import FakeEngine, NullSource, ScriptedRecognizer, session_info, settings
 
 APP = QApplication.instance() or QApplication([])
@@ -42,82 +43,103 @@ def size(png: bytes) -> QSize:
     return QImage.fromData(png).size()
 
 
-def make_card(tmp_path, record: list | None = None) -> MeetingCard:
+def make_live(tmp_path, record: list | None = None) -> LiveView:
     meeting = Meeting(settings(tmp_path, hotkeys={}, sound=False), EventBus(), FakeEngine(), ScriptedRecognizer(),
                       NullSource(), session_info(tmp_path / "work"), "Sprint review", "review", "en")
     if record is not None:
         meeting.send_note = lambda text, images=(): record.append((text, list(images))) or True
-    return MeetingCard(meeting)
+    return LiveView(meeting)
 
 
-def paste(card: MeetingCard) -> None:
-    QTest.keyClick(card.note, Qt.Key.Key_V, Qt.KeyboardModifier.ControlModifier)
+def paste(live: LiveView) -> None:
+    QTest.keyClick(live.composer.note, Qt.Key.Key_V, Qt.KeyboardModifier.ControlModifier)
 
 
 def test_pasting_a_clipboard_image_adds_a_thumbnail_and_remove_drops_it(tmp_path):
-    card = make_card(tmp_path)
-    assert card.note.placeholderText() == NOTE_PLACEHOLDER and card.thumbs.isHidden()
+    live = make_live(tmp_path)
+    composer = live.composer
+    assert composer.note.placeholderText() == note_placeholder() == "Add a note or paste a screenshot (Ctrl+V)…" and composer.thumbs.isHidden()
+    assert not composer.send_button.isEnabled()
     QGuiApplication.clipboard().setImage(picture(800, 400))
-    paste(card)
-    assert len(card.attachments) == 1 and not card.thumbs.isHidden()
-    assert card.attachments[0].png.startswith(PNG_MAGIC) and size(card.attachments[0].png) == QSize(800, 400)
-    assert card.note.text() == ""
+    paste(live)
+    assert len(composer.attachments) == 1 and not composer.thumbs.isHidden() and composer.send_button.isEnabled()
+    assert composer.attachments[0].png.startswith(PNG_MAGIC) and size(composer.attachments[0].png) == QSize(800, 400)
+    assert composer.note.text() == ""
     QGuiApplication.clipboard().setImage(picture(3200, 1600))
-    paste(card)
-    assert [size(thumb.png) for thumb in card.attachments] == [QSize(800, 400), QSize(1600, 800)]
-    card.attachments[0].remove_button.click()
-    assert [size(thumb.png) for thumb in card.attachments] == [QSize(1600, 800)]
-    card.attachments[0].remove_button.click()
-    assert card.attachments == [] and card.thumbs.isHidden()
+    paste(live)
+    assert [size(thumb.png) for thumb in composer.attachments] == [QSize(800, 400), QSize(1600, 800)]
+    composer.attachments[0].remove_button.click()
+    assert [size(thumb.png) for thumb in composer.attachments] == [QSize(1600, 800)]
+    composer.attachments[0].remove_button.click()
+    assert composer.attachments == [] and composer.thumbs.isHidden()
     QGuiApplication.clipboard().setText("db.py line 12")
-    paste(card)
-    assert card.note.text() == "db.py line 12" and card.attachments == []
+    paste(live)
+    assert composer.note.text() == "db.py line 12" and composer.attachments == []
 
 
-def test_the_window_shortcut_pastes_an_image_while_the_card_is_shown(tmp_path):
-    card = make_card(tmp_path)
+def test_the_window_shortcut_pastes_an_image_while_the_live_screen_is_shown(tmp_path):
+    live = make_live(tmp_path)
     QGuiApplication.clipboard().setImage(picture(400, 300))
-    card.paste_shortcut.activated.emit()
-    assert card.attachments == []
-    card.show()
-    card.paste_shortcut.activated.emit()
-    assert len(card.attachments) == 1
-    card.hide()
+    live.paste_shortcut.activated.emit()
+    assert live.composer.attachments == []
+    live.show()
+    live.paste_shortcut.activated.emit()
+    assert len(live.composer.attachments) == 1
+    live.hide()
 
 
-def test_enter_sends_the_text_only_and_send_sends_an_image_only(tmp_path):
+def test_enter_sends_shift_enter_breaks_the_line_and_send_sends_an_image_only(tmp_path):
     sent = []
-    card = make_card(tmp_path, sent)
-    QTest.keyClicks(card.note, "  why this line? ")
-    QTest.keyClick(card.note, Qt.Key.Key_Return)
-    assert sent == [("why this line?", [])] and card.note.text() == ""
-    card.send_button.click()
-    QTest.keyClick(card.note, Qt.Key.Key_Return)
+    live = make_live(tmp_path, sent)
+    note = live.composer.note
+    QTest.keyClicks(note, "  why this line?")
+    QTest.keyClick(note, Qt.Key.Key_Return, Qt.KeyboardModifier.ShiftModifier)
+    QTest.keyClicks(note, "second ")
+    assert note.text() == "  why this line?\nsecond " and sent == []
+    QTest.keyClick(note, Qt.Key.Key_Return)
+    assert sent == [("why this line?\nsecond", [])] and note.text() == ""
+    live.composer.send_button.click()
+    QTest.keyClick(note, Qt.Key.Key_Enter)
     assert len(sent) == 1
-    card.attach(picture(640, 200))
-    card.send_button.click()
+    live.composer.attach(picture(640, 200))
+    live.composer.send_button.click()
     assert len(sent) == 2 and sent[1][0] == "" and len(sent[1][1]) == 1
     assert sent[1][1][0].startswith(PNG_MAGIC) and size(sent[1][1][0]) == QSize(640, 200)
-    assert card.attachments == [] and card.thumbs.isHidden()
+    assert live.composer.attachments == [] and live.composer.thumbs.isHidden()
+
+
+def test_the_note_field_grows_up_to_four_lines(tmp_path):
+    live = make_live(tmp_path)
+    live.resize(700, 600)
+    live.show()
+    note = live.composer.note
+    one = note.height()
+    note.setText("a\nb")
+    two = note.height()
+    note.setText("a\nb\nc\nd\ne\nf\ng")
+    assert one < two < note.height() and note.height() == one + 3 * note.fontMetrics().lineSpacing()
+    live.hide()
 
 
 def test_a_sent_note_reaches_the_meeting_and_shows_as_a_typed_line(tmp_path):
-    card = make_card(tmp_path)
-    meeting = card.meeting
-    card.note.setText("which line?")
-    card.attach(picture(640, 200))
-    card.send_button.click()
+    live = make_live(tmp_path)
+    meeting = live.meeting
+    live.composer.note.setText("which line?")
+    live.composer.attach(picture(640, 200))
+    live.composer.send_button.click()
     assert (meeting.folder / "screenshots" / "001.png").read_bytes().startswith(PNG_MAGIC)
-    card.handle(Event(meeting.id, "utterance", {"speaker": "me (typed)", "text": "which line? [screenshots/001.png]",
-                                                "start": 1.0, "end": 1.0}))
-    assert card.transcript.toPlainText().endswith("me (typed) which line? [screenshots/001.png]")
+    live.handle(Event(meeting.id, "utterance", {"index": 0, "speaker": "me (typed)",
+                                                "text": "which line? [screenshots/001.png]", "start": 1.0,
+                                                "end": 1.0}))
+    line = live.transcript.lines[-1]
+    assert (line.who.text(), line.text.text()) == ("Me (typed)", "which line? [screenshots/001.png]")
     assert pump(lambda: meeting.engine.forks and meeting.engine.forks[0].images)
     assert meeting.engine.forks[0].images[0] == [(meeting.folder / "screenshots" / "001.png").read_bytes()]
     meeting.finish()
 
 
-def test_dropping_a_png_file_on_the_card_attaches_it(tmp_path):
-    card = make_card(tmp_path)
+def test_dropping_a_png_file_on_the_live_screen_attaches_it(tmp_path):
+    live = make_live(tmp_path)
     image_path, text_path = tmp_path / "diff.png", tmp_path / "notes.txt"
     assert picture(1000, 500).save(str(image_path))
     text_path.write_text("not an image", encoding="utf-8")
@@ -125,24 +147,34 @@ def test_dropping_a_png_file_on_the_card_attaches_it(tmp_path):
     mime.setUrls([QUrl.fromLocalFile(str(image_path)), QUrl.fromLocalFile(str(text_path))])
     enter = QDragEnterEvent(QPointF(20, 20), Qt.DropAction.CopyAction, mime, Qt.MouseButton.LeftButton,
                             Qt.KeyboardModifier.NoModifier)
-    QApplication.sendEvent(card, enter)
+    QApplication.sendEvent(live, enter)
     assert enter.isAccepted()
     drop = QDropEvent(QPointF(20, 20), Qt.DropAction.CopyAction, mime, Qt.MouseButton.LeftButton,
                       Qt.KeyboardModifier.NoModifier)
-    QApplication.sendEvent(card, drop)
+    QApplication.sendEvent(live, drop)
     assert drop.isAccepted()
-    assert [size(thumb.png) for thumb in card.attachments] == [QSize(1000, 500)]
+    assert [size(thumb.png) for thumb in live.composer.attachments] == [QSize(1000, 500)]
     other = QMimeData()
     other.setUrls([QUrl.fromLocalFile(str(text_path))])
     refused = QDragEnterEvent(QPointF(20, 20), Qt.DropAction.CopyAction, other, Qt.MouseButton.LeftButton,
                               Qt.KeyboardModifier.NoModifier)
-    QApplication.sendEvent(card, refused)
-    assert not refused.isAccepted() and not card.note.acceptDrops()
+    QApplication.sendEvent(live, refused)
+    assert not refused.isAccepted() and not live.composer.note.acceptDrops()
+
+
+def test_attach_picks_image_files(tmp_path, monkeypatch):
+    live = make_live(tmp_path)
+    good, bad = tmp_path / "shot.png", tmp_path / "gone.png"
+    assert picture(300, 200).save(str(good))
+    monkeypatch.setattr(QFileDialog, "getOpenFileNames", lambda *args: ([str(good), str(bad)], ""))
+    live.composer.attach_button.click()
+    assert [size(thumb.png) for thumb in live.composer.attachments] == [QSize(300, 200)]
+    assert live.notice.text.text().startswith("Image: ") and "gone.png" in live.notice.text.text()
 
 
 def test_screenshot_hides_the_window_grabs_another_screen_and_attaches_it(tmp_path, monkeypatch):
-    card = make_card(tmp_path)
-    card.show()
+    live = make_live(tmp_path)
+    live.show()
     grabs = []
 
     class Screen:
@@ -150,32 +182,34 @@ def test_screenshot_hides_the_window_grabs_another_screen_and_attaches_it(tmp_pa
             self.image = image
 
         def grabWindow(self, window):
-            grabs.append((window, card.isVisible()))
+            grabs.append((window, live.isVisible()))
             return QPixmap.fromImage(self.image)
 
-    monkeypatch.setattr(card_module, "pick_screen", lambda screens, current, primary: Screen(picture(1920, 1080)))
-    card.shot_button.click()
-    assert card.isHidden() and card.grab_timer.isActive()
-    assert pump(lambda: card.attachments, timeout=3)
-    assert grabs == [(0, False)] and card.isVisible()
-    assert [size(thumb.png) for thumb in card.attachments] == [QSize(1600, 900)]
-    monkeypatch.setattr(card_module, "pick_screen", lambda screens, current, primary: Screen(QImage()))
-    card.shot_button.click()
-    assert pump(lambda: len(grabs) == 2 and card.isVisible(), timeout=3)
-    assert card.error.text().endswith(BLANK_SCREENSHOT) and len(card.attachments) == 1
-    card.hide()
+    monkeypatch.setattr(composer_module, "pick_screen", lambda screens, current, primary: Screen(picture(1920, 1080)))
+    live.composer.shot_button.click()
+    assert live.isHidden() and live.composer.grab_timer.isActive()
+    assert pump(lambda: live.composer.attachments, timeout=3)
+    assert grabs == [(0, False)] and live.isVisible()
+    assert [size(thumb.png) for thumb in live.composer.attachments] == [QSize(1600, 900)]
+    monkeypatch.setattr(composer_module, "pick_screen", lambda screens, current, primary: Screen(QImage()))
+    live.composer.shot_button.click()
+    assert pump(lambda: len(grabs) == 2 and live.isVisible(), timeout=3)
+    assert live.notice.text.text() == BLANK_SCREENSHOT[:1].upper() + BLANK_SCREENSHOT[1:]
+    assert len(live.composer.attachments) == 1
+    live.hide()
 
 
 def test_an_oversized_or_broken_image_shows_an_error_and_attaches_nothing(tmp_path):
-    card = make_card(tmp_path)
-    card.attach(b"not a picture")
-    assert card.attachments == [] and card.error.text().endswith("image: not an image (PNG or JPEG expected)")
+    live = make_live(tmp_path)
+    live.composer.attach(b"not a picture")
+    assert live.composer.attachments == [] and live.notice.text.text() == "Image: not an image (PNG or JPEG expected)"
 
 
-def test_finishing_disables_the_note_row(tmp_path):
-    card = make_card(tmp_path)
-    card.set_controls(False)
-    assert not card.note.isEnabled() and not card.shot_button.isEnabled() and not card.send_button.isEnabled()
-    card.closed = True
+def test_finishing_disables_the_composer(tmp_path):
+    live = make_live(tmp_path)
+    live.set_controls(False)
+    composer = live.composer
+    assert not composer.note.isEnabled() and not composer.shot_button.isEnabled()
+    assert not composer.send_button.isEnabled() and not composer.attach_button.isEnabled()
     QGuiApplication.clipboard().setImage(picture(400, 300))
-    assert not card.paste() and card.attachments == []
+    assert not composer.paste() and composer.attachments == []

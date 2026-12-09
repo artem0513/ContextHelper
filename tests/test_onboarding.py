@@ -122,14 +122,14 @@ def test_an_unchanged_or_empty_key_is_not_written(home):
     assert not path.exists()
 
 
-@pytest.mark.parametrize("result, shown, color", [
-    (openai_api.KEY_OK, "Key OK.", "#2e7d32"),
-    (openai_api.KEY_REJECTED, "Key rejected: OpenAI does not accept it.", "#c62828"),
-    (openai_api.KEY_OFFLINE, "No connection to OpenAI.", "#c62828"),
-    ("HTTP 429", "Could not confirm the key: OpenAI answered HTTP 429.", "#c62828"),
-    (RuntimeError("boom"), "Could not check the key (RuntimeError).", "#c62828"),
+@pytest.mark.parametrize("result, shown, tone", [
+    (openai_api.KEY_OK, "Key OK.", "success"),
+    (openai_api.KEY_REJECTED, "Key rejected: OpenAI does not accept it.", "danger"),
+    (openai_api.KEY_OFFLINE, "No connection to OpenAI.", "danger"),
+    ("HTTP 429", "Could not confirm the key: OpenAI answered HTTP 429.", "danger"),
+    (RuntimeError("boom"), "Could not check the key (RuntimeError).", "danger"),
 ])
-def test_check_shows_the_validator_result_without_the_key(home, result, shown, color):
+def test_check_shows_the_validator_result_without_the_key(home, result, shown, tone):
     validator = Validator(result)
     wizard = make_wizard(home, validator=validator)
     page = wizard.key_page
@@ -138,10 +138,10 @@ def test_check_shows_the_validator_result_without_the_key(home, result, shown, c
     assert page.status.text() == CHECKING
     assert pump(lambda: page.status.text() != CHECKING)
     assert page.status.text().startswith(shown) and "sk-secret-123" not in page.status.text()
-    assert color in page.status.styleSheet()
+    assert page.status.property("tone") == tone
     assert validator.keys == ["sk-secret-123"]
     page.field.setText("sk-other")
-    assert page.status.text() == ""
+    assert page.status.text() == "" and page.status.property("tone") is None
     wizard.reject()
 
 
@@ -164,7 +164,7 @@ def test_environment_key_is_detected_used_for_the_check_and_the_page_can_be_skip
     validator = Validator()
     wizard = make_wizard(home, validator=validator)
     page = wizard.key_page
-    assert not page.environment_note.isHidden() and "environment wins" in page.environment_note.text()
+    assert not page.environment_note.isHidden() and "environment wins" in page.environment_note.text.text()
     assert page.field.text() == ""
     page.check_button.click()
     assert pump(lambda: page.status.text() == "Key OK.")
@@ -184,10 +184,10 @@ def test_agent_page_offers_the_registry_checks_the_choice_and_codex_like_engines
     wizard.next()
     assert wizard.currentPage() is page
     assert pump(lambda: page.status.text() == MISSING.text)
-    assert not page.help.isHidden() and MISSING.help_url in page.help.text() and "#c62828" in page.status.styleSheet()
+    assert not page.help.isHidden() and MISSING.help_url in page.help.text() and page.status.property("tone") == "danger"
     page.again.click()
     assert pump(lambda: page.status.text() == READY.text)
-    assert page.help.isHidden() and "#2e7d32" in page.status.styleSheet() and check.calls == 2
+    assert page.help.isHidden() and page.status.property("tone") == "success" and check.calls == 2
     wizard.next()
     assert wizard.currentPage() is wizard.names_page
 
@@ -458,19 +458,17 @@ def test_settings_button_opens_the_wizard_and_turns_recognition_on(tmp_path):
 
     window = MainWindow(settings(tmp_path, hotkeys={}, sound=False), EventBus(), FakeEngine(), None,
                         "OPENAI_API_KEY is not set", open_settings=open_settings)
-    assert pump(lambda: window.setup.refresh.isEnabled())
-    assert not window.setup.settings_button.isHidden()
-    assert "Settings…" in window.notice.text() and not window.notice.isHidden()
-    assert not window.setup.start.isEnabled()
-    window.setup.settings_button.click()
-    assert calls == [window] and window.recognizer is None and not window.setup.start.isEnabled()
-    window.setup.settings_button.click()
-    assert calls == [window, window] and window.recognizer is recognizer
-    assert window.notice.isHidden() and window.setup.start.isEnabled()
-    assert window.setup.start.toolTip() == "Start listening"
+    assert pump(lambda: not window.start_view.loading)
+    banner = window.start_view.key_banner
+    assert not window.start_view.settings_button.isHidden()
+    assert "OPENAI_API_KEY is not set" in banner.text.text() and not banner.isHidden()
+    window.start_view.settings_button.click()
+    assert calls == [window] and window.recognizer is None and not banner.isHidden()
+    banner.button.click()
+    assert calls == [window, window] and window.recognizer is recognizer and banner.isHidden()
 
 
 def test_settings_button_is_hidden_without_a_settings_dialog(tmp_path):
     window = MainWindow(settings(tmp_path, hotkeys={}, sound=False), EventBus(), FakeEngine(), ScriptedRecognizer())
-    assert pump(lambda: window.setup.refresh.isEnabled())
-    assert window.setup.settings_button.isHidden() and window.notice.isHidden()
+    assert pump(lambda: not window.start_view.loading)
+    assert window.start_view.settings_button.isHidden() and window.start_view.key_banner.isHidden()

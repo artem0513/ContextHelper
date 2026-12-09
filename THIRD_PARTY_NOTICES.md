@@ -20,6 +20,7 @@ remains under its own license. The versions are the ones pinned for the 0.1.0 bu
 | pycparser (cffi dependency) | 3.12 | BSD-3-Clause | https://github.com/eliben/pycparser |
 | certifi (macOS build only) | 2026.11.20 | MPL-2.0 | https://github.com/certifi/python-certifi |
 | Silero VAD model (`contexthelper/models/silero_vad.onnx`) | from silero-vad 6.3 | MIT, see `contexthelper/models/LICENSE-silero-vad.txt` | https://github.com/snakers4/silero-vad |
+| Lucide icons (`contexthelper/ui/icons/*.svg`, from lucide-react) | 0.468.0 | ISC, see `contexthelper/ui/icons/LICENSE-lucide.txt` | https://github.com/lucide-icons/lucide |
 | PyInstaller bootloader | 6.22.3 | GPL-2.0-or-later with the PyInstaller bootloader exception | https://github.com/pyinstaller/pyinstaller |
 
 ## Qt / PySide6 (LGPL-3.0)

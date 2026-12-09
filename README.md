@@ -51,7 +51,7 @@ Build the installers: `packaging\build_windows.ps1` (needs Inno Setup 6) or `pac
 On the first start a setup window opens before the main window. It asks for three things:
 1. The OpenAI key. It is used only for speech recognition (`gpt-transcribe`). **Check** asks OpenAI if it
    accepts the key. The key is saved to `~/.contexthelper/secrets.env`. You can go on without a key: then
-   Start stays off and the window says why.
+   the call is not heard and the window says why.
 2. The assistant: Claude Code (Codex comes later). It uses your own Claude subscription, not an API key. The
    window checks that the `claude` CLI is installed and signed in, and links to the install guide if it is
    not.
@@ -59,69 +59,81 @@ On the first start a setup window opens before the main window. It asks for thre
    alert uses them.
 
 The setup window opens again at each start until an assistant is chosen and an OpenAI key is found. To change
-the key, the assistant or the names later, press **Settings…** at the top of the Setup tab. A new key works
-at once; you do not need to restart. Details: [docs/install.md](docs/install.md#first-start).
+the key, the assistant or the names later, press **Settings** at the top of the start screen (or Settings… in
+the "⋯" menu during a meeting). A new key works at once; you do not need to restart. Details:
+[docs/install.md](docs/install.md#first-start).
 
-1. **Setup** tab: pick the working session to fork (only one in v1). Sessions are grouped by project
-   folder, the project with the latest session first; projects with a session from the last 7 days are
-   open. The search box filters by title, folder or id; a double-click picks a session and moves to the
-   meeting name. The line above the buttons shows which session will be forked. Then name the meeting
-   and choose the mode (Review, the default: you defend your code, it uses the stronger model; or Normal, cheaper) and the
-   audio (system sound + microphone; on macOS the system sound comes from BlackHole, see
-   [docs/install.md](docs/install.md)).
+The window is a flow of three screens: Start, Live and Summary. It follows the system light or dark theme.
+Design: [docs/ui-design.md](docs/ui-design.md).
+
+1. **Start**. Choose what the meeting is about:
+   - **My work**: pick the working session to fork (read-only). Sessions are grouped by project folder, the
+     project with the latest session first; projects with a session from the last 7 days are open. The search
+     box filters by title, folder or id; a double-click picks a session and moves to the meeting name.
+     **Show headless sessions** also lists sessions started without a window.
+   - **General**: no working session. The assistant answers from general knowledge and cannot read your code
+     (source `general`). There is no brief.
+
+   Then name the meeting (the placeholder is the session title or "General meeting"), choose the mode
+   (**Defend my code**, the default, uses the stronger model; **Normal** is faster and cheaper) and the audio
+   (system sound + microphone; on macOS the system sound comes from BlackHole, see
+   [docs/install.md](docs/install.md)). The window remembers these choices.
+   **Prepare & start** starts listening and prepares a short brief from the fork at the same time;
+   **Start without brief** only starts listening. For a general meeting the button is **Start**.
    There is no language to choose: recognition detects the language of each phrase, so a call can start
    in Ukrainian or Russian and switch to English when an English speaker joins. The fork answers in the
    language of the question. For calls that are only in English, `"language": "en"` in the settings pins
    recognition to English, so accented English is not heard as Russian (default `"auto"`).
-2. **Prepare** forks the session read-only and shows a short brief in the **Brief** tab. It is optional.
-   **Start** begins listening.
-3. **Meeting** tab: the line to say ("Say: ..."), why, and where it comes from (the decision log or the
-   code). Yellow card: your topic came up. Red card, sound, Windows notification and a red bar at the top:
-   you are being asked. Click the bar or the card when you have seen the line.
-   Under the line there is a note field. Type a note or a question for the assistant and press Enter or
-   **Send**, for example "Andrey asks why I added this line". To show what is on a shared screen, attach a
-   screenshot: **Screenshot** hides the window for a moment and takes the other screen (with one screen: the
-   main screen); Ctrl+V (Cmd+V on macOS) pastes a copied image, for example after Win+Shift+S; image files
-   can be dropped on the card. The images show as thumbnails; × removes one. Send gives the note, the
-   screenshots and the speech since the last answer to the assistant at once (after the running answer, if
-   there is one) and switches it to active. It reads the screenshot, finds the file and the line in the
-   repository and answers in the usual format. Screenshots are saved in the meeting folder
-   (`screenshots/001.png`, ...) and the note goes into the transcript as a "me (typed)" line, so the summary
-   sees it. On macOS the Screenshot button needs the Screen Recording permission (see
-   [docs/install.md](docs/install.md)).
-4. **Finish** writes `summary.md` in the meeting folder and copies the summary to the clipboard. Nothing
-   is written into your working session.
+2. **Live**. The big line is what to say, with why under it and where it comes from (the decision log, the
+   code or general knowledge). While the assistant works, a thin bar runs and the line appears as it is
+   written. Amber border: your topic came up. Red border, a sound, a notification and a "You are being asked"
+   banner: you are being asked. Click the banner or the card when you have seen the line.
+   - **What do I answer?** asks now, **Ask the strong model** asks the strong model once, **Not for me**
+     clears the alert and notes a false alarm. The **Passive / Active** pill in the top bar switches the mode.
+   - **Translate** (English to Russian; `translate_to` in the settings, default `ru`): each English line of the
+     other side and the English SAY line get a tinted "RU" block under them ("Translating…" while it runs).
+     A separate cheap assistant session translates. The translation is only shown live: it is not saved, not
+     in the copied transcript and not in the summary.
+   - The note field at the bottom: type a note or a question and press Enter (Shift+Enter for a new line),
+     for example "Andrey asks why I added this line". To show what is on a shared screen, attach a screenshot:
+     the camera button hides the window for a moment and takes the other screen (with one screen: the main
+     screen); Ctrl+V (Cmd+V on macOS) pastes a copied image, for example after Win+Shift+S; the clip button
+     attaches image files, and image files can be dropped on the window. The images show as thumbnails; ×
+     removes one. Send gives the note, the screenshots and the speech since the last answer to the assistant
+     at once (after the running answer, if there is one) and switches it to active. Screenshots are saved in
+     the meeting folder (`screenshots/001.png`, ...) and the note goes into the transcript as a "me (typed)"
+     line, so the summary sees it. On macOS the screenshot button needs the Screen Recording permission (see
+     [docs/install.md](docs/install.md)).
+   - The transcript panel can be collapsed to the last three lines. **Copy** (Ctrl+Shift+C) and **Save…**
+     give it as plain text (`hh:mm:ss Them: ...`) in the original language; `transcript.md` is in the meeting
+     folder.
+   - **Mini** (Ctrl+Shift+M) opens a small window that stays on top of the call and shows only the line. Drag
+     it anywhere (the place is remembered); a click opens the main window; Esc or × closes it.
+   - The "⋯" menu: **Brief…**, **Start over…** (after a confirmation it stops listening and the running answer,
+     closes the fork, deletes the meeting folder and starts a new meeting with the same choices), **Open
+     meeting folder**, **Keep window on top**, **Settings…**.
+3. **Finish meeting** opens the **Summary** screen. It writes `summary.md` in the meeting folder and copies
+   the summary to the clipboard. Nothing is written into your working session. The summary screen can copy
+   the summary or the transcript, save the transcript, open the folder and start a **New meeting**.
 
 The SAY line is kept short and plain in every mode: one or two sentences, about 25 words, main point first, the
 way a calm colleague would say it.
 
-New in the meeting core (the window controls come with the window redesign; API and events:
-[docs/architecture.md](docs/architecture.md#meeting-api-for-the-window)):
-- **Meeting without a working session** (general meeting): it listens and answers right away from general
-  knowledge. The assistant has no tools and cannot read your code; the source is `general`. There is no brief.
-- **Transcript**: it can be copied as plain text at any moment during or after the call
-  (`hh:mm:ss Them: ...`, `hh:mm:ss Me: ...`, `hh:mm:ss Me (typed): ...`); `transcript.md` is in the meeting
-  folder. Both are always in the original language.
-- **Prepare again**: discards the current meeting: listening and the running answer stop, the fork is closed and
-  the meeting folder is deleted. A new meeting with a new fork starts.
-- **Translation** (English to Russian; `translate_to` in the settings, default `ru`): when it is on, each English
-  line of the other side and each English SAY line is translated by a separate cheap assistant session. The
-  translation is only shown live; it is not saved, not in the copied transcript and not in the summary.
-
 Hotkeys come from `hotkeys` in the settings: `ask_now` (default `ctrl+alt+q`, "What do I answer?"),
-`toggle_active` (default `ctrl+alt+a`); `ask_hard` and `not_for_me` can be added. A hotkey that another
-program already uses is shown in the status bar and the button still works. On Windows they are global.
-On macOS they work while the window is focused, and `ctrl` means Command, `alt` Option and `win` Control;
-the status bar shows them as macOS writes them.
+`toggle_active` (default `ctrl+alt+a`); `ask_hard` and `not_for_me` can be added. They are shown on the
+buttons, in the tooltips and at the bottom of the live screen. A hotkey that another program already uses is
+reported on the start screen, and the button still works. On Windows they are global. On macOS they work while
+the window is focused, and `ctrl` means Command, `alt` Option and `win` Control; the window shows them as macOS
+writes them.
 
 Audio devices: `mic_device` and `them_device` in the settings pick an input by part of its name (empty: the
 default microphone; for the other side the speaker loopback on Windows and the first "BlackHole" input on
 macOS).
 
-Without `OPENAI_API_KEY` the window still opens and says so; Prepare works, Start is disabled until you add
-the key with **Settings…**.
+Without `OPENAI_API_KEY` the window still opens and says so. You can still prepare a brief and type questions,
+but the call is not heard until you add the key with **Settings**.
 
-WAV mode for testing: in Audio choose "Two WAV files (test)" and pick a `me` (microphone) and/or `them`
+WAV mode for testing: in Audio choose "Test with WAV files…" and pick a `me` (microphone) and/or `them`
 (other side) WAV. They play in real time as if they were the call. The same files can be run without the
 window: `.venv\Scripts\python tools\demo_meeting.py --me me.wav --them them.wav` (see `--help`).
 

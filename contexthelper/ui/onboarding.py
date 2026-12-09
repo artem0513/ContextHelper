@@ -3,44 +3,63 @@ from pathlib import Path
 from typing import Callable
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import (QButtonGroup, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPushButton, QRadioButton,
-                               QVBoxLayout, QWidget, QWizard, QWizardPage)
+from PySide6.QtWidgets import (QButtonGroup, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QRadioButton, QVBoxLayout,
+                               QWidget, QWizard, QWizardPage)
 
 from contexthelper.config import Settings
 from contexthelper.secrets import read_secrets_file, save_secret
 from contexthelper.stt.openai_api import KEY_NAME, KEY_OFFLINE, KEY_OK, KEY_REJECTED, MODEL
+from contexthelper.ui import theme
 from contexthelper.ui.background import Background
-from contexthelper.ui.card import ACTIVE_COLOR, ERROR_COLORS, dim, plain_label, themed
 from contexthelper.ui.icon import app_icon
-from contexthelper.ui.window import APP_NAME, NOTICE_COLORS
+from contexthelper.ui.widgets import Banner, button, label, set_tone
+from contexthelper.ui.window import APP_NAME
 
 KEYS_URL = "https://platform.openai.com/api-keys"
-OK_COLORS = (ACTIVE_COLOR, "#81c995")
 NAMES_EXAMPLE = "e.g. Alex, Алекс, Саша"
 CHECKING = "Checking…"
 LATER = "coming later"
-WIZARD_SIZE = (620, 440)
-GAP = 8
+WIZARD_SIZE = (640, 520)
+BUTTON_WIDTH = 96
+PAGE_MARGINS = (28, 24, 28, 8)
+WIZARD_MARGINS = (0, 0, 12, 10)
+STEPS = 3
+BUTTON_TEXTS = {QWizard.WizardButton.NextButton: "Next", QWizard.WizardButton.BackButton: "Back",
+                QWizard.WizardButton.FinishButton: "Save", QWizard.WizardButton.CancelButton: "Cancel"}
+GAP = 12
 KEY_RESULTS = {KEY_OK: ("Key OK.", True),
                KEY_REJECTED: ("Key rejected: OpenAI does not accept it. Copy the whole key again.", False),
                KEY_OFFLINE: ("No connection to OpenAI. Check the internet and try again; you can still save the key.",
                              False)}
 
 
-def show_status(label: QLabel, text: str, good: bool | None = None) -> None:
-    label.setText(text)
-    label.setStyleSheet("" if good is None else f"color: {themed(OK_COLORS if good else ERROR_COLORS)};")
+def show_status(widget: QLabel, text: str, good: bool | None = None) -> None:
+    widget.setText(text)
+    set_tone(widget, None if good is None else "success" if good else "danger")
 
 
 def link(url: str, text: str) -> QLabel:
-    label = QLabel(f'<a href="{url}">{text}</a>')
-    label.setTextFormat(Qt.TextFormat.RichText)
-    label.setOpenExternalLinks(True)
-    return label
+    widget = QLabel(f'<a href="{url}">{text}</a>' if url else "")
+    widget.setTextFormat(Qt.TextFormat.RichText)
+    widget.setOpenExternalLinks(True)
+    return widget
+
+
+def plain_label(text: str = "", tone: str | None = None) -> QLabel:
+    return label(text, "body", tone, wrap=True)
+
+
+def page_header(layout: QVBoxLayout, title: str, step: int) -> None:
+    layout.setContentsMargins(*PAGE_MARGINS)
+    layout.setSpacing(GAP - 4)
+    layout.addWidget(label(f"Step {step} of {STEPS}", "caption", "muted"))
+    layout.addWidget(label(title, "title"))
+    layout.addSpacing(GAP - 4)
 
 
 def row(*widgets: QWidget) -> QHBoxLayout:
     layout = QHBoxLayout()
+    layout.setSpacing(8)
     for widget in widgets:
         layout.addWidget(widget, 1 if isinstance(widget, QLineEdit) else 0)
     if not any(isinstance(widget, QLineEdit) for widget in widgets):
@@ -66,33 +85,33 @@ class KeyPage(QWizardPage):
         self.saved = read_secrets_file(path).get(KEY_NAME, "")
         self.environment = os.environ.get(KEY_NAME, "")
         self.checks = 0
-        self.setTitle("OpenAI key for speech recognition")
         intro = plain_label(f"The OpenAI key is used only to turn the call into text ({MODEL}). "
                             f"{subscriptions(choices)}")
-        self.environment_note = plain_label(f"{KEY_NAME} is set in the environment, so that key is used: the "
-                                            "environment wins over a key saved here. You can skip this page.")
-        self.environment_note.setStyleSheet(f"background: {themed(NOTICE_COLORS)}; border-radius: 6px; "
-                                            "padding: 6px 8px;")
-        self.environment_note.setVisible(bool(self.environment))
+        self.environment_note = Banner(closable=False)
+        if self.environment:
+            self.environment_note.show_message("warning", f"{KEY_NAME} is set in the environment, so that key is "
+                                                          "used: the environment wins over a key saved here. You can "
+                                                          "skip this page.")
         self.field = QLineEdit(self.saved)
+        self.field.setFixedHeight(theme.BUTTON_HEIGHT)
         self.field.setEchoMode(QLineEdit.EchoMode.Password)
         self.field.setPlaceholderText("sk-…")
         self.field.textChanged.connect(self.key_changed)
-        self.show_key = QPushButton("Show")
+        self.show_key = button("Show", "secondary")
         self.show_key.setCheckable(True)
         self.show_key.toggled.connect(self.toggle_key)
-        self.check_button = QPushButton("Check")
-        self.check_button.setToolTip("Ask OpenAI whether it accepts the key")
+        self.check_button = button("Check", "tonal", "check", "Ask OpenAI whether it accepts the key")
         self.check_button.clicked.connect(self.start_check)
         self.status = plain_label("A key is already saved." if self.saved else "")
-        where = plain_label(f"Finish saves the key to {path}. Without a key the window still opens and Prepare "
-                            "works, but Start (listening) stays off.")
-        dim(where, True)
+        where = plain_label(f"Save stores the key in {path}. Without a key the window still opens and you can "
+                            "prepare and type questions, but the call is not heard.", "muted")
+        theme.set_font(where, "caption")
         layout = QVBoxLayout(self)
+        page_header(layout, "OpenAI key for speech recognition", 1)
         layout.addWidget(intro)
         layout.addWidget(self.environment_note)
         layout.addSpacing(GAP)
-        layout.addWidget(QLabel(f"OpenAI API key ({KEY_NAME})"))
+        layout.addWidget(label(f"OpenAI API key ({KEY_NAME})", "strong"))
         layout.addLayout(row(self.field, self.show_key, self.check_button))
         layout.addWidget(self.status)
         layout.addWidget(link(KEYS_URL, "Create or copy a key on the OpenAI API keys page"))
@@ -136,7 +155,6 @@ class AgentPage(QWizardPage):
         super().__init__()
         self.choices = {choice.name: choice for choice in choices}
         self.checks = 0
-        self.setTitle("Assistant")
         intro = plain_label("The assistant suggests what to say. It reads a read-only fork of one of your working "
                             "sessions and runs on your own subscription.")
         self.group = QButtonGroup(self)
@@ -144,20 +162,21 @@ class AgentPage(QWizardPage):
         available = [choice.name for choice in choices if choice.check]
         selected = selected if selected in available else available[0]
         layout = QVBoxLayout(self)
+        page_header(layout, "Assistant", 2)
         layout.addWidget(intro)
         layout.addSpacing(GAP)
         for choice in choices:
-            button = QRadioButton(choice.label if choice.check else f"{choice.label} — {LATER}")
-            button.setEnabled(choice.check is not None)
-            button.setChecked(choice.name == selected)
-            button.toggled.connect(lambda on: on and self.start_check())
-            self.group.addButton(button)
-            self.buttons[choice.name] = button
-            layout.addWidget(button)
+            radio = QRadioButton(choice.label if choice.check else f"{choice.label} — {LATER}")
+            radio.setEnabled(choice.check is not None)
+            radio.setChecked(choice.name == selected)
+            radio.toggled.connect(lambda on: on and self.start_check())
+            self.group.addButton(radio)
+            self.buttons[choice.name] = radio
+            layout.addWidget(radio)
         self.status = plain_label()
         self.status.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self.help = link("", "")
-        self.again = QPushButton("Check again")
+        self.again = button("Check again", "secondary", "refresh-cw")
         self.again.clicked.connect(self.start_check)
         layout.addSpacing(GAP)
         layout.addWidget(self.status)
@@ -191,15 +210,15 @@ class AgentPage(QWizardPage):
 class NamesPage(QWizardPage):
     def __init__(self, names: list[str]):
         super().__init__()
-        self.setTitle("Your names")
         intro = plain_label("The names people call you on calls, separated by commas. Add every spelling and short "
                             "form, in each language of your calls.")
         self.field = QLineEdit(", ".join(names))
+        self.field.setFixedHeight(theme.BUTTON_HEIGHT)
         self.field.setPlaceholderText(NAMES_EXAMPLE)
-        why = plain_label("When someone says one of these names and asks a question, the meeting card turns red and "
-                          "a bar at the top says \"You are being asked\".")
-        dim(why, True)
+        why = plain_label("When someone says one of these names and asks a question, the line card turns red and a "
+                          "banner says \"You are being asked\".", "muted")
         layout = QVBoxLayout(self)
+        page_header(layout, "Your names", 3)
         layout.addWidget(intro)
         layout.addSpacing(GAP)
         layout.addWidget(self.field)
@@ -214,17 +233,27 @@ class OnboardingWizard(QWizard):
     def __init__(self, settings: Settings, choices, check_key: Callable[[str], str], secrets_path: Path,
                  parent: QWidget | None = None):
         super().__init__(parent)
+        theme.ensure()
         self.settings = settings
         self.secrets_path = secrets_path
         self.setWindowTitle(f"{APP_NAME} settings")
         self.setWindowIcon(app_icon())
-        self.setWizardStyle(QWizard.WizardStyle.ModernStyle)
+        self.setWizardStyle(QWizard.WizardStyle.ClassicStyle)
+        self.setOption(QWizard.WizardOption.NoDefaultButton, False)
         self.setOption(QWizard.WizardOption.NoBackButtonOnStartPage)
         self.key_page = KeyPage(check_key, choices, secrets_path)
         self.agent_page = AgentPage(choices, settings.engine)
         self.names_page = NamesPage(settings.my_names)
         for page in (self.key_page, self.agent_page, self.names_page):
             self.addPage(page)
+        for which, text in BUTTON_TEXTS.items():
+            self.setButtonText(which, text)
+            self.button(which).setFixedHeight(theme.BUTTON_HEIGHT)
+            self.button(which).setMinimumWidth(BUTTON_WIDTH)
+            self.button(which).setCursor(Qt.CursorShape.PointingHandCursor)
+            theme.set_property(self.button(which), "variant", "primary" if which in (
+                QWizard.WizardButton.NextButton, QWizard.WizardButton.FinishButton) else "secondary")
+        self.setContentsMargins(*WIZARD_MARGINS)
         self.resize(*WIZARD_SIZE)
 
     def accept(self) -> None:
