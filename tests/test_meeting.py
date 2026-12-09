@@ -996,3 +996,18 @@ def test_not_for_me_and_a_late_note_do_nothing_after_discard(tmp_path):
     other.save_screenshots = discard_first
     assert not other.send_note("which line?", [PNG])
     assert not other.folder.exists() and other_events.of("utterance") == [] and other_events.of("error") == []
+
+
+def test_a_usage_file_that_cannot_be_written_does_not_lose_the_hint(tmp_path):
+    meeting, engine, events, clock = build(tmp_path)
+    (meeting.folder / "usage.json").mkdir()
+    meeting.start()
+    say(meeting, clock, "them", "Artem, can you check the logs?")
+    assert wait_for(lambda: events.of("hint"))
+    say(meeting, clock, "them", "Artem, and why did the retry fail?")
+    assert wait_for(lambda: len(events.of("hint")) == 2)
+    errors = [e["message"] for e in events.of("error") if e["message"].startswith("usage:")]
+    assert len(errors) == 1 and "usage.json" in errors[0]
+    assert events.of("usage")[-1]["turns"] >= 2
+    meeting.finish()
+    assert all(s.closed for s in engine.sessions)

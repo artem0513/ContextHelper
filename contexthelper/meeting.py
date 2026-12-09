@@ -89,6 +89,7 @@ class Meeting:
         self.translations: dict[int, str] = {}
         self.say_translation: dict | None = None
         self.hints = 0
+        self.usage_write_failed = False
         self.inbox: queue.Queue = queue.Queue()
         self.jobs: queue.Queue = queue.Queue()
         self.turn_lock = threading.Lock()
@@ -622,9 +623,17 @@ class Meeting:
 
     def publish_usage(self) -> None:
         payload = self.usage()
+        failure = None
         with self.file_lock:
             if not self.discarded:
-                (self.folder / "usage.json").write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+                try:
+                    (self.folder / "usage.json").write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+                    self.usage_write_failed = False
+                except OSError as error:
+                    failure = None if self.usage_write_failed else error
+                    self.usage_write_failed = True
+        if failure is not None:
+            self.on_error(f"usage: could not write usage.json: {failure}")
         self.publish("usage", **payload)
 
     def publish_hint(self, reply: str, reason: str) -> None:
