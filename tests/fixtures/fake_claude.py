@@ -66,10 +66,19 @@ def turn(number: int, text: str) -> None:
     emit(result)
 
 
-with open(os.environ["FAKE_CLAUDE_LOG"], "a", encoding="utf-8") as log:
-    stdin = sys.stdin.read() if option("--output-format") == "json" else None
-    log.write(json.dumps({"argv": argv, "cwd": os.getcwd(), "files": os.listdir("."), "stdin": stdin,
-                          "env": {name: os.environ.get(name) for name in PROVIDER_ENV}}) + "\n")
+stdin = sys.stdin.read() if option("--output-format") == "json" else None
+record = json.dumps({"argv": argv, "cwd": os.getcwd(), "files": os.listdir("."), "stdin": stdin,
+                     "env": {name: os.environ.get(name) for name in PROVIDER_ENV}}) + "\n"
+with open(os.environ["FAKE_CLAUDE_LOG"] + ".lock", "a") as lock:
+    if os.name == "nt":
+        import msvcrt
+        lock.seek(0)
+        msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)
+    else:
+        import fcntl
+        fcntl.flock(lock, fcntl.LOCK_EX)
+    with open(os.environ["FAKE_CLAUDE_LOG"], "a", encoding="utf-8") as log:
+        log.write(record)
 
 if mode == "exit":
     sys.stderr.write("No conversation found with session ID\n")

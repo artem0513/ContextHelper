@@ -2,6 +2,7 @@ import os
 
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
 
+import sys
 import time
 
 from PySide6.QtCore import QCoreApplication, QMimeData, QPointF, QSize, Qt, QUrl
@@ -58,7 +59,9 @@ def paste(live: LiveView) -> None:
 def test_pasting_a_clipboard_image_adds_a_thumbnail_and_remove_drops_it(tmp_path):
     live = make_live(tmp_path)
     composer = live.composer
-    assert composer.note.placeholderText() == note_placeholder() == "Add a note or paste a screenshot (Ctrl+V)…" and composer.thumbs.isHidden()
+    keys = "⌘V" if sys.platform == "darwin" else "Ctrl+V"
+    assert composer.note.placeholderText() == note_placeholder() == f"Add a note or paste a screenshot ({keys})…"
+    assert composer.thumbs.isHidden()
     assert not composer.send_button.isEnabled()
     QGuiApplication.clipboard().setImage(picture(800, 400))
     paste(live)
