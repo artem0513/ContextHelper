@@ -29,6 +29,8 @@ CHECK_FIELD = re.compile(r"^[\s>*_#`-]*(status|answer|follow[\s_-]?up)[\s*_`]*:[
 POINT_MARK = re.compile(r"^\s*(?:[-*•]|\d+[.)])\s*")
 MAX_CRITERIA = 3
 ANSWERED, PARTIAL, NOT_YET = "answered", "partial", "not_yet"
+CHOICE_MARK = "|"
+STATUS_CHOICES = f" {CHOICE_MARK} ".join((ANSWERED, PARTIAL, NOT_YET))
 AGENDA_STATUS_WORDS = {"open": "not asked", "current": "not answered yet", "partial": "partly answered",
                        "answered": "answered", "skipped": "skipped"}
 
@@ -270,7 +272,7 @@ The call since the question was asked:
 {transcript_block.strip() or "(no speech)"}
 
 Reply in exactly this format and nothing else, in the language the others speak in the transcript above:
-STATUS: answered | partial | not_yet
+STATUS: {STATUS_CHOICES}
 ANSWER: <one line: what they answered; "-" if nothing yet>
 FOLLOW_UP: <only for partial: one short question the owner can ask to get the missing part; otherwise ->
 answered: the answer basically covers the question, even if a minor detail is missing. partial: an important part of what the question asks is still missing, or the answer stayed vague. not_yet: they have not answered it yet."""
@@ -282,7 +284,9 @@ def parse_check(text: str) -> tuple[str, str, str]:
         match = CHECK_FIELD.match(line)
         if match:
             key = "follow_up" if match[1].lower().startswith("follow") else match[1].lower()
-            found.setdefault(key, clean(match[2]))
+            value = clean(match[2])
+            if not (key == "status" and CHOICE_MARK in value):
+                found.setdefault(key, value)
     words = re.findall(r"[a-z]+", found.get("status", "").lower())
     status = {"answered": ANSWERED, "partial": PARTIAL, "partially": PARTIAL}.get(words[0] if words else "", NOT_YET)
     answer, follow_up = (found.get(key, "") for key in ("answer", "follow_up"))

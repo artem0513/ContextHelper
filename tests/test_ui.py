@@ -31,8 +31,8 @@ from contexthelper.ui.hotkeys import WM_HOTKEY, GlobalHotkeys
 from contexthelper.ui.icon import CANVAS, app_icon, icon_image
 from contexthelper.ui.live import (IDLE_LISTENING, NORMAL, NOTHING, THINKING, LiveView, limit_text, usage_chip,
                                    usage_text)
-from contexthelper.ui.start import (COUNT_ROLE, ENGINE_ROLE, GENERAL, GENERAL_NAME, NO_SESSION, PATH_ROLE,
-                                    PREPARE_TEXT, TIME_ROLE, StartView, friendly_time, group_sessions)
+from contexthelper.ui.start import (COUNT_ROLE, ENGINE_ROLE, GENERAL, GENERAL_NAME, MAX_SAVED_AGENDAS, NO_SESSION,
+                                    PATH_ROLE, PREPARE_TEXT, TIME_ROLE, StartView, friendly_time, group_sessions)
 from contexthelper.ui.window import GLOBAL_ONLY_ON_WINDOWS, MainWindow, transcript_name
 from contexthelper.version import VERSION
 from fakes import SUMMARY, FakeEngine, NullSource, ScriptedRecognizer, session_info, settings, silence
@@ -250,6 +250,46 @@ def test_utterances_go_to_the_transcript_as_plain_text(tmp_path):
     assert lines[2].text.font().italic() and lines[1].who.property("tone") == "muted"
     assert live.transcript.count.text() == "3 lines" and live.transcript.copy.isEnabled()
     assert live.transcript.pages.currentWidget() is live.transcript.scroll
+
+
+def test_a_line_that_comes_late_is_shown_at_its_time_with_its_translation_and_the_view_stays_at_the_bottom(tmp_path):
+    meeting = make_meeting(tmp_path)
+    live = LiveView(meeting)
+    live.resize(800, 500)
+    live.show()
+    live.translate.click()
+    assert meeting.translation_enabled
+    for number in range(30):
+        live.handle(event(meeting, "utterance", index=number, speaker="them", text=f"Earlier line number {number}",
+                          start=float(number), end=number + 0.8, translating=False))
+    bar = live.transcript.scroll.verticalScrollBar()
+    assert pump(lambda: bar.maximum() > 0 and bar.value() == bar.maximum())
+    live.handle(event(meeting, "utterance", index=30, speaker="them", text="Why do we retry twice here?", start=40.0,
+                      end=42.0, translating=True))
+    live.handle(event(meeting, "utterance", index=31, speaker="me", text="When do we freeze the branch?", start=37.0,
+                      end=39.0, translating=False))
+    live.handle(event(meeting, "utterance", index=32, speaker="me (typed)", text="same second", start=40.0, end=40.0,
+                      translating=False))
+    *_, held, them, typed = live.transcript.lines
+    assert (held.index, them.index, typed.index) == (31, 30, 32)
+    assert them.pending and them.block.isVisibleTo(live) and not held.block.isVisibleTo(live)
+    live.handle(event(meeting, "translation", index=30, speaker="them", source="Why do we retry twice here?",
+                      text="Почему мы повторяем дважды?", language="ru"))
+    assert live.transcript.lines[-2] is them and them.block.text.text() == "Почему мы повторяем дважды?"
+    assert live.transcript.plain_text().splitlines()[-3:] == [
+        f"{held.time.text()} Me When do we freeze the branch?", f"{them.time.text()} Them Why do we retry twice here?",
+        f"{typed.time.text()} Me (typed) same second"]
+    assert [live.transcript.list.itemAt(number).widget() for number in range(3)] == live.transcript.lines[:3]
+    assert live.transcript.list.itemAt(len(live.transcript.lines) - 1).widget() is typed
+    assert pump(lambda: bar.value() == bar.maximum())
+    bar.setValue(0)
+    assert not live.transcript.stick
+    live.handle(event(meeting, "utterance", index=33, speaker="me", text="Another late line", start=38.0, end=39.0,
+                      translating=False))
+    pump()
+    assert bar.value() == 0 and [line.index for line in live.transcript.lines[-4:]] == [31, 33, 30, 32]
+    live.close()
+    meeting.discard()
 
 
 def test_collapsed_transcript_shows_the_last_three_lines(tmp_path):
@@ -1252,6 +1292,17 @@ def test_the_start_screen_remembers_an_agenda_per_session(tmp_path):
     general = StartView(config(tmp_path), FakeEngine(), now=lambda: NOW)
     general.restore({"kind": "general", "agendas": saved})
     assert general.agenda() == ["General question?"]
+
+
+def test_saved_agendas_keep_the_sessions_used_last(tmp_path):
+    view = picker(tmp_path, SESSIONS)
+    older = {f"old{number}": [f"Question {number}?"] for number in range(MAX_SAVED_AGENDAS)}
+    view.restore({"kind": "work", "agendas": {"a1": ["Freeze date?"], **older}})
+    assert view.selected_session().id == "a1" and view.agenda() == ["Freeze date?"]
+    view.tree.setCurrentItem(view.tree.topLevelItem(1).child(0))
+    assert view.selected_session().id == "b1"
+    saved = view.choices()["agendas"]
+    assert len(saved) == MAX_SAVED_AGENDAS and list(saved)[-1] == "a1" and "old0" not in saved
 
 
 def test_the_window_starts_a_general_meeting_with_an_agenda_and_prepares_it(tmp_path):

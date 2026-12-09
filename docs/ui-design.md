@@ -80,7 +80,9 @@ References: live-suggestion overlays (Cluely, Final Round AI) for the floating p
 - Composer: one rounded field "Add a note or paste a screenshot (Ctrl+V)…" with Screenshot, Attach and Send
   icon buttons; thumbnails with × above it.
 - Transcript: a collapsible panel (collapsed shows the last three lines); header actions **Copy** and
-  **Save…**. Speaker labels: "Them" in the accent colour, "Me" muted, typed notes in italics.
+  **Save…**. Speaker labels: "Them" in the accent colour, "Me" muted, typed notes in italics. Lines are in time
+  order: a line that arrives late (a "me" line held by the echo filter) goes in at its start time, with its
+  translation; the view stays at the bottom only when it was there.
 - Footer: **Finish meeting** on the right.
 
 ### 3. Summary

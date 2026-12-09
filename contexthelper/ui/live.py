@@ -511,9 +511,11 @@ class LiveView(QWidget):
     def add_line(self, data: dict) -> None:
         speaker = data.get("speaker", "")
         text = data.get("text", "")
-        clock = self.meeting.transcript.clock(float(data.get("start") or 0.0))[:5]
+        start = float(data.get("start") or 0.0)
+        clock = self.meeting.transcript.clock(start)[:5]
         pending = self.translating(data, speaker == THEM and mostly_latin(text))
-        self.transcript.add_line(data.get("index"), speaker, text, clock, pending, self.meeting.translation_target)
+        self.transcript.add_line(data.get("index"), speaker, text, clock, start, pending,
+                                 self.meeting.translation_target)
 
     def translating(self, data: dict, wanted: bool) -> bool:
         queued = data.get("translating")

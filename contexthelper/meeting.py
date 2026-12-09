@@ -39,6 +39,7 @@ ECHO_HINT_DROPS = 3
 ECHO_FOUND = "the microphone hears the call: lines it repeats are removed"
 ASKED_CONTEXT_S = 30.0
 NO_SPEECH = "No speech was recorded."
+AGENDA_NOT_PREPARED = "Could not prepare your questions: they stay as you wrote them"
 MAX_CHECK_CHARS = 12000
 BAD_FILENAME = re.compile(r'[<>:"/\\|?*\x00-\x1f]+')
 STOP = object()
@@ -178,7 +179,8 @@ class Meeting:
         self.ensure_threads()
         if self.is_general:
             self.status("general meeting: no working session, no brief")
-            return self.prepare_agenda()
+            self.prepare_agenda()
+            return not self.discarded
         self.status("preparing the brief")
         reply = self.converse(prompts.prepare(self.name, self.language, self.decision_log()), "prepare",
                               stream=False, rules=False)
@@ -200,9 +202,9 @@ class Meeting:
         self.prepare_agenda()
         return True
 
-    def prepare_agenda(self) -> bool:
+    def prepare_agenda(self) -> None:
         if not self.has_agenda:
-            return True
+            return
         with self.agenda_lock:
             questions = [item.text for item in self.agenda.items]
         self.status("preparing your questions")
@@ -211,8 +213,9 @@ class Meeting:
         with self.agenda_lock:
             if reply is not None:
                 self.agenda.prepared(prompts.parse_agenda(reply, len(questions)))
+        if reply is None and not self.discarded:
+            self.publish("error", message=AGENDA_NOT_PREPARED)
         self.publish_agenda()
-        return reply is not None
 
     def start(self) -> None:
         if self.finished or self.listening:
@@ -326,10 +329,11 @@ class Meeting:
             self.stop()
             if not self.listener.close(DRAIN_S):
                 self.publish("error", message="recognition did not finish in time; the summary may miss the last words")
-            self.flush_echo()
             text = None
             try:
-                if self.stop_threads():
+                stopped = self.stop_threads()
+                self.flush_echo()
+                if stopped:
                     text = self.write_summary()
                 else:
                     self.publish("error", message="agent: the running turn did not stop; no summary was written")
@@ -514,7 +518,7 @@ class Meeting:
         elif kind == "agenda":
             self.agenda_action(item[1], item[2])
         elif kind == "checked":
-            self.agenda_checked(item[1], item[2])
+            self.agenda_checked(item[1], item[2], item[3])
 
     def agenda_heard(self, index: int, utterance: Utterance) -> None:
         if not self.has_agenda:
@@ -550,14 +554,15 @@ class Meeting:
                 return
             block = self.transcript.block(spoken(self.transcript.utterances(self.agenda.since)))[-MAX_CHECK_CHARS:]
             prompt = prompts.agenda_check(item.text, item.ask, item.criteria, block, item.answer)
-            if not self.evaluator.check(prompt, lambda reply, i=item.id: self.inbox.put(("checked", i, reply))):
+            if not self.evaluator.check(prompt, lambda reply, i=item.id, e=self.agenda.epoch:
+                                        self.inbox.put(("checked", i, e, reply))):
                 self.agenda.checking = False
         self.publish_agenda()
 
-    def agenda_checked(self, item_id: int, reply: str | None) -> None:
+    def agenda_checked(self, item_id: int, epoch: int, reply: str | None) -> None:
         status, answer, follow_up = prompts.parse_check(reply or "")
         with self.agenda_lock:
-            self.agenda.checked(item_id, status, answer, follow_up)
+            self.agenda.checked(item_id, epoch, status, answer, follow_up)
         self.publish_agenda()
 
     def publish_agenda(self) -> None:

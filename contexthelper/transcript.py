@@ -16,6 +16,10 @@ class Utterance:
     end: float
 
 
+def in_order(utterances: list[Utterance]) -> list[Utterance]:
+    return sorted(utterances, key=lambda utterance: utterance.start)
+
+
 class Transcript:
     def __init__(self, path: Path, started_at: datetime | None = None, title: str = ""):
         self.path = Path(path)
@@ -33,11 +37,11 @@ class Transcript:
         return f"[{utterance.speaker} {self.clock(utterance.start)}] {utterance.text}"
 
     def block(self, utterances: list[Utterance]) -> str:
-        return "\n".join(self.line(u) for u in utterances)
+        return "\n".join(self.line(u) for u in in_order(utterances))
 
     def plain_text(self) -> str:
         return "\n".join(f"{self.clock(u.start)} {SPEAKER_LABELS.get(u.speaker, u.speaker)}: {' '.join(u.text.split())}"
-                         for u in sorted(self.utterances(), key=lambda u: u.start))
+                         for u in in_order(self.utterances()))
 
     def append(self, utterance: Utterance) -> int:
         with self.lock:

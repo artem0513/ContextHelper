@@ -13,6 +13,7 @@ CONTEXT = 64
 FRAME_SECONDS = FRAME / SAMPLE_RATE
 RELEASE_GAP = 0.15
 MAX_CHUNK_S = 30.0
+PAD_S = 0.2
 MODEL_PATH = Path(__file__).resolve().parent / "models" / "silero_vad.onnx"
 
 
@@ -46,7 +47,7 @@ class Chunk:
 
 class Segmenter:
     def __init__(self, detector: Callable[[np.ndarray], float] | None = None, threshold: float = 0.5,
-                 min_pause: float = 0.6, max_chunk: float = MAX_CHUNK_S, min_speech: float = 0.25, pad: float = 0.2):
+                 min_pause: float = 0.6, max_chunk: float = MAX_CHUNK_S, min_speech: float = 0.25, pad: float = PAD_S):
         self.detector = detector or SileroVad()
         self.threshold = threshold
         self.release = threshold - RELEASE_GAP

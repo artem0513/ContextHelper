@@ -1049,8 +1049,10 @@ def test_my_own_words_are_committed_after_the_hold_and_only_they_activate(tmp_pa
     meeting, engine, events, clock = build(tmp_path, echo_filter=True)
     meeting.prepare()
     meeting.start()
-    say(meeting, clock, "them", "We need to decide how the retry should behave")
-    say(meeting, clock, "me", "We need to decide how the retry should behave", after=10)
+    at = meeting.now()
+    meeting.on_utterance(Utterance("them", "We need to decide how the retry should behave", at, at + 2))
+    meeting.on_utterance(Utterance("me", "We need to decide how the retry should behave", at + 0.1, at + 2.2))
+    clock.advance(12)
     time.sleep(TICKS)
     assert events.of("mode") == [] and [u["speaker"] for u in events.of("utterance")] == ["them"]
     say(meeting, clock, "me", "I can explain why I added the second retry", after=1.0)
@@ -1076,6 +1078,24 @@ def test_talk_over_typed_notes_and_finish_keep_my_lines(tmp_path):
     assert "Me: Can you send me the logs first?" in text and "Me: And who owns the rollback plan?" in text
     assert "Me (typed): We deploy on Friday after the review." in text
     assert "And who owns the rollback plan?" in sends(engine)[-1] and events.of("echo") == []
+
+
+def test_a_line_that_comes_while_finish_stops_the_threads_is_in_the_summary_and_later_lines_are_kept(tmp_path):
+    meeting, engine, events, clock = build(tmp_path, echo_filter=True)
+    meeting.start()
+    say(meeting, clock, "them", "We agreed to ship on Friday")
+    at = meeting.now()
+    stop_threads = meeting.stop_threads
+
+    def late_line_then_stop():
+        meeting.on_utterance(Utterance("me", "I will update the release notes", at, at + 2))
+        return stop_threads()
+    meeting.stop_threads = late_line_then_stop
+    assert meeting.finish() == SUMMARY
+    assert "I will update the release notes" in sends(engine)[-1]
+    assert "Me: I will update the release notes" in meeting.transcript_text()
+    meeting.on_utterance(Utterance("me", "One more thing after the end", at + 3, at + 4))
+    assert "Me: One more thing after the end" in meeting.transcript_text()
 
 
 def test_with_the_echo_filter_off_my_lines_are_committed_at_once(tmp_path):

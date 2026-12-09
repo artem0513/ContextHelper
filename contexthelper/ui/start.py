@@ -383,6 +383,7 @@ class StartView(QWidget):
         if not key or key == self.agenda_key:
             return
         if self.agenda_key:
+            self.agendas.pop(self.agenda_key, None)
             self.agendas[self.agenda_key] = self.agenda()
         self.agenda_key = key
         self.agenda_edit.setPlainText("\n".join(self.agendas.get(key, [])))

@@ -145,9 +145,10 @@ default microphone; for the other side the speaker loopback on Windows and the f
 macOS).
 
 With speakers instead of headphones the microphone also hears the other side. Their words then come back as your
-lines a few seconds apart. The echo filter removes such copies (your lines appear about 4 seconds late for this);
-after three of them the live screen suggests headphones. `"echo_filter": false` in the settings turns it off;
-`echo_hold_s`, `echo_window_s` and `echo_similarity` tune it.
+lines, said at the same moment as theirs. The echo filter removes such copies and keeps what you say after them,
+for example when you repeat their question back (your lines appear about 4 seconds late for this); after three
+copies the live screen suggests headphones. `"echo_filter": false` in the settings turns it off; `echo_hold_s`,
+`echo_window_s`, `echo_start_offset_s` and `echo_similarity` tune it.
 
 Without `OPENAI_API_KEY` the window still opens and says so. You can still prepare a brief and type questions,
 but the call is not heard until you add the key with **Settings**.

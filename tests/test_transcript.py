@@ -30,6 +30,16 @@ def test_since_last_seconds_and_block(tmp_path):
     assert transcript.last_seconds(10) == [transcript.since(9)[0]]
 
 
+def test_a_block_is_in_time_order_while_the_file_keeps_the_order_lines_came_in(tmp_path):
+    transcript = Transcript(tmp_path / "t.md", STARTED)
+    transcript.append(Utterance("them", "Friday at six.", 14.0, 16.0))
+    transcript.append(Utterance("me", "When do we freeze?", 10.0, 12.0))
+    assert transcript.block(transcript.utterances()) == ("[me 12:00:10] When do we freeze?\n"
+                                                         "[them 12:00:14] Friday at six.")
+    assert (tmp_path / "t.md").read_text(encoding="utf-8").splitlines() == ["- [them 12:00:14] Friday at six.",
+                                                                             "- [me 12:00:10] When do we freeze?"]
+
+
 def test_empty_transcript(tmp_path):
     transcript = Transcript(tmp_path / "t.md")
     assert transcript.last_seconds(100) == [] and transcript.since(0) == [] and transcript.block([]) == ""

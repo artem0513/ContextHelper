@@ -11,7 +11,7 @@ OPEN, CURRENT, PARTIAL, ANSWERED, SKIPPED = "open", "current", "partial", "answe
 DONE = (ANSWERED, SKIPPED)
 MARKED = "marked by you"
 ROLE = "filter"
-ASKED_SHARE = 0.5
+ASKED_SHARE = 0.75
 WORD_SIMILARITY = 0.75
 CONTENT_WORD_CHARS = 4
 TURNS_PER_SESSION = 20
@@ -52,6 +52,7 @@ class Agenda:
         self.heard = False
         self.checking = False
         self.last_me: Utterance | None = None
+        self.epoch = 0
         self.advance()
 
     def payload(self) -> dict:
@@ -78,9 +79,11 @@ class Agenda:
             item.status = CURRENT
         item.asked = False
         self.current, self.heard, self.last_me = item, False, None
+        self.epoch += 1
 
     def leave(self, status: str | None = None) -> None:
         item, self.current = self.current, None
+        self.epoch += 1
         if item is None:
             return
         item.asked = False
@@ -110,6 +113,7 @@ class Agenda:
         if self.current is None:
             return False
         self.current.asked, self.since, self.upto, self.heard = True, since, upto, heard
+        self.epoch += 1
         return True
 
     def due(self, quiet: bool, upto: int) -> Item | None:
@@ -119,10 +123,10 @@ class Agenda:
         self.checking, self.heard, self.upto = True, False, upto
         return item
 
-    def checked(self, item_id: int, status: str, answer: str, follow_up: str) -> None:
+    def checked(self, item_id: int, epoch: int, status: str, answer: str, follow_up: str) -> None:
         self.checking = False
         item = self.current
-        if item is None or item.id != item_id:
+        if item is None or item.id != item_id or epoch != self.epoch:
             return
         if status == prompts.ANSWERED:
             item.answer, item.follow_up = answer or item.answer, ""
@@ -155,6 +159,7 @@ class Agenda:
         if item is None or item.status not in (*DONE, PARTIAL):
             return False
         item.answer, item.follow_up = "", ""
+        self.epoch += 1
         if item is self.current:
             item.status, item.asked = CURRENT, False
         else:
@@ -200,7 +205,11 @@ class Evaluator:
         try:
             reply = self.ask(prompt)
         except Exception as error:
+            self.drop_session()
             self.report(str(error))
+        with self.lock:
+            if self.thread is threading.current_thread():
+                self.thread = None
         done(reply)
 
     def report(self, message: str) -> None:

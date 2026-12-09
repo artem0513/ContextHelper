@@ -2,13 +2,13 @@ import re
 from difflib import SequenceMatcher
 
 from contexthelper.transcript import ME, THEM, Utterance
-from contexthelper.vad import MAX_CHUNK_S
+from contexthelper.vad import MAX_CHUNK_S, PAD_S
 
 WORD = re.compile(r"\w+")
 SPELLING = str.maketrans({"ё": "е", "є": "е", "э": "е", "и": "е", "і": "е", "ї": "е", "ы": "е", "ґ": "г",
                           "ь": None, "ъ": None})
-MIN_BLOCK = 3
-COVER_MIN_WORDS = 3
+SHORT_WORDS = 3
+MIN_LENGTH_RATIO = 0.6
 MAX_HOLD_S = MAX_CHUNK_S + 10.0
 
 
@@ -20,23 +20,39 @@ def similarity(first: str, second: str) -> float:
     return SequenceMatcher(None, first, second, autojunk=False).ratio()
 
 
-def covered(part: str, whole: str) -> float:
-    blocks = SequenceMatcher(None, part, whole, autojunk=False).get_matching_blocks()
-    return sum(block.size for block in blocks if block.size >= MIN_BLOCK) / len(part) if part else 0.0
+def speech_overlap(first: Utterance, second: Utterance) -> float:
+    return min(first.end, second.end) - max(first.start, second.start) - 2 * PAD_S
 
 
-def echoes(line: str, heard: list[str], threshold: float) -> bool:
-    text = normalized(line)
-    others = [other for other in (normalized(item) for item in heard) if other]
-    if not text or not others:
+def at_once(line: Utterance, other: Utterance, offset: float) -> bool:
+    return speech_overlap(line, other) > 0 or abs(line.start - other.start) <= offset
+
+
+def said_during(other: Utterance, start: float, end: float) -> list[str]:
+    words = normalized(other.text).split()
+    span = other.end - other.start
+    if span <= 0:
+        return words
+    first, last = (round(len(words) * min(max(at - other.start, 0.0), span) / span) for at in (start, end))
+    return words[first:last]
+
+
+def comparable(first: int, second: int) -> bool:
+    return min(first, second) >= MIN_LENGTH_RATIO * max(first, second)
+
+
+def echoes(line: Utterance, heard: list[Utterance], offset: float, threshold: float) -> bool:
+    text = normalized(line.text)
+    words = text.split()
+    near = [item for item in heard if at_once(line, item, offset)]
+    if not words or not near:
         return False
-    if any(similarity(text, other) >= threshold for other in others):
-        return True
-    return len(text.split()) >= COVER_MIN_WORDS and covered(text, " ".join(others)) >= threshold
-
-
-def gap(first: Utterance, second: Utterance) -> float:
-    return max(first.start, second.start) - min(first.end, second.end)
+    whole = [normalized(item.text) for item in near]
+    if len(words) < SHORT_WORDS:
+        return text in whole
+    during = " ".join(word for item in near for word in said_during(item, line.start, line.end))
+    return any(similarity(text, other) >= threshold and comparable(len(words), len(other.split()))
+               for other in whole + [during])
 
 
 class EchoFilter:
@@ -48,6 +64,7 @@ class EchoFilter:
         self.them_since: float | None = None
         self.them_quiet: float | None = None
         self.drops = 0
+        self.flushed = False
 
     def on_speech(self, speaker: str, active: bool, at: float) -> None:
         if speaker != THEM:
@@ -59,7 +76,7 @@ class EchoFilter:
         self.them_speaking = active
 
     def add(self, utterance: Utterance) -> list[Utterance]:
-        if not self.settings.echo_filter or utterance.speaker not in (ME, THEM):
+        if self.flushed or not self.settings.echo_filter or utterance.speaker not in (ME, THEM):
             return [utterance]
         if utterance.speaker == THEM:
             self.heard.append(utterance)
@@ -75,8 +92,7 @@ class EchoFilter:
         return []
 
     def is_echo(self, utterance: Utterance) -> bool:
-        near = [item.text for item in self.heard if gap(utterance, item) <= self.settings.echo_window_s]
-        return echoes(utterance.text, near, self.settings.echo_similarity)
+        return echoes(utterance, self.heard, self.settings.echo_start_offset_s, self.settings.echo_similarity)
 
     def due(self, utterance: Utterance, now: float) -> bool:
         if now >= utterance.end + MAX_HOLD_S:
@@ -94,5 +110,5 @@ class EchoFilter:
         return ready
 
     def flush(self) -> list[Utterance]:
-        ready, self.held = self.held, []
+        ready, self.held, self.flushed = self.held, [], True
         return ready

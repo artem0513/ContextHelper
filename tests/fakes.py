@@ -188,6 +188,8 @@ class FakeEngine:
         if isinstance(reply, EngineError):
             yield reply
             return
+        if isinstance(reply, Exception):
+            raise reply
         yield TurnDone(reply, Usage(**vars(self.usage)))
 
     @property

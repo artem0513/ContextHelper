@@ -4,14 +4,14 @@ import time
 import pytest
 
 from contexthelper import prompts
-from contexthelper.agenda import ANSWERED, CURRENT, MARKED, OPEN, PARTIAL, SKIPPED, Agenda, says
+from contexthelper.agenda import ANSWERED, CURRENT, MARKED, OPEN, PARTIAL, SKIPPED, Agenda, Evaluator, says
 from contexthelper.engine.base import EngineError
 from contexthelper.events import EventBus
-from contexthelper.meeting import Meeting
+from contexthelper.meeting import AGENDA_NOT_PREPARED, Meeting
 from contexthelper.transcript import Utterance
 from contexthelper.vad import Segmenter
-from fakes import (CHECK, SUMMARY, FakeClock, FakeEngine, NullSource, Recorder, ScriptedRecognizer, energy,
-                   session_info, settings, wait_for)
+from fakes import (BRIEF, CHECK, NOT_YET, SUMMARY, FakeClock, FakeEngine, NullSource, Recorder, ScriptedRecognizer,
+                   energy, session_info, settings, wait_for)
 
 QUESTIONS = ["When do we freeze the release branch?", "Who owns the database migration?"]
 ANSWERED_REPLY = "STATUS: answered\nANSWER: Friday 18:00, after QA signs off.\nFOLLOW_UP: -"
@@ -139,7 +139,7 @@ def test_the_flow_goes_from_asked_to_answered_and_to_the_next_question():
     assert agenda.due(False, 4) is None
     item = agenda.due(True, 4)
     assert item.id == 1 and agenda.checking and agenda.due(True, 4) is None
-    agenda.checked(1, prompts.ANSWERED, "Friday evening", "")
+    agenda.checked(1, agenda.epoch, prompts.ANSWERED, "Friday evening", "")
     assert statuses(agenda.payload()) == [ANSWERED, CURRENT, OPEN] and agenda.items[0].answer == "Friday evening"
     assert not agenda.checking and agenda.payload()["current"] == 2
 
@@ -149,20 +149,20 @@ def test_partial_shows_a_follow_up_and_not_yet_changes_nothing():
     agenda.asked(0, 0)
     agenda.hear(Utterance("them", "Not sure yet", 1, 2), 0)
     agenda.due(True, 1)
-    agenda.checked(1, prompts.NOT_YET, "", "")
+    agenda.checked(1, agenda.epoch, prompts.NOT_YET, "", "")
     assert statuses(agenda.payload()) == [CURRENT, OPEN] and agenda.due(True, 1) is None
     agenda.hear(Utterance("them", "Not sure yet", 1, 2), 0)
     assert agenda.due(True, 1) is None
     agenda.hear(Utterance("them", "Maria owns it", 3, 4), 1)
     agenda.due(True, 2)
-    agenda.checked(1, prompts.PARTIAL, "Maria owns it", "And the rollback?")
+    agenda.checked(1, agenda.epoch, prompts.PARTIAL, "Maria owns it", "And the rollback?")
     item = agenda.items[0]
     assert (item.status, item.answer, item.follow_up, agenda.current) == (PARTIAL, "Maria owns it", "And the rollback?",
                                                                           item)
     assert agenda.hear(Utterance("me", "So who rolls it back at night then?", 5, 6), 2) is None
     agenda.hear(Utterance("them", "Ivan does", 7, 8), 3)
     assert agenda.due(True, 4).id == 1
-    agenda.checked(1, prompts.ANSWERED, "Maria owns it; Ivan rolls back", "")
+    agenda.checked(1, agenda.epoch, prompts.ANSWERED, "Maria owns it; Ivan rolls back", "")
     assert statuses(agenda.payload()) == [ANSWERED, CURRENT]
 
 
@@ -186,9 +186,80 @@ def test_a_result_for_a_question_that_is_no_longer_current_is_ignored():
     agenda = Agenda(QUESTIONS)
     agenda.asked(0, 0, heard=True)
     agenda.due(True, 0)
+    epoch = agenda.epoch
     agenda.skip()
-    agenda.checked(1, prompts.ANSWERED, "late", "")
+    agenda.checked(1, epoch, prompts.ANSWERED, "late", "")
     assert statuses(agenda.payload()) == [SKIPPED, CURRENT] and not agenda.checking and agenda.items[0].answer == ""
+
+
+@pytest.mark.parametrize("change", [
+    lambda agenda: agenda.select(2) and agenda.select(1),
+    lambda agenda: agenda.reopen(1),
+    lambda agenda: agenda.asked(0, 0),
+])
+def test_a_result_started_before_the_question_was_picked_again_reopened_or_asked_again_is_ignored(change):
+    agenda = Agenda(QUESTIONS)
+    agenda.asked(0, 0, heard=True)
+    agenda.due(True, 0)
+    agenda.checked(1, agenda.epoch, prompts.PARTIAL, "Maria owns it", "And the rollback?")
+    agenda.asked(0, 0, heard=True)
+    item = agenda.due(True, 0)
+    epoch = agenda.epoch
+    assert change(agenda) and agenda.current is item
+    agenda.checked(1, epoch, prompts.ANSWERED, "stale", "")
+    assert agenda.current is item and item.status in (CURRENT, PARTIAL) and item.answer != "stale"
+    assert not agenda.checking
+
+
+def test_unrelated_speech_that_shares_some_words_does_not_count_as_asking():
+    assert not says("the database migration went fine yesterday", QUESTIONS[1])
+    assert says("and who owns the database migration", QUESTIONS[1])
+    agenda = Agenda(QUESTIONS[1:])
+    assert agenda.hear(Utterance("me", "The database migration went fine yesterday.", 1, 3), 0) is None
+    assert agenda.hear(Utterance("me", "So who owns the database migration?", 4, 6), 1) == 4
+
+
+@pytest.mark.parametrize("reply, expected", [
+    ("STATUS: answered | partial | not_yet\nANSWER: -\nFOLLOW_UP: -", (prompts.NOT_YET, "", "")),
+    ("STATUS: answered | partial | not_yet\nSTATUS: partial\nANSWER: Maria owns it\nFOLLOW_UP: And the rollback?",
+     (prompts.PARTIAL, "Maria owns it", "And the rollback?")),
+])
+def test_a_status_that_repeats_the_template_choices_is_not_an_answer(reply, expected):
+    assert prompts.parse_check(reply) == expected
+
+
+def check_prompt():
+    return prompts.agenda_check(QUESTIONS[0], QUESTIONS[0], [], "[them 10:00:00] Friday")
+
+
+def test_a_check_asked_for_from_the_result_of_the_previous_one_is_accepted():
+    engine = FakeEngine()
+    engine.check_replies = [NOT_YET, ANSWERED_REPLY]
+    evaluator = Evaluator(engine, lambda message: None, 5)
+    replies, accepted = [], []
+
+    def first(reply):
+        replies.append(reply)
+        accepted.append(evaluator.check(check_prompt(), replies.append))
+    assert evaluator.check(check_prompt(), first)
+    assert wait_for(lambda: len(replies) == 2)
+    assert accepted == [True] and replies == [NOT_YET, ANSWERED_REPLY]
+    assert evaluator.close()
+
+
+def test_a_check_session_that_raised_is_closed_and_the_next_check_starts_a_new_one():
+    engine = FakeEngine()
+    engine.check_replies = [RuntimeError("broken pipe"), ANSWERED_REPLY]
+    errors, replies = [], []
+    evaluator = Evaluator(engine, errors.append, 5)
+    assert evaluator.check(check_prompt(), replies.append)
+    assert wait_for(lambda: len(replies) == 1)
+    assert replies == [None] and errors == ["agenda: broken pipe"]
+    assert len(engine.sessions) == 1 and engine.sessions[0].closed and evaluator.session is None
+    assert evaluator.check(check_prompt(), replies.append)
+    assert wait_for(lambda: len(replies) == 2)
+    assert replies[1] == ANSWERED_REPLY and len(engine.sessions) == 2 and not engine.sessions[1].closed
+    assert evaluator.close() and engine.sessions[1].closed
 
 
 def test_prepare_on_a_fork_asks_for_the_phrasing_right_after_the_brief(tmp_path):
@@ -224,6 +295,19 @@ def test_a_meeting_without_agenda_prepares_no_extra_turn(tmp_path):
     assert general.prepare() and general_engine.calls == []
     meeting.finish()
     general.finish()
+
+
+@pytest.mark.parametrize("general", [True, False])
+def test_a_failed_preparation_keeps_the_questions_as_written_in_both_kinds_of_meeting(tmp_path, general):
+    meeting, engine, events, clock = build(tmp_path, general=general)
+    engine.replies = ([] if general else [BRIEF]) + [EngineError("overloaded")]
+    assert meeting.prepare()
+    state = meeting.agenda_state()
+    assert [item["ask"] for item in state["items"]] == QUESTIONS and last(events) == state
+    assert [item["criteria"] for item in state["items"]] == [[], []]
+    assert [e["message"] for e in events.of("error")] == ["agent: overloaded", AGENDA_NOT_PREPARED]
+    assert len(events.of("brief")) == (0 if general else 1)
+    meeting.finish()
 
 
 def test_their_answer_after_my_question_and_a_pause_is_checked_on_a_separate_cheap_session(tmp_path):
@@ -388,6 +472,51 @@ def test_transcript_text_and_file_stay_without_agenda_text(tmp_path):
     assert meeting.transcript_text() == expected
     assert "marked by you" not in meeting.transcript_path.read_text(encoding="utf-8")
     meeting.finish()
+
+
+@pytest.mark.parametrize("change", [
+    lambda meeting: (meeting.agenda_select(2), meeting.agenda_select(1)),
+    lambda meeting: meeting.agenda_reopen(1),
+])
+def test_a_check_result_after_the_question_was_picked_again_or_reopened_is_ignored(tmp_path, change):
+    meeting, engine, events, clock = build(tmp_path, general=True)
+    engine.check_replies = [PARTIAL_REPLY, ANSWERED_REPLY]
+    meeting.start()
+    press_asked(meeting, events)
+    say(meeting, clock, "them", "Maria owns it.", after=3)
+    assert wait_for(lambda: statuses(last(events)) == [PARTIAL, OPEN])
+    engine.check_hold.clear()
+    engine.check_started.clear()
+    say(meeting, clock, "them", "And Ivan rolls it back at night.", after=3)
+    assert engine.check_started.wait(5)
+    assert wait_for(lambda: last(events)["checking"])
+    change(meeting)
+    assert wait_for(lambda: last(events)["current"] == 1 and not last(events)["items"][0]["asked"])
+    engine.check_hold.set()
+    assert wait_for(lambda: not last(events)["checking"])
+    time.sleep(TICKS)
+    state = last(events)
+    assert state["current"] == 1 and state["items"][0]["status"] != ANSWERED and len(checks(engine)) == 2
+    meeting.finish()
+
+
+def test_the_check_the_hint_and_the_summary_see_my_held_question_before_their_answer(tmp_path):
+    meeting, engine, events, clock = build(tmp_path, general=True, echo_filter=True)
+    engine.check_replies = [ANSWERED_REPLY]
+    meeting.start()
+    say(meeting, clock, "me", "When do we freeze the release branch?", after=0.5)
+    say(meeting, clock, "them", "We freeze it on Friday at six.", after=6)
+    assert wait_for(lambda: checks(engine))
+    assert [u["speaker"] for u in events.of("utterance")] == ["them", "me"]
+
+    def in_order(text):
+        return text.index("When do we freeze the release branch?") < text.index("We freeze it on Friday at six.")
+    assert in_order(checks(engine)[0])
+    meeting.ask_now()
+    assert wait_for(lambda: events.of("hint"))
+    assert in_order(hint_session(engine).sent[0])
+    assert meeting.finish() == SUMMARY
+    assert in_order(hint_session(engine).sent[-1]) and in_order(meeting.transcript_text())
 
 
 def test_threads_stop_after_finish(tmp_path):

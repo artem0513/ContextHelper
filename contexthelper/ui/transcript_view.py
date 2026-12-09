@@ -15,9 +15,10 @@ SPEAKER_TONES = {THEM: "accent", ME: "muted", TYPED: "muted"}
 
 
 class Line(QWidget):
-    def __init__(self, index: int | None, speaker: str, text: str, clock: str, speaker_width: int):
+    def __init__(self, index: int | None, speaker: str, text: str, clock: str, start: float, speaker_width: int):
         super().__init__()
         self.index = index
+        self.start = start
         self.speaker = speaker
         self.source = text
         self.time = label(clock, "caption", "muted")
@@ -119,14 +120,17 @@ class TranscriptPanel(QWidget):
         layout.addWidget(frame)
         self.update_count()
 
-    def add_line(self, index: int | None, speaker: str, text: str, clock: str, pending: bool = False,
+    def add_line(self, index: int | None, speaker: str, text: str, clock: str, start: float, pending: bool = False,
                  language: str = DEFAULT_LANGUAGE) -> Line:
-        line = Line(index, speaker, text, clock, self.speaker_width)
+        line = Line(index, speaker, text, clock, start, self.speaker_width)
         if pending:
             line.set_pending(language)
         line.show_translation(self.translations_on)
-        self.list.insertWidget(self.list.count() - 1, line)
-        self.lines.append(line)
+        position = len(self.lines)
+        while position > 0 and self.lines[position - 1].start > start:
+            position -= 1
+        self.list.insertWidget(position, line)
+        self.lines.insert(position, line)
         while len(self.lines) > MAX_LINES:
             old = self.lines.pop(0)
             self.list.removeWidget(old)

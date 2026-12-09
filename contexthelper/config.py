@@ -8,6 +8,7 @@ HOME = Path.home() / ".contexthelper"
 SETTINGS_FILE = HOME / "settings.json"
 LANGUAGES = ("auto", "en")
 LEGACY_LANGUAGES = {"ru": "auto"}
+ECHO_SECONDS = ("echo_hold_s", "echo_window_s", "echo_start_offset_s")
 
 
 def default_names() -> list[str]:
@@ -37,7 +38,8 @@ class Settings:
     echo_filter: bool = True
     echo_hold_s: float = 4.0
     echo_window_s: float = 8.0
-    echo_similarity: float = 0.6
+    echo_start_offset_s: float = 0.5
+    echo_similarity: float = 0.7
     sound: bool = True
     language: str = "auto"
     translate_to: str = "ru"
@@ -74,6 +76,9 @@ class Settings:
             raise ValueError(f"{path}: translate_to: expected one of {', '.join(TRANSLATION_LANGUAGES)}")
         if not 0 < settings.echo_similarity <= 1:
             raise ValueError(f"{path}: echo_similarity: expected a number above 0 and at most 1")
+        for name in ECHO_SECONDS:
+            if not getattr(settings, name) >= 0:
+                raise ValueError(f"{path}: {name}: expected a number of seconds, 0 or more")
         return settings
 
     def models(self, engine: str) -> dict[str, str]:

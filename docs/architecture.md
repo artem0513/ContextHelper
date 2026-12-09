@@ -15,38 +15,52 @@ from `contexthelper/engine/base.py` and never names Claude, Codex, models or CLI
   still switch it to passive. Names and topics still raise alerts. `finish()` writes the summary from the full
   transcript, as for a fork.
 - **Echo filter** (`contexthelper/echo.py`): with speakers instead of headphones the microphone also hears the other
-  side, so their words come back as "me" lines. The "them" channel can never hold the owner's voice, so a "me" line
-  that repeats a "them" line close in time is echo. Each "me" line is held for `echo_hold_s` (default 4 s) after its
-  end, and longer while the other side's overlapping speech goes on and is still being recognized (at most 40 s:
-  one 30 s segment plus recognition). A "them" line drops the held "me" lines it matches; a "me" line that matches a
-  "them" line already heard is dropped on arrival. "Close in time" means the two time ranges are at most
-  `echo_window_s` (default 8 s) apart. Matching: lowercase words without punctuation, with the Russian and Ukrainian
-  vowels that differ between the two spellings made the same (привет / привіт); a line is echo when its similarity
-  to one "them" line is at least `echo_similarity` (default 0.6), or when a line of 3 or more words is found, in
-  order, inside the "them" speech around it (a fragment of a long line, or a line that spans two). A "them" line
-  inside a longer "me" line does not count: the other words are the owner's own. Held lines are released by the
-  meeting tick; `finish()` commits the held lines and `discard()` drops them. Typed notes are never filtered.
-  `echo_filter: false` turns it off. Only committed lines reach the transcript, the triggers ("I start talking"),
-  the agenda and the window.
+  side, so their words come back as "me" lines. The "them" channel can never hold the owner's voice. Timing is the
+  main signal: speaker bleed is said at the same time as the original, while a read-back or a reply starts after
+  they finished. A "me" line is dropped only when all of these hold: (a) it is said at the same time as a "them"
+  line: their speech overlaps (the segment times without the 0.2 s VAD padding at each end), or it starts within
+  `echo_start_offset_s` (default 0.5 s) of that line's start; (b) it matches, in order, one such "them" line as a
+  whole, or the "them" words said during it (the words of each "them" line spread evenly over its time), with a
+  similarity of at least `echo_similarity` (default 0.7); (c) the two have a comparable number of words (the shorter
+  at least 60 % of the longer); (d) a line of fewer than 3 words must be the same as one such "them" line. Words are
+  compared in lowercase without punctuation, with the Russian and Ukrainian letters that differ between the two
+  spellings made the same (привет / привіт). So a read-back ("so the deployment fails on staging?"), a "yes" after
+  their "yes", a question built from their words, talk-over with other words, and a line where the owner's own words
+  surround an echo are all kept: when in doubt, the line is kept. Each "me" line is held for `echo_hold_s` (default
+  4 s) after its end, and longer while the other side's overlapping speech goes on and is still being recognized
+  (at most 40 s: one 30 s segment plus recognition). A "them" line drops the held "me" lines it matches; a "me" line
+  that matches a "them" line already heard is dropped on arrival. "Them" lines stay available for matching for
+  `echo_window_s` (default 8 s) plus those 40 s after they end. Held lines are released by the meeting tick;
+  `finish()` commits the held lines once the meeting threads have stopped, and commits any later line at once;
+  `discard()` drops them. Typed notes are never filtered. `echo_filter: false` turns it off. Only committed lines
+  reach the transcript, the triggers ("I start talking"), the agenda and the window.
 - **Agenda** (`contexthelper/agenda.py`): the owner's own questions for the call, given as `Meeting(..., agenda=[...])`.
   Each item is `{id, text, ask, criteria, status, answer, follow_up, asked}` with status `open`, `current`, `partial`,
   `answered` or `skipped`; the first open item is current. `prepare()` asks the assistant for the spoken question
   (ASK, in the language the owner wrote it in, or English when `language` is `en`) and what a complete answer holds
   (CRITERIA, 1–3 points), in one more turn right after the brief on the fork, or as the only prepare turn of a
   general meeting (with the general rules). The reply is parsed leniently; an item without an ASK keeps its text and
-  no criteria. "Start without brief" sends no turn, so the asks are the texts. The current item counts as asked when
-  a committed "me" line (alone or with the previous one) has at least half of the content words of its ask, text or
-  follow-up, or when the owner presses Asked. After that, speech of the other side and a pause of `pause_s` start
-  one check on the **evaluator**: its own long-lived `new_session("filter")` session (no tools, never the hint
-  session, replaced after 20 checks) on its own thread, so it never waits for or blocks a hint turn. The check gets
+  no criteria. When that turn fails, the asks stay the texts in a general and in a work meeting alike: `prepare()`
+  still succeeds (a work meeting still has its brief) and one error is published, "Could not prepare your questions:
+  they stay as you wrote them". "Start without brief" sends no turn, so the asks are the texts. The current item
+  counts as asked when a committed "me" line (alone or with the previous one) has at least three quarters of the
+  content words of its ask, text or follow-up, or when the owner presses Asked. After that, speech of the other side
+  and a pause of `pause_s` start one check on the **evaluator**: its own long-lived `new_session("filter")` session
+  (no tools, never the hint session, replaced after 20 checks, after a fatal engine error and after an exception
+  while sending) on its own thread, so it never waits for or blocks a hint turn. The evaluator counts as free again
+  before it hands the result back, so a check that is due right after a result is never refused. The check gets
   the item, its criteria, the earlier partial answer and the transcript since the question (at most 12 000
   characters) and replies, in the language of the transcript, `STATUS: answered | partial | not_yet` (answered when
   the answer basically covers the question; the criteria are a guide, so a missing minor detail is not partial),
-  `ANSWER:` (one line) and `FOLLOW_UP:`. `answered`
+  `ANSWER:` (one line) and `FOLLOW_UP:`. A STATUS that repeats the template's choices (it contains `|`) is ignored,
+  so it counts as `not_yet` unless a valid STATUS line follows. `answered`
   stores the answer and moves to the next open item (then to a partial one); `partial` stores the answer and the
   follow-up and stays current; `not_yet` changes nothing. At most one check runs; speech during a check goes into the
-  next one, and a check starts only after new speech of the other side, never on a timer. A result for an item that
-  is no longer current is ignored. Manual controls: Asked, Skip, Mark answered ("marked by you"), Reopen, and picking
+  next one, and a check starts only after new speech of the other side, never on a timer. Each check carries the
+  agenda's `epoch`, a counter that goes up whenever an item is focused (picked or moved to), left, reopened, skipped or
+  asked (by speech or by the Asked button). A result is ignored when its item is no longer current or its epoch is
+  not the current one, so a result started before the owner picked the item again, reopened it or asked it again
+  changes nothing. Manual controls: Asked, Skip, Mark answered ("marked by you"), Reopen, and picking
   an item. Hint turns get a short agenda status (the question to ask now and the open ones) so SAY can steer back to
   an open question when the others have finished; it is not forced. The summary turn gets the agenda with statuses
   and captured answers and writes an `## Agenda` section; a meeting without speech lists the agenda in `summary.md`.
@@ -175,6 +189,11 @@ lists, no decorative dashes, no stacked hedges, no jargon the others did not use
   words built up; or a question is detected (`?`, "so?", "why", "чому", "чи", "почему", "зачем") and
   silence ≥ `question_pause_s`; or `monologue_s` of speech without a pause; or the "what do I answer" hotkey.
 - Each turn carries all text built up since the previous one. While a turn runs, text keeps building up.
+- Every transcript block sent to the assistant (hint turns, the activation context, the hard question, the agenda
+  check, the summary) lists its lines in time order by their start, like `transcript_text()` and the live window's
+  transcript (it puts each `utterance` at its start; lines with the same start keep their arrival order): the echo
+  filter commits a held "me" line after the "them" line that answered it. `transcript.md` keeps the order in which
+  lines were committed.
 - Typed note (`Meeting.send_note(text, images)`, the note field of the card): a turn with reason `manual` that
   carries the note, the screenshots (PNG, scaled in the window to at most 1600 px on the long side and 5 MB)
   and the text built up since the previous turn. It waits for a running turn like any other, goes before an
@@ -191,8 +210,9 @@ lists, no decorative dashes, no stacked hedges, no jargon the others did not use
 ## Files
 - Settings: `~/.contexthelper/settings.json` (all numbers above, names, topics, role mapping,
   sound, hotkeys, language, translation target `translate_to`, audio devices, `echo_filter`, `echo_hold_s`,
-  `echo_window_s`, `echo_similarity`). The window keeps its own choices in `ui_state` (kind, mode, audio, session,
-  `translate`, `translate_to`, and `agendas`: the last agenda per working session id, or `general`, at most 20).
+  `echo_window_s`, `echo_start_offset_s` (seconds, 0 or more), `echo_similarity` (above 0, at most 1)). The window
+  keeps its own choices in `ui_state` (kind, mode, audio, session, `translate`, `translate_to`, and `agendas`: the
+  last agenda per working session id, or `general`, at most 20, the ones used last kept).
   Secrets: `~/.contexthelper/secrets.env`. `~` is `%USERPROFILE%` on Windows.
 - Meeting folder: `~/.contexthelper/meetings/<yyyy-mm-dd_hhmm>_<name>/` with `transcript.md`,
   `brief.md`, `glossary.json`, `summary.md`, `usage.json`, `false_alarms.jsonl`, `screenshots/`. A general
