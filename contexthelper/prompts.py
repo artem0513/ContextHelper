@@ -29,7 +29,9 @@ NOTHING = {"", "-", "—", "–", "none", "n/a"}
 FIELD = re.compile(r"^[\s>*_#`-]*(say|why|source)[\s*_`]*:[\s*_`]*(.*)$", re.I)
 EDGE_MARKS = " \t\"'«»“”*`"
 TRANSCRIPT_LINES = ('- I will send you the transcript of a live call as it builds up. Lines look like "[them 12:03:05] '
-                    'text": "me" is the owner, "them" is everyone else. Only the owner sees your answers.')
+                    'text": "me" is the owner, "them" is everyone else. A "them" line can carry a voice label or a '
+                    'name after "them" ("[them Voice 2 12:03:05]", "[them Santiago 12:03:05]"): the same label is the '
+                    'same person. Only the owner sees your answers.')
 ANSWER = "Answer in the language of the conversation, in the SAY/WHY/SOURCE format, with a short, plain SAY."
 COPY_NOTE = ("This conversation was copied from another computer: the project's files and git history are not on "
              "this computer. Do not read files or run commands; answer from what this conversation already contains.")

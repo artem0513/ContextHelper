@@ -2,8 +2,8 @@ from collections import deque
 
 from PySide6.QtCore import QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QFontMetrics
-from PySide6.QtWidgets import (QFrame, QHBoxLayout, QScrollArea, QSizePolicy, QStackedWidget, QVBoxLayout,
-                               QWidget)
+from PySide6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QScrollArea, QSizePolicy, QStackedWidget,
+                               QVBoxLayout, QWidget)
 
 from contexthelper.transcript import ME, SPEAKER_LABELS, THEM, TYPED
 from contexthelper.ui import theme
@@ -22,21 +22,41 @@ MIN_BUBBLE = 120
 HEADER_SPACING = 8
 TEXT_SLACK = 4  # a wrapped label needs a few pixels more than the measured text to keep it on one line
 STILL_SPEAKING = " …"
+RENAME_TIP = "Click to name this voice. Two labels with the same name become one voice"
 FINISHED_PHRASES = 200  # phrases already final or gone, so a late preview of one does not come back
+
+
+class NameLabel(QLabel):
+    """The speaker label of a bubble; a voice label can be clicked to name that voice."""
+    clicked = Signal()
+
+    def mousePressEvent(self, event) -> None:
+        if event.button() == Qt.MouseButton.LeftButton and self.property("voice"):
+            self.clicked.emit()
+            return
+        super().mousePressEvent(event)
 
 
 class Line(QWidget):
     """One line of the call as a chat bubble: the others on the left, the owner (and typed notes) on the right."""
+    rename = Signal(str)
 
-    def __init__(self, index: int | None, speaker: str, text: str, clock: str, start: float):
+    def __init__(self, index: int | None, speaker: str, text: str, clock: str, start: float, voice: str = "",
+                 who: str = ""):
         super().__init__()
         self.index = index
         self.start = start
         self.speaker = speaker
         self.source = text
+        self.voice = voice
         self.right = speaker in RIGHT_SPEAKERS
         self.time = label(clock, "caption", "muted")
-        self.who = label(SPEAKER_LABELS.get(speaker, speaker), "caption_strong", SPEAKER_TONES.get(speaker, "muted"))
+        self.who = NameLabel()
+        self.who.setTextFormat(Qt.TextFormat.PlainText)
+        theme.set_font(self.who, "caption_strong")
+        self.who.setProperty("tone", SPEAKER_TONES.get(speaker, "muted"))
+        self.who.clicked.connect(lambda: self.rename.emit(self.voice))
+        self.set_who(voice, who)
         self.text = label(text, "body", wrap=True, selectable=True)
         self.text.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         if speaker == TYPED:
@@ -68,6 +88,15 @@ class Line(QWidget):
             layout.addWidget(self.bubble)
             layout.addStretch(1)
             layout.addSpacing(BUBBLE_GAP)
+
+    def set_who(self, voice: str, who: str) -> None:
+        self.voice = voice
+        self.who.setText(who or SPEAKER_LABELS.get(self.speaker, self.speaker))
+        self.who.setProperty("voice", voice)
+        self.who.setCursor(Qt.CursorShape.PointingHandCursor if voice else Qt.CursorShape.ArrowCursor)
+        self.who.setToolTip(RENAME_TIP if voice else "")
+        if self.isVisible():
+            self.fit_bubble()
 
     def natural_width(self) -> int:
         """The bubble width that fits the longest unwrapped part, so short lines get small bubbles."""
@@ -124,6 +153,7 @@ class Line(QWidget):
 
 class TranscriptPanel(QWidget):
     copy_clicked = Signal()
+    rename_voice = Signal(str)
     save_clicked = Signal()
 
     def __init__(self):
@@ -178,12 +208,13 @@ class TranscriptPanel(QWidget):
         self.update_count()
 
     def add_line(self, index: int | None, speaker: str, text: str, clock: str, start: float, pending: bool = False,
-                 language: str = DEFAULT_LANGUAGE, phrase: str = "") -> Line:
+                 language: str = DEFAULT_LANGUAGE, phrase: str = "", voice: str = "", who: str = "") -> Line:
         line = self.previews.pop(phrase, None) if phrase else None
         if phrase:
             self.finished_phrases.append(phrase)
         if line is not None:
             line.index = index
+            line.set_who(voice, who)
             line.set_preview(False)
             line.set_text(text)
             if pending:
@@ -191,11 +222,17 @@ class TranscriptPanel(QWidget):
             line.show_translation(self.translations_on)
             self.update_count()
             return line
-        line = Line(index, speaker, text, clock, start)
+        line = Line(index, speaker, text, clock, start, voice, who)
+        line.rename.connect(self.rename_voice.emit)
         if pending:
             line.set_pending(language)
         line.show_translation(self.translations_on)
         return self.insert(line)
+
+    def set_voice_labels(self, labels: dict[str, str]) -> None:
+        for line in self.lines:
+            if line.voice and line.voice in labels:
+                line.set_who(line.voice, labels[line.voice])
 
     def set_preview(self, speaker: str, phrase: str, text: str, clock: str, start: float) -> None:
         if not phrase or phrase in self.finished_phrases:

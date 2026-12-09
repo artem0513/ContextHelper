@@ -270,6 +270,6 @@ def session_info(project_dir: Path | None = None) -> SessionInfo:
 
 def settings(tmp_path: Path, **overrides) -> Settings:
     values = {"my_names": ["Artem", "Артем", "Артём", "Тёма"], "topics": [], "meetings_dir": tmp_path / "meetings",
-              "echo_filter": False}
+              "echo_filter": False, "voices": False}
     values.update(overrides)
     return Settings(path=tmp_path / "settings.json", **values)

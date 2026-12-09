@@ -14,7 +14,7 @@ from contexthelper.engine.base import EngineError, LimitInfo
 from contexthelper import meeting as meeting_module
 from contexthelper import prompts
 from contexthelper.events import EventBus
-from contexthelper.meeting import Meeting, folder_name
+from contexthelper.meeting import ECHO_FOUND, Meeting, folder_name
 from contexthelper.transcript import Utterance
 from contexthelper.translation import MAX_PENDING_LINES, mostly_latin
 from contexthelper.triggers import find
@@ -84,7 +84,7 @@ def test_passive_mode_records_but_sends_nothing(tmp_path):
     assert events.of("mode") == [] and events.of("alert") == []
     assert len(events.of("utterance")) == 4
     assert events.of("utterance")[0] == {"index": 0, "speaker": "them", "text": LONG, "start": pytest.approx(0.0),
-                                         "end": pytest.approx(2.0), "translating": False, "phrase": ""}
+                                         "end": pytest.approx(2.0), "translating": False, "phrase": "", "voice": "", "who": ""}
     assert [u["index"] for u in events.of("utterance")] == [0, 1, 2, 3]
     lines = (meeting.folder / "transcript.md").read_text(encoding="utf-8").splitlines()
     assert sum(1 for line in lines if line.startswith("- [them ")) == 3
@@ -1203,3 +1203,39 @@ def test_an_echo_ends_its_live_preview_and_the_final_line_carries_its_phrase(tmp
     meeting.finish()
     meeting.on_preview("them", "0:9", "after the end", 30.0)
     assert len(events.of("preview")) == 1
+
+
+def voice(*values):
+    vector = np.zeros(8)
+    vector[:len(values)] = values
+    return vector / np.linalg.norm(vector)
+
+
+def test_lines_of_the_other_side_get_voice_labels_and_a_name_reaches_the_transcript(tmp_path):
+    meeting, engine, events, clock = build(tmp_path)
+    meeting.start()
+    meeting.commit(Utterance("them", "We moved the release", 0.0, 3.0, vector=voice(1, 0.1)))
+    meeting.commit(Utterance("them", "I can take the migration", 4.0, 7.0, vector=voice(0, 1)))
+    meeting.commit(Utterance("them", "And the tests too", 8.0, 10.0, vector=voice(1, 0.2)))
+    lines = events.of("utterance")
+    assert [(u["voice"], u["who"]) for u in lines] == [("v1", "Voice 1"), ("v2", "Voice 2"), ("v1", "Voice 1")]
+    assert "[them Voice 2 " in meeting.transcript.block(meeting.transcript.utterances())
+    meeting.rename_voice("v1", "Santiago")
+    assert events.of("voices")[-1] == {"labels": {"v1": "Santiago", "v2": "Voice 2"}}
+    block = meeting.transcript.block(meeting.transcript.utterances())
+    assert "[them Santiago " in block and "We moved the release" in block
+    meeting.finish()
+    text = (meeting.folder / "transcript.md").read_text(encoding="utf-8")
+    assert text.startswith("# Sprint review (") and text.count("[them Santiago ") == 2 and "[them Voice 2 " in text
+
+
+def test_a_microphone_line_in_the_voice_of_the_other_side_is_dropped_as_bleed(tmp_path):
+    meeting, engine, events, clock = build(tmp_path)
+    meeting.start()
+    meeting.commit(Utterance("them", "Santiago speaking here", 0.0, 3.0, vector=voice(1, 0.1)))
+    meeting.commit(Utterance("me", "Santiago speaking here", 0.1, 3.0, "0:9", vector=voice(1, 0.15)))
+    meeting.commit(Utterance("me", "This is really me", 5.0, 8.0, vector=voice(0, 0, 1)))
+    assert [u["text"] for u in events.of("utterance")] == ["Santiago speaking here", "This is really me"]
+    assert events.of("preview_end") == [{"speaker": "me", "phrase": "0:9"}]
+    assert wait_for(lambda: {"text": ECHO_FOUND} in events.of("status"))
+    meeting.finish()

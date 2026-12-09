@@ -2,7 +2,8 @@ from datetime import datetime
 
 from PySide6.QtCore import QEvent, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QActionGroup, QKeySequence, QShortcut
-from PySide6.QtWidgets import QDialog, QFrame, QHBoxLayout, QMenu, QPushButton, QSizePolicy, QVBoxLayout, QWidget
+from PySide6.QtWidgets import (QDialog, QFrame, QHBoxLayout, QInputDialog, QMenu, QPushButton, QSizePolicy,
+                               QVBoxLayout, QWidget)
 
 from contexthelper.events import Event
 from contexthelper.meeting import Meeting
@@ -38,6 +39,7 @@ AUTO_FINISHED = "The meeting finished by itself after {quiet} of silence."
 NEXT_TIP = "What should I ask next? The assistant suggests the one question to ask now, to move the call forward"
 ACTION_LABELS = {"next_button": "What to ask next?", "hard": "Strong model", "not_me": "Not for me"}
 ACTION_SPACING = 8
+VOICE_NAME_PROMPT = "Who is this? Every line in this voice gets the name; the same name on two labels joins them."
 THINKING = "Thinking…"
 IDLE_LISTENING = "Listening… I'll suggest what to say as the call goes."
 IDLE_QUIET = "Not listening. Notes and screenshots still work."
@@ -421,6 +423,7 @@ class LiveView(QWidget):
         self.transcript = TranscriptPanel()
         self.transcript.copy_clicked.connect(self.copy_transcript.emit)
         self.transcript.save_clicked.connect(self.save_transcript.emit)
+        self.transcript.rename_voice.connect(self.rename_voice)
         self.composer = Composer(self.meeting.send_note, self.show_error)
         self.paste_shortcut = QShortcut(QKeySequence(QKeySequence.StandardKey.Paste), self)
         self.paste_shortcut.activated.connect(lambda: self.isVisible() and self.composer.paste())
@@ -502,6 +505,18 @@ class LiveView(QWidget):
             for name, label in ACTION_LABELS.items():
                 getattr(self, name).setText("" if compact else label)
 
+    def rename_voice(self, voice: str) -> None:
+        if not voice or self.closed:
+            return
+        current = self.meeting.voices.label(voice)
+        name = self.ask_name(current)
+        if name is not None:
+            self.meeting.rename_voice(voice, name)
+
+    def ask_name(self, current: str) -> str | None:
+        name, ok = QInputDialog.getText(self, "Name this voice", VOICE_NAME_PROMPT, text=current)
+        return name if ok else None
+
     def set_keys_text(self, text: str, tooltip: str = "") -> None:
         self.keys_label.set_text(text)
         self.keys_label.setToolTip(tooltip or text)
@@ -521,6 +536,8 @@ class LiveView(QWidget):
                                         self.meeting.transcript.clock(start)[:5], start)
         elif kind == "preview_end":
             self.transcript.end_preview(data.get("phrase", ""))
+        elif kind == "voices":
+            self.transcript.set_voice_labels(dict(data.get("labels") or {}))
         elif kind == "translation":
             self.transcript.set_translation(data.get("index"), data.get("source", ""), data.get("text", ""),
                                             data.get("language") or self.meeting.translation_target)
@@ -587,7 +604,8 @@ class LiveView(QWidget):
         clock = self.meeting.transcript.clock(start)[:5]
         pending = self.translating(data, speaker == THEM and mostly_latin(text))
         self.transcript.add_line(data.get("index"), speaker, text, clock, start, pending,
-                                 self.meeting.translation_target, data.get("phrase", ""))
+                                 self.meeting.translation_target, data.get("phrase", ""), data.get("voice", ""),
+                                 data.get("who", ""))
 
     def translating(self, data: dict, wanted: bool) -> bool:
         queued = data.get("translating")

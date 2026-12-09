@@ -23,9 +23,10 @@ from contexthelper.engine.base import (AgentEngine, AgentSession, EngineError, L
 from contexthelper.events import Event, EventBus
 from contexthelper.listener import Listener
 from contexthelper.stt.base import Recognizer
-from contexthelper.transcript import THEM, TYPED, Transcript, Utterance
+from contexthelper.transcript import ME, THEM, TYPED, Transcript, Utterance
 from contexthelper.translation import Translator, mostly_latin
 from contexthelper.triggers import ActivatedContext, Alert, ModeChange, SendTurn, Triggers
+from contexthelper.voices import VoiceBook, shared_model
 from contexthelper.vad import Segmenter
 
 TICK_S = 0.25
@@ -89,15 +90,19 @@ class Meeting:
         self.id = uuid.uuid4().hex[:12]
         started = datetime.now()
         self.folder_path = create_folder(Path(settings.meetings_dir), name, started)
+        self.voices = VoiceBook()
+        self.voices_renamed = False
+        voice_model = shared_model() if settings.voices else None
         self.transcript = Transcript(self.folder_path / "transcript.md", started,
-                                     f"{name} ({started:%Y-%m-%d %H:%M})")
+                                     f"{name} ({started:%Y-%m-%d %H:%M})", self.voices.label)
         self.triggers = Triggers(settings, self.now, format_block=self.transcript.block, stay_active=self.is_general)
         live = settings.live_text and hasattr(recognizer, "live_captions")
         self.listener = Listener(recognizer, self.on_utterance, self.on_speech, self.on_error, segmenter_factory,
                                  self.now, self.language, settings.my_names,
                                  live_factory=recognizer.live_captions if live else None,
                                  on_preview=self.on_preview if live else None, on_preview_end=self.on_preview_end,
-                                 on_live_error=self.status)
+                                 on_live_error=self.status,
+                                 voice=voice_model.vector if voice_model is not None else None)
         self.translator = Translator(engine, settings.translate_to, self.on_error, JOIN_S)
         self.echo = EchoFilter(settings)
         self.echo_lock = threading.Lock()
@@ -360,6 +365,8 @@ class Meeting:
             try:
                 stopped = self.stop_threads()
                 self.flush_echo()
+                if self.voices_renamed:
+                    self.transcript.rewrite()
                 if stopped:
                     text = self.write_summary()
                 else:
@@ -432,6 +439,24 @@ class Meeting:
         if drops < ECHO_HINT_DROPS <= found:
             self.publish("echo", drops=found)
 
+    def drop_bleed(self, utterance: Utterance) -> None:
+        """A microphone line in one of the other side's voices: the microphone heard the speakers."""
+        with self.echo_lock:
+            drops = self.echo.drops
+            self.echo.drops += 1
+            found = self.echo.drops
+        if utterance.phrase:
+            self.on_preview_end(utterance.speaker, utterance.phrase)
+        if drops == 0 < found:
+            self.status(ECHO_FOUND)
+        if drops < ECHO_HINT_DROPS <= found:
+            self.publish("echo", drops=found)
+
+    def rename_voice(self, key: str, name: str) -> None:
+        self.voices.rename(key, name)
+        self.voices_renamed = True
+        self.publish("voices", labels=self.voices.labels())
+
     def release_echo(self) -> None:
         with self.echo_lock:
             ready = self.echo.release(self.now())
@@ -445,6 +470,14 @@ class Meeting:
             self.commit(item)
 
     def commit(self, utterance: Utterance) -> None:
+        seconds = utterance.end - utterance.start
+        if utterance.speaker == ME and self.voices.is_bleed(utterance.vector, utterance.start):
+            self.drop_bleed(utterance)
+            return
+        if utterance.speaker == THEM:
+            utterance.voice = self.voices.assign(utterance.vector, seconds, utterance.start)
+        elif utterance.speaker == ME:
+            self.voices.learn_owner(utterance.vector, seconds)
         with self.append_lock:
             if self.discarded:
                 return
@@ -452,7 +485,8 @@ class Meeting:
             self.inbox.put(("utterance", index, utterance))
         translating = utterance.speaker == THEM and self.translation_enabled and mostly_latin(utterance.text)
         self.publish("utterance", index=index, speaker=utterance.speaker, text=utterance.text, start=utterance.start,
-                     end=utterance.end, translating=translating, phrase=utterance.phrase)
+                     end=utterance.end, translating=translating, phrase=utterance.phrase, voice=utterance.voice,
+                     who=self.voices.label(utterance.voice))
         if translating and not self.translator.add(
                 utterance.text, lambda text, language, i=index, u=utterance: self.line_translated(i, u, text,
                                                                                                   language)):

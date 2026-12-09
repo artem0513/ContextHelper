@@ -1,0 +1,12 @@
+wespeaker_en_voxceleb_CAM++.onnx
+
+Speaker-embedding model CAM++ trained on VoxCeleb by the WeSpeaker project (https://github.com/wenet-e2e/wespeaker),
+exported to ONNX with metadata by the sherpa-onnx project (https://github.com/k2-fsa/sherpa-onnx), release
+"speaker-recongition-models":
+https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/wespeaker_en_voxceleb_CAM++.onnx
+SHA-256 00eddc01af58afef93d870df1138e41711619b4b7c1c505b48106ee003daa833
+
+WeSpeaker states that its pretrained models follow the license of their training data; for VoxCeleb that is the
+Creative Commons Attribution 4.0 International License (CC BY 4.0), https://creativecommons.org/licenses/by/4.0/.
+
+ContextHelper ships the file unchanged and uses it to tell voices apart in a call, on the user's computer.

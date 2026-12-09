@@ -102,6 +102,20 @@ The recognizer gets no language, so it detects the language of each phrase and a
 Russian, Ukrainian and English. There is no language choice in the window; only `language` in the settings
 can pin English (`"en"`; default `"auto"`; an old `"ru"` reads as `"auto"`).
 
+Voices (`contexthelper/voices.py`, setting `voices`, on by default): the listener computes a voice vector for
+every final phrase with a local speaker-embedding model (WeSpeaker CAM++ trained on VoxCeleb, CC BY 4.0, 29 MB,
+about 40 ms for 5 s of speech on the CPU, through onnxruntime; Kaldi filterbank features computed in numpy as
+sherpa-onnx does for this model). `VoiceBook` keeps the voices of the other side for one meeting: a phrase whose
+vector is at least 0.5 cosine-similar to a voice's mean joins it (phrases of 1.5 s and more refine the mean),
+otherwise a phrase of 1.5 s or more starts a new voice ("Voice 1", "Voice 2", ...); shorter unknown phrases get no
+label. The owner's voice is learned from microphone phrases. A microphone phrase is speaker bleed, and is dropped
+like an echo, when it is the same sound as a phrase of the other side within 10 s (cosine 0.8 or more), or when it
+matches one of their voices at least 0.1 better than the owner's (before two owner phrases are known: at 0.65 or
+more). A "them" line carries its voice key; the transcript writes its label after "them"
+(`[them Voice 2 12:03:05]`), so the assistant sees who is who. The owner can click a label to name the voice; the
+same name on two labels joins them into one voice. The names reach every line at once, and `transcript.md` is
+written again at the end with them.
+
 Driving the call: the trigger engine also sends a turn (`my_pause`) when the owner has said at least
 `my_min_words` words since the last turn and both sides have been quiet for `my_pause_s`, so the assistant can give
 the next point while the owner explains something. The rules (`prompts.DRIVE`) ask for an answer when the owner is

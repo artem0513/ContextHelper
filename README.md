@@ -105,6 +105,11 @@ Design: [docs/ui-design.md](docs/ui-design.md).
    - **What do I answer?** asks now, **What to ask next?** asks for the one question to ask now (an open
      agenda question if one fits), **Strong model** asks the strong model once, **Not for me** clears the
      alert and notes a false alarm. The **Passive / Active** pill in the top bar switches the mode.
+   - **Voices**: each line of the other side gets a voice label ("Voice 1", "Voice 2", ...) from a small voice
+     model that runs on your computer (no extra service, no cost). Click a label to name the person; give two labels
+     the same name to join them. The names go into the transcript and to the assistant, so it sees who asks whom.
+     When your microphone picks up the call from the speakers, those lines are recognized by their voice and not
+     shown as yours.
    - **Transcript** is a chat: the others on the left, you on the right. While someone speaks, their words appear
      right away in a muted bubble ending with "…" (live text); when the phrase ends, the exact line replaces it,
      and only that line goes to the assistant.

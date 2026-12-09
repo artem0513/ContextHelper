@@ -1,5 +1,5 @@
 import threading
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -15,6 +15,8 @@ class Utterance:
     start: float
     end: float
     phrase: str = ""  # the listener's key of the phrase, shared with its live preview
+    voice: str = ""  # the key of the voice it was said in, when known (lines of the other side)
+    vector: object = field(default=None, compare=False, repr=False)  # the voice vector, for the meeting only
 
 
 def in_order(utterances: list[Utterance]) -> list[Utterance]:
@@ -22,8 +24,10 @@ def in_order(utterances: list[Utterance]) -> list[Utterance]:
 
 
 class Transcript:
-    def __init__(self, path: Path, started_at: datetime | None = None, title: str = ""):
+    def __init__(self, path: Path, started_at: datetime | None = None, title: str = "", label_of=None):
         self.path = Path(path)
+        self.title = title
+        self.label_of = label_of or (lambda key: "")
         self.started_at = started_at or datetime.now()
         self.lock = threading.Lock()
         self.items: list[Utterance] = []
@@ -34,15 +38,26 @@ class Transcript:
     def clock(self, seconds: float) -> str:
         return (self.started_at + timedelta(seconds=seconds)).strftime("%H:%M:%S")
 
+    def who(self, utterance: Utterance) -> str:
+        return self.label_of(utterance.voice) if utterance.voice else ""
+
     def line(self, utterance: Utterance) -> str:
-        return f"[{utterance.speaker} {self.clock(utterance.start)}] {utterance.text}"
+        who = self.who(utterance)
+        return f"[{utterance.speaker}{f' {who}' if who else ''} {self.clock(utterance.start)}] {utterance.text}"
 
     def block(self, utterances: list[Utterance]) -> str:
         return "\n".join(self.line(u) for u in in_order(utterances))
 
     def plain_text(self) -> str:
-        return "\n".join(f"{self.clock(u.start)} {SPEAKER_LABELS.get(u.speaker, u.speaker)}: {' '.join(u.text.split())}"
-                         for u in in_order(self.utterances()))
+        return "\n".join(f"{self.clock(u.start)} {self.who(u) or SPEAKER_LABELS.get(u.speaker, u.speaker)}: "
+                         f"{' '.join(u.text.split())}" for u in in_order(self.utterances()))
+
+    def rewrite(self) -> None:
+        """Write the file again with the current voice names, in the order the lines were committed."""
+        with self.lock:
+            lines = [f"- {self.line(u)}\n" for u in self.items]
+        header = f"# {self.title}\n\n" if self.title else ""
+        self.path.write_text(header + "".join(lines), encoding="utf-8")
 
     def append(self, utterance: Utterance) -> int:
         with self.lock:

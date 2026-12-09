@@ -75,3 +75,15 @@ def test_plain_text_is_one_line_per_utterance_in_time_order_with_labels(tmp_path
                                        "12:03:10 Me (typed): check db.py [screenshots/001.png]\n"
                                        "12:03:10 Them: Same second, later")
     assert Transcript(tmp_path / "empty.md").plain_text() == ""
+
+
+def test_a_line_carries_its_voice_label_when_known(tmp_path):
+    names = {"v2": "Santiago"}
+    transcript = Transcript(tmp_path / "t.md", datetime(2026, 12, 9, 12, 0), "Call", lambda key: names.get(key, key))
+    transcript.append(Utterance("them", "hello", 1.0, 2.0, voice="v2"))
+    transcript.append(Utterance("them", "hi", 3.0, 4.0))
+    assert transcript.block(transcript.utterances()) == "[them Santiago 12:00:01] hello\n[them 12:00:03] hi"
+    assert transcript.plain_text() == "12:00:01 Santiago: hello\n12:00:03 Them: hi"
+    names["v2"] = "Santi"
+    transcript.rewrite()
+    assert (tmp_path / "t.md").read_text(encoding="utf-8") == "# Call\n\n- [them Santi 12:00:01] hello\n- [them 12:00:03] hi\n"

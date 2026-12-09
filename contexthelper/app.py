@@ -30,6 +30,7 @@ SELF_TEST_FRAMES = 4
 SELF_TEST_WAIT_S = 10.0
 SELF_TEST_STEP_S = 0.02
 SPEECH = 0.5
+VOICE_DIM = 512
 LOG_FILE = HOME / "logs" / "contexthelper.log"
 LOG_BYTES = 1_000_000
 LOG_BACKUPS = 3
@@ -121,6 +122,10 @@ def self_test(settings_path: Path | None, engine_name: str | None) -> int:
             raise RuntimeError("no trusted CA certificates, so HTTPS to the recognizer would fail")
         import soundcard
         import websockets.sync.client  # noqa: F401  live text needs it inside the installed app
+        from contexthelper.voices import VoiceModel
+        voice = VoiceModel().vector(np.random.default_rng(0).normal(0, 0.05, 32000).astype(np.float32))
+        if voice is None or len(voice) != VOICE_DIM:
+            raise RuntimeError("the voice model gave no voice vector")
         standard_secrets = __import__("secrets")
         if not hasattr(standard_secrets, "token_bytes"):
             raise RuntimeError("the standard secrets module is hidden by another module, so live text cannot connect")
@@ -137,7 +142,7 @@ def self_test(settings_path: Path | None, engine_name: str | None) -> int:
     except Exception as error:
         print(f"self-test failed: {type(error).__name__}: {error}", file=sys.stderr)
         return 1
-    print(f"vad {speech:.3f} on silence; {certificates} CA certificates; audio: {len(inputs)} inputs, "
+    print(f"vad {speech:.3f} on silence; voice model ok; {certificates} CA certificates; audio: {len(inputs)} inputs, "
           f"{len(outputs)} outputs; window: {window.windowTitle()}")
     print(f"self-test ok {VERSION}")
     return 0

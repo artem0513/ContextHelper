@@ -69,7 +69,8 @@ class Listener:
                  language: str = "auto", keywords=(), live_factory=None,
                  on_preview: Callable[[str, str, str, float], None] | None = None,
                  on_preview_end: Callable[[str, str], None] | None = None,
-                 on_live_error: Callable[[str], None] | None = None):
+                 on_live_error: Callable[[str], None] | None = None,
+                 voice: Callable[[np.ndarray], object] | None = None):
         """live_factory(on_text, on_error, languages, keywords) gives a live captions session per channel; its text is
         passed to on_preview(speaker, phrase, text, start) while a phrase goes on, and on_preview_end(speaker,
         phrase) says that a phrase gave no text. The batch recognizer alone makes the utterances."""
@@ -85,6 +86,7 @@ class Listener:
         self.on_preview = on_preview
         self.on_preview_end = on_preview_end or (lambda speaker, phrase: None)
         self.on_live_error = on_live_error or on_error
+        self.voice = voice
         self.channels: dict[str, Channel] = {}
         self.channels_lock = threading.Lock()
         self.idle = threading.Condition()
@@ -239,7 +241,8 @@ class Listener:
         if not text:
             return False
         channel.previous = tail(f"{channel.previous} {text}".strip(), CONTEXT_CHARS)
-        self.on_utterance(Utterance(channel.speaker, text, start, chunk.end + offset, phrase))
+        vector = self.voice(chunk.audio) if self.voice is not None else None
+        self.on_utterance(Utterance(channel.speaker, text, start, chunk.end + offset, phrase, vector=vector))
         return True
 
     def end_preview(self, channel: Channel, phrase: str) -> None:

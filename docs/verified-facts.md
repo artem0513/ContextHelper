@@ -32,6 +32,17 @@ Claude Code CLI **2.1.329**, Windows 11. Tested on a throwaway git repo and a th
 | In the app | the first word of a phrase appears 2.9-4.2 s before its final line (the batch recognizer, plus the echo hold for "me") | `scratchpad` run of a meeting on the demo WAV files |
 | Warm session | with the sessions opened when listening starts and `delay: "minimal"`, the first word of a short Russian phrase showed 0.9 s after the speech began (1.5 s when the session opened on the first phrase; in the installed app the first phrase could pass before the connection was up) | a meeting on a synthesized "Раз, два, три, четыре, пять" |
 
+### Voices with the CAM++ speaker model (2026-12-09)
+
+| Fact | Value | How confirmed |
+|---|---|---|
+| Model file | `wespeaker_en_voxceleb_CAM++.onnx`, 29 281 675 bytes, SHA-256 `00eddc01...a833` as in the release; metadata `framework=wespeaker`, `normalize_samples=0`, `feature_normalize_type=global-mean`, `output_dim=512`; input `feats` (B, T, 80), output `embs` (B, 512) | onnxruntime 1.32 |
+| Speed | 40 ms for 5 s of speech, one CPU thread | timed |
+| Separation | four synthetic voices (OpenAI TTS alloy, onyx, nova, echo), Russian and English phrases: same voice cosine 0.56-0.85 (same language 0.69-0.88, across languages 0.56-0.61), other voices mean 0.40; alloy and echo sound alike (0.62) | `scratchpad` calibration |
+| Features | Povey or Hamming window, high edge 7600 or 8000 Hz: no difference in separation | same set |
+| Grouping | three clearly different voices, online, threshold 0.5: a wrong join in 0.1 of 30 shuffled calls, an extra label for a voice in 0.77 of them (mostly when the language changes) | simulation |
+| In a meeting | 8 phrases of three voices, mixed languages: all labelled right (Voice 1/2/3); a phrase played into the microphone channel at 35% with noise was dropped as bleed by the voice check alone (text echo check off) | meeting on a synthetic call with the real recognizer |
+
 ## Observations that matter for cost
 - The first turn of a fork re-writes the whole context into the cache when the model changes
   (Sonnet fork of a Haiku session: ~66k cache-creation tokens). The 2nd turn was mostly cache reads

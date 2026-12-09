@@ -12,6 +12,7 @@ import types
 from datetime import datetime
 from pathlib import Path
 
+import numpy as np
 import pytest
 from PySide6.QtCore import QCoreApplication, QPoint, QSize, QStandardPaths, Qt
 from PySide6.QtGui import QGuiApplication, QImage, QKeySequence
@@ -1490,3 +1491,24 @@ def test_the_action_row_shows_icons_only_when_its_labels_do_not_fit(tmp_path):
     assert pump(lambda: not live.compact_actions) and live.hard.text() == "Strong model"
     holder.close()
     meeting.discard()
+
+
+def test_a_voice_label_names_every_line_of_that_voice_when_clicked(tmp_path):
+    meeting = make_meeting(tmp_path)
+    live = LiveView(meeting)
+    meeting.voices.assign(np.eye(8)[0], 3.0)
+    live.handle(event(meeting, "utterance", index=0, speaker="them", text="Hello", start=1.0, end=2.0,
+                      translating=False, voice="v1", who="Voice 1"))
+    live.handle(event(meeting, "utterance", index=1, speaker="them", text="Again", start=3.0, end=4.0,
+                      translating=False, voice="v1", who="Voice 1"))
+    live.handle(event(meeting, "utterance", index=2, speaker="me", text="Hi", start=5.0, end=6.0, translating=False))
+    first, second, mine = live.transcript.lines
+    assert first.who.text() == "Voice 1" and "name this voice" in first.who.toolTip() and mine.who.text() == "Me"
+    asked = []
+    live.ask_name = lambda current: asked.append(current) or "Santiago"
+    QTest.mouseClick(first.who, Qt.MouseButton.LeftButton)
+    assert asked == ["Voice 1"]
+    live.handle(event(meeting, "voices", labels=meeting.voices.labels()))
+    assert first.who.text() == second.who.text() == "Santiago" and mine.who.text() == "Me"
+    QTest.mouseClick(mine.who, Qt.MouseButton.LeftButton)
+    assert asked == ["Voice 1"]

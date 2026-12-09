@@ -3,7 +3,7 @@
 ContextHelper itself is licensed under the MIT License (see `LICENSE`).
 
 The Windows installer and the macOS app bundle also contain the third-party components listed below. Each
-remains under its own license. The versions are the ones pinned for the 0.4.2 builds.
+remains under its own license. The versions are the ones pinned for the 0.5.0 builds.
 
 | Component | Version | License | Source |
 |---|---|---|---|
@@ -21,6 +21,7 @@ remains under its own license. The versions are the ones pinned for the 0.4.2 bu
 | websockets | 17.4 | BSD-3-Clause | https://github.com/python-websockets/websockets |
 | certifi (macOS build only) | 2026.11.20 | MPL-2.0 | https://github.com/certifi/python-certifi |
 | Silero VAD model (`contexthelper/models/silero_vad.onnx`) | from silero-vad 6.3 | MIT, see `contexthelper/models/LICENSE-silero-vad.txt` | https://github.com/snakers4/silero-vad |
+| WeSpeaker CAM++ speaker model trained on VoxCeleb (`contexthelper/models/wespeaker_en_voxceleb_CAM++.onnx`, ONNX export by sherpa-onnx) | sherpa-onnx release "speaker-recongition-models" | CC BY 4.0, see `contexthelper/models/LICENSE-wespeaker-campplus.txt` | https://github.com/wenet-e2e/wespeaker |
 | Lucide icons (`contexthelper/ui/icons/*.svg`, from lucide-react) | 0.468.0 | ISC, see `contexthelper/ui/icons/LICENSE-lucide.txt` | https://github.com/lucide-icons/lucide |
 | PyInstaller bootloader | 6.22.3 | GPL-2.0-or-later with the PyInstaller bootloader exception | https://github.com/pyinstaller/pyinstaller |
 
