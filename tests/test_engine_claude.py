@@ -494,3 +494,83 @@ def test_app_started_sessions_are_not_hidden_as_headless(tmp_path):
         {"type": "user", "cwd": "C:/work", "turnOrigin": "sdk", "message": {"role": "user", "content": "from -p"}}])
     engine = ClaudeCodeEngine(projects_dir=projects, forks_file=tmp_path / "forks.txt")
     assert [(s.id, s.title) for s in engine.list_sessions()] == [("linked", "Fix flaky gate")]
+
+
+REMOTE_ID = "7aaecc00-1111-4222-8333-444455556666"
+
+
+def remote_transcript(folder: Path, name: str = f"{REMOTE_ID}.jsonl", text: str = "fix the VM clipboard") -> Path:
+    return write_jsonl(folder / name, [
+        {"type": "user", "cwd": "E:\\other-pc\\repo", "sessionId": REMOTE_ID, "turnOrigin": "human",
+         "message": {"role": "user", "content": text}}])
+
+
+def importer(tmp_path) -> ClaudeCodeEngine:
+    return ClaudeCodeEngine(projects_dir=tmp_path / "projects", forks_file=tmp_path / "forks.txt",
+                            import_dir=tmp_path / "imported")
+
+
+def test_project_key_follows_the_claude_folder_naming():
+    # Observed with the real CLI: a session run in C:\Users\me\AppData\Local\Temp\claude\s\5185\origin-test was
+    # saved under ~/.claude/projects/C--Users-me-AppData-Local-Temp-claude-s-5185-origin-test.
+    assert claude_code.project_key(Path(r"C:\Users\me\AppData\Local\Temp\claude\s\5185\origin-test")) == \
+        "C--Users-me-AppData-Local-Temp-claude-s-5185-origin-test"
+    assert claude_code.project_key(Path("D:\\CodexProjects\\Tools\\ContextHelper")) == \
+        "D--CodexProjects-Tools-ContextHelper"
+
+
+def test_an_imported_session_is_copied_where_resume_finds_it_and_listed_as_from_another_computer(tmp_path):
+    engine = importer(tmp_path)
+    source = remote_transcript(tmp_path / "downloads")
+    info = engine.import_session(source)
+    target = tmp_path / "projects" / claude_code.project_key(tmp_path / "imported") / f"{REMOTE_ID}.jsonl"
+    assert target.read_bytes() == source.read_bytes() and (tmp_path / "imported").is_dir()
+    assert (info.id, info.project_dir, info.title, info.imported) == (REMOTE_ID, tmp_path / "imported",
+                                                                      "fix the VM clipboard", True)
+    [listed] = engine.list_sessions()
+    assert (listed.id, listed.project_dir, listed.imported) == (REMOTE_ID, tmp_path / "imported", True)
+
+
+def test_a_renamed_transcript_keeps_its_session_id_and_a_newer_copy_replaces_the_old(tmp_path):
+    engine = importer(tmp_path)
+    engine.import_session(remote_transcript(tmp_path / "downloads", "session (1).jsonl"))
+    engine.import_session(remote_transcript(tmp_path / "downloads", "session (2).jsonl", "newer first line"))
+    [listed] = engine.list_sessions()
+    assert (listed.id, listed.title) == (REMOTE_ID, "newer first line")
+
+
+def test_a_file_that_is_not_a_session_is_refused_and_nothing_is_copied(tmp_path):
+    engine = importer(tmp_path)
+    notes = tmp_path / "notes.jsonl"
+    notes.write_text('{"note": "hello"}\n', encoding="utf-8")
+    with pytest.raises(ValueError, match="not a Claude Code session"):
+        engine.import_session(notes)
+    assert not (tmp_path / "projects").exists()
+
+
+def test_a_session_already_on_this_computer_is_returned_without_a_copy(tmp_path):
+    engine = importer(tmp_path)
+    local = remote_transcript(tmp_path / "projects" / "E--other-pc-repo")
+    info = engine.import_session(local)
+    assert (info.id, info.project_dir, info.imported) == (REMOTE_ID, Path("E:\\other-pc\\repo"), False)
+    assert [path.parent.name for path in (tmp_path / "projects").glob("*/*.jsonl")] == ["E--other-pc-repo"]
+
+
+def test_an_imported_session_is_listed_even_if_it_was_started_without_a_window(tmp_path):
+    engine = importer(tmp_path)
+    source = write_jsonl(tmp_path / "downloads" / f"{REMOTE_ID}.jsonl", [
+        {"type": "user", "cwd": "E:\\other-pc\\repo", "turnOrigin": "sdk", "message": {"content": "from -p"}}])
+    engine.import_session(source)
+    assert [s.id for s in engine.list_sessions()] == [REMOTE_ID]
+
+
+def test_the_fork_of_an_imported_session_runs_in_the_import_folder(engine, calls, tmp_path):
+    engine.import_folder = tmp_path / "imported"
+    info = engine.import_session(remote_transcript(tmp_path / "downloads"))
+    session = engine.fork(info, "normal")
+    try:
+        list(session.send("hello"))
+    finally:
+        session.close()
+    call = calls()[0]
+    assert call["argv"][:3] == ["-p", "--resume", REMOTE_ID] and Path(call["cwd"]) == tmp_path / "imported"

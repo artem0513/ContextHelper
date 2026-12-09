@@ -38,6 +38,13 @@ GENERAL_START_TIP = "Start listening; the assistant answers from general knowled
 GENERAL_NOTE = ("The assistant answers from general knowledge. It does not see your code, files or working "
                 "sessions. Typed notes and screenshots still work.")
 NO_SESSION = "Pick a working session first."
+IMPORT_TEXT = "Import from another computer…"
+IMPORT_TIP = ("Use a session that runs on another computer: {hint}. The assistant knows that conversation but cannot "
+              "read the code, which stays there")
+IMPORTED_GROUP = "From another computer"
+IMPORTED_GROUP_TIP = "Sessions copied from another computer: the assistant knows their conversation, not their code"
+IMPORTED = "Imported “{title}”. It is selected in the list."
+ALREADY_HERE = "“{title}” is already on this computer. It is selected in the list."
 AGENDA_PLACEHOLDER = "Questions I want to ask, one per line (optional)"
 AGENDA_TIP = ("Your own questions for this call, one per line. During the call the assistant shows the next one to ask "
               "and marks it done when they answer it.")
@@ -240,9 +247,14 @@ class StartView(QWidget):
         theme.set_font(self.headless, "caption")
         self.headless.setToolTip("Also list sessions started without a window, for example by scripts or reviews")
         self.headless.toggled.connect(self.load_sessions)
+        self.import_button = button(IMPORT_TEXT, "ghost", "download", IMPORT_TIP.format(hint=engine.import_hint),
+                                    height=theme.SMALL_HEIGHT,
+                                    tone="muted")
+        theme.set_font(self.import_button, "caption")
+        self.import_button.clicked.connect(self.choose_import)
         work = QWidget()
-        work.setLayout(column(row(self.filter, self.refresh), tree_card, row(self.count, None, self.headless),
-                              spacing=10))
+        work.setLayout(column(row(self.filter, self.refresh), tree_card,
+                              row(self.count, None, self.import_button, self.headless), spacing=10))
         general = card()
         general.setLayout(row(IconLabel("globe", "accent_text", QSize(20, 20)), label(GENERAL_NOTE, wrap=True),
                               spacing=14, margins=(18, 16, 18, 16)))
@@ -332,7 +344,8 @@ class StartView(QWidget):
         layout.addWidget(bottom)
         self.setTabOrder(self.kind.buttons[WORK], self.kind.buttons[GENERAL])
         for first, second in ((self.kind.buttons[GENERAL], self.filter), (self.filter, self.refresh),
-                              (self.refresh, self.tree), (self.tree, self.headless), (self.headless, self.name),
+                              (self.refresh, self.tree), (self.tree, self.import_button),
+                              (self.import_button, self.headless), (self.headless, self.name),
                               (self.name, self.agenda_edit), (self.agenda_edit, self.mode.buttons[REVIEW]),
                               (self.mode.buttons[REVIEW], self.mode.buttons[NORMAL]),
                               (self.mode.buttons[NORMAL], self.audio), (self.audio, self.me_file),
@@ -435,12 +448,13 @@ class StartView(QWidget):
         engines = len({session.engine for session in self.sessions}) > 1
         chosen = None
         for folder, sessions in group_sessions(self.sessions):
-            project = QTreeWidgetItem([project_name(folder)])
+            imported = sessions[0].imported
+            project = QTreeWidgetItem([IMPORTED_GROUP if imported else project_name(folder)])
             project.setFlags(Qt.ItemFlag.ItemIsEnabled)
             project.setData(0, COUNT_ROLE, plural(len(sessions), "session"))
-            project.setData(0, PATH_ROLE, str(folder))
+            project.setData(0, PATH_ROLE, "" if imported else str(folder))
             project.setData(0, RECENT_ROLE, now - sessions[0].updated <= RECENT)
-            project.setToolTip(0, str(folder))
+            project.setToolTip(0, IMPORTED_GROUP_TIP if imported else str(folder))
             for session in sessions:
                 item = QTreeWidgetItem([session.title])
                 item.setData(0, SESSION_ROLE, session)
@@ -522,6 +536,28 @@ class StartView(QWidget):
             return None
         return tuple(Path(edit.text().strip().strip('"')) if edit.text().strip() else None
                      for edit in (self.me_file, self.them_file))
+
+    def choose_import(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(self, IMPORT_TEXT.rstrip("…"), str(Path.home()),
+                                              self.engine.import_filter)
+        if path:
+            self.import_file(Path(path))
+
+    def import_file(self, path: Path) -> None:
+        self.import_button.setEnabled(False)
+        Background(self, lambda: self.engine.import_session(path), self.session_imported)
+
+    def session_imported(self, session, error) -> None:
+        self.import_button.setEnabled(True)
+        if error is not None:
+            self.say(f"Could not import the session: {error}")
+            return
+        self.filter.clear()
+        self.tree.clearSelection()
+        self.wanted_session = session.id
+        self.load_sessions()
+        self.message.show_message("success", (IMPORTED if session.imported else ALREADY_HERE).format(
+            title=session.title))
 
     def browse(self, edit: QLineEdit) -> None:
         path, _ = QFileDialog.getOpenFileName(self, "WAV file", edit.text(), "WAV files (*.wav);;All files (*)")

@@ -111,6 +111,14 @@ can pin English (`"en"`; default `"auto"`; an old `"ru"` reads as `"auto"`).
   `--tools ""`, `--no-session-persistence`, `--setting-sources user`, hooks off, no MCP servers, in a new empty
   temporary folder that is removed on `close()`. Used by general meetings and by the translator.
 - `oneshot(prompt, role)` → text, with no session and no tools (passive-part summary, optional filter).
+- `import_session(file)` → `SessionInfo(..., imported=True)`: a session from another computer, so its project
+  folder is not here. Claude: `claude --resume <id>` looks only in `~/.claude/projects/<key of the current
+  folder>` (the key is the path with every character but A–Z, a–z, 0–9 turned into "-"), so the transcript is
+  copied to the folder of `~/.contexthelper/imported` and its forks run there. The id is the file name, or the
+  `sessionId` inside when the file was renamed; a newer copy replaces the old one; a session that is already on
+  this computer is returned as it is. The meeting then sends rules without code steps (`prompts.COPY_NOTE`: answer
+  from the conversation, source `log` or `none`), and notes and "Ask the strong model" use the no-code wording.
+  `import_hint` and `import_filter` give the UI the engine's own words for the file.
 - The fork may only read: Read, Grep, Glob and `git diff|log|show|blame`. No MCP servers, no writes,
   no commits, no messages to external systems. Secrets (`~/.contexthelper`, `~/.ssh`, `~/.claude`, `.env`,
   `*.env`, `secrets.*`) and git options that write files, run an external diff or read outside the repo are denied.

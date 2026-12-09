@@ -22,6 +22,8 @@ EDGE_MARKS = " \t\"'«»“”*`"
 TRANSCRIPT_LINES = ('- I will send you the transcript of a live call as it builds up. Lines look like "[them 12:03:05] '
                     'text": "me" is the owner, "them" is everyone else. Only the owner sees your answers.')
 ANSWER = "Answer in the language of the conversation, in the SAY/WHY/SOURCE format, with a short, plain SAY."
+COPY_NOTE = ("This conversation was copied from another computer: the project's files and git history are not on "
+             "this computer. Do not read files or run commands; answer from what this conversation already contains.")
 NOT_HINT = "Do not use the SAY/WHY/SOURCE format for this answer."
 AGENDA_ITEM = re.compile(r"^[\s>*_#`-]*item[\s*_`#]*(\d+)", re.I)
 AGENDA_FIELD = re.compile(r"^[\s>*_#`-]*(?:\d+[.)]\s*)?(ask|criteria)[\s*_`]*:[\s*_`]*(.*)$", re.I)
@@ -45,8 +47,16 @@ SOURCE: {sources}
 - If the owner does not need to say anything, reply "SAY: -" with WHY and SOURCE as usual. That is a normal answer."""
 
 
-def rules(language_mode: str, decision_log: str = DEFAULT_DECISION_LOG) -> str:
+def rules(language_mode: str, decision_log: str = DEFAULT_DECISION_LOG, copied: bool = False) -> str:
     language = CALL_LANGUAGES.get(language_mode, CALL_LANGUAGES["auto"])
+    if copied:
+        return f"""Meeting rules (they apply to every message from now on):
+- You are a read-only copy of the owner's working session. {COPY_NOTE} Never edit, create or delete anything, and never contact anything outside (no messages, tickets or web requests).
+{TRANSCRIPT_LINES}
+- The call is in {language}. Answer in the language the conversation is in at that moment; keep names of code, tickets and terms exactly as in this session.
+- Mark the source of every answer: "log" if it comes from what was decided or done in this session, "none" otherwise.
+{answer_format("log | none")}
+- Do not invent facts. If this session does not show something, say so in WHY and keep SAY careful."""
     return f"""Meeting rules (they apply to every message from now on):
 - You are a read-only copy of the owner's working session. Use only the file search and read tools and the commands git diff, git log, git show and git blame. Never edit, create or delete files, never commit, never run any other command, and never contact anything outside (no messages, tickets or web requests).
 - Run each git command on its own, from the project folder: plain `git diff ...`, `git log ...`, `git show ...` or `git blame ...`, one command per call, without -C, cd, pipes, redirection or chaining with ; && ||. Anything else is refused.
@@ -73,22 +83,32 @@ def general_rules(language_mode: str) -> str:
 - If you are not sure, say so plainly in WHY and keep SAY careful. Do not invent facts, numbers or names."""
 
 
-def prepare(meeting_name: str, language_mode: str, decision_log: str = DEFAULT_DECISION_LOG) -> str:
+def prepare(meeting_name: str, language_mode: str, decision_log: str = DEFAULT_DECISION_LOG,
+            copied: bool = False) -> str:
     language = BRIEF_LANGUAGES.get(language_mode, BRIEF_LANGUAGES["auto"])
-    return f"""The owner is about to join a live call: "{meeting_name}". This is a read-only copy of their working session; during the call you will prompt them with what to say.
-
-First write a cheat sheet in {language} for every ticket in progress in this session:
+    if copied:
+        steps = f"""First write a cheat sheet in {language} for every ticket in progress in this session, from what this conversation already contains:
+1. What changed: files and methods.
+2. Why: what was decided in this session.
+3. Status: PR open or merged, the ticket, which tests and E2E checks were run and which were not.
+4. Open questions and risks the others may ask about.
+Short bullet points, names exactly as in the code. {COPY_NOTE}"""
+    else:
+        steps = f"""First write a cheat sheet in {language} for every ticket in progress in this session:
 1. What changed: files and methods, from `git diff main...<branch>` (use the repository's base branch if it is not main).
 2. Why: search the decision log {decision_log} for those files, methods and ticket keys and read only the matching lines; do not load the whole file. Add what was decided in this session.
 3. Status: PR open or merged, the ticket, which tests and E2E checks were run and which were not.
 4. Open questions and risks the others may ask about.
-Short bullet points, names exactly as in the code. Use only the read tools and git diff, git log, git show and git blame.
+Short bullet points, names exactly as in the code. Use only the read tools and git diff, git log, git show and git blame."""
+    return f"""The owner is about to join a live call: "{meeting_name}". This is a read-only copy of their working session; during the call you will prompt them with what to say.
+
+{steps}
 
 End the cheat sheet with one line in exactly this form:
 GLOSSARY: {{"names": [...], "tickets": [...], "terms": [...]}}
-names: colleagues' names from this session; tickets: ticket keys; terms: classes, methods and other identifiers from the diffs.
+names: colleagues' names from this session; tickets: ticket keys; terms: classes, methods and other identifiers from {"this session" if copied else "the diffs"}.
 
-{rules(language_mode, decision_log)}"""
+{rules(language_mode, decision_log, copied)}"""
 
 
 def with_agenda(text: str, agenda: str) -> str:
@@ -209,11 +229,16 @@ def agenda_status(current: str, follow_up: str, waiting: list[str] | tuple) -> s
     return "\n".join(lines)
 
 
-def agenda_prepare(questions: list[str] | tuple, language_mode: str, general: bool = False) -> str:
+def agenda_prepare(questions: list[str] | tuple, language_mode: str, general: bool = False,
+                   copied: bool = False) -> str:
     language = "English" if language_mode == "en" else "the language the owner wrote the question in"
-    source = ("Use general knowledge." if general else
-              "Use what you know from this session, the task and the code to make each question concrete; use only "
-              "the read tools.")
+    if general:
+        source = "Use general knowledge."
+    elif copied:
+        source = f"Use what you know from this session and the task to make each question concrete. {COPY_NOTE}"
+    else:
+        source = ("Use what you know from this session, the task and the code to make each question concrete; use "
+                  "only the read tools.")
     numbered = "\n".join(f"{number}. {text}" for number, text in enumerate(questions, 1))
     return f"""Before the call the owner wrote down questions they want to ask the others. {NOT_HINT} {source}
 

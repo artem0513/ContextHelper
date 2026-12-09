@@ -71,6 +71,11 @@ Design: [docs/ui-design.md](docs/ui-design.md).
      project with the latest session first; projects with a session from the last 7 days are open. The search
      box filters by title, folder or id; a double-click picks a session and moves to the meeting name.
      **Show headless sessions** also lists sessions started without a window.
+     **Import from another computer…** uses a session that runs on another computer (for example a virtual
+     machine): copy its transcript, `~/.claude/projects/<project folder>/<session id>.jsonl` on that computer, to
+     this one and pick it. It appears under "From another computer". The assistant knows that conversation
+     (decisions, diffs and code it showed) but cannot read the code, which stays on the other computer. Import
+     again to bring a newer copy. The file holds the whole conversation, so move it only where you are allowed to.
    - **General**: no working session. The assistant answers from general knowledge and cannot read your code
      (source `general`). There is no brief.
 

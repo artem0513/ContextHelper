@@ -12,6 +12,7 @@ from contexthelper.audio import SAMPLE_RATE
 from contexthelper.audio_source import FileAudioSource
 from contexthelper.engine.base import EngineError, LimitInfo
 from contexthelper import meeting as meeting_module
+from contexthelper import prompts
 from contexthelper.events import EventBus
 from contexthelper.meeting import Meeting, folder_name
 from contexthelper.transcript import Utterance
@@ -1145,4 +1146,15 @@ def test_a_translation_send_that_raises_closes_that_session_and_the_next_line_us
     assert wait_for(lambda: any(not t.get("failed") for t in events.of("translation")))
     latest = [s for s in engine.sessions if s.role == "filter"][-1]
     assert latest is not first and not latest.closed
+    meeting.finish()
+
+
+def test_a_session_from_another_computer_is_briefed_from_the_conversation_not_the_code(tmp_path):
+    meeting, engine, events, clock = build(tmp_path)
+    meeting.session_info.imported = True
+    assert meeting.is_copy and not meeting.reads_code and not meeting.is_general
+    assert meeting.prepare()
+    prompt = sends(engine)[0]
+    assert prompts.COPY_NOTE in prompt and "git diff" not in prompt and "decision log" not in prompt
+    assert prompts.COPY_NOTE in meeting.meeting_rules()
     meeting.finish()

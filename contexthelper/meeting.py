@@ -139,6 +139,14 @@ class Meeting:
         return self.session_info is None
 
     @property
+    def is_copy(self) -> bool:
+        return self.session_info is not None and self.session_info.imported
+
+    @property
+    def reads_code(self) -> bool:
+        return not self.is_general and not self.is_copy
+
+    @property
     def transcript_path(self) -> Path:
         return self.transcript.path
 
@@ -182,7 +190,7 @@ class Meeting:
             self.prepare_agenda()
             return not self.discarded
         self.status("preparing the brief")
-        reply = self.converse(prompts.prepare(self.name, self.language, self.decision_log()), "prepare",
+        reply = self.converse(prompts.prepare(self.name, self.language, self.decision_log(), self.is_copy), "prepare",
                               stream=False, rules=False)
         if reply is None:
             return False
@@ -208,7 +216,7 @@ class Meeting:
         with self.agenda_lock:
             questions = [item.text for item in self.agenda.items]
         self.status("preparing your questions")
-        reply = self.converse(prompts.agenda_prepare(questions, self.language, self.is_general), "agenda",
+        reply = self.converse(prompts.agenda_prepare(questions, self.language, self.is_general, self.is_copy), "agenda",
                               stream=False, rules=self.is_general)
         with self.agenda_lock:
             if reply is not None:
@@ -652,7 +660,7 @@ class Meeting:
         note = "\n".join(text for text, _ in notes if text)
         images = [image for _, shots in notes for image in shots]
         self.last_turn_text = "\n".join(part for part in (block, note) if part)
-        reply = self.converse(prompts.manual(note, len(images), block, summary, self.is_general, self.agenda_note()),
+        reply = self.converse(prompts.manual(note, len(images), block, summary, not self.reads_code, self.agenda_note()),
                               "manual", images=images)
         if reply is not None:
             self.publish_hint(reply, "manual")
@@ -672,7 +680,7 @@ class Meeting:
         if not text:
             self.status("nothing to ask yet")
             return
-        reply = self.converse(prompts.hard(text, self.is_general, self.agenda_note()), "hard", role="hard")
+        reply = self.converse(prompts.hard(text, not self.reads_code, self.agenda_note()), "hard", role="hard")
         if reply is not None:
             self.publish_hint(reply, "hard")
 
@@ -747,7 +755,7 @@ class Meeting:
     def meeting_rules(self) -> str:
         if self.is_general:
             return prompts.general_rules(self.language)
-        return prompts.rules(self.language, self.decision_log())
+        return prompts.rules(self.language, self.decision_log(), self.is_copy)
 
     def drop_agent(self, agent: AgentSession | None) -> None:
         if agent is None:

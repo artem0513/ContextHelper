@@ -11,6 +11,7 @@ class SessionInfo:
     project_dir: Path
     title: str
     updated: datetime
+    imported: bool = False  # a copy of a session from another computer: its project folder is not on this one
 
 
 @dataclass
@@ -70,10 +71,14 @@ class AgentSession(Protocol):
 
 class AgentEngine(Protocol):
     name: str
+    import_hint: str  # where the user finds a session's file on another computer, for the import tooltip
+    import_filter: str  # the file dialog filter for that file
 
     def list_sessions(self, include_headless: bool = False) -> list[SessionInfo]: ...
 
     def fork(self, session: SessionInfo, role: str) -> AgentSession: ...
+
+    def import_session(self, file: Path) -> SessionInfo: ...
 
     def new_session(self, role: str) -> AgentSession: ...
 

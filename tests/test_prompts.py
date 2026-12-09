@@ -188,3 +188,15 @@ def test_prompts_are_engine_neutral():
              prompts.agenda_status("a", "b", ["c"]), prompts.summary("a", [{"text": "a", "status": "open"}])]
     for text in texts:
         assert not re.search(r"cl" r"aude|co" r"dex|op" r"us|son" r"net|hai" r"ku|--\w", text, re.I)
+
+
+def test_copied_session_rules_and_brief_answer_from_the_conversation_and_never_from_the_code():
+    for text in (prompts.rules("en", copied=True), prompts.prepare("Sprint review", "en", copied=True)):
+        assert prompts.COPY_NOTE in text and "SOURCE: log | none" in text and "Never edit" in text
+        for code_step in ("git diff", "git show", "git blame", "decision log", "read tools", "current code"):
+            assert code_step not in text
+    assert "cheat sheet in English" in prompts.prepare("Sprint review", "en", copied=True)
+    assert "terms: classes, methods and other identifiers from this session" in prompts.prepare("Daily", "en",
+                                                                                               copied=True)
+    agenda = prompts.agenda_prepare(["Who owns the release?"], "en", copied=True)
+    assert prompts.COPY_NOTE in agenda and "read tools" not in agenda and "general knowledge" not in agenda

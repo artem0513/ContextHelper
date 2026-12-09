@@ -48,6 +48,15 @@ TITLE_TAIL_BYTES = 262144
 COST_TAIL_BYTES = 2 * 1024 * 1024
 FORKS_FILE = Path.home() / ".contexthelper" / "forks.txt"
 NEUTRAL_DIR = Path.home() / ".contexthelper" / "assistant"
+IMPORT_DIR = Path.home() / ".contexthelper" / "imported"
+# Claude Code keeps a project's transcripts in ~/.claude/projects/<key>, where <key> is the project's path with every
+# character other than a Latin letter or a digit replaced by "-"; `claude --resume <id>` looks only in the folder of
+# the current directory, so an imported transcript goes to the folder of IMPORT_DIR and its fork runs there.
+PROJECT_KEY_CHARS = re.compile(r"[^A-Za-z0-9]")
+SESSION_ID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+NOT_A_SESSION = "This file is not a Claude Code session: pick the .jsonl file of a session"
+IMPORT_HINT = "pick its transcript, the <session id>.jsonl file in ~/.claude/projects/<project folder> on that computer"
+IMPORT_FILTER = "Claude Code session (*.jsonl);;All files (*)"
 CLOSE_WAIT_S = 5
 IDLE_TIMEOUT_S = 180
 ONESHOT_TIMEOUT_S = 600
@@ -138,6 +147,22 @@ def session_start(path: Path) -> tuple[str, str, bool] | None:
     return None
 
 
+def project_key(folder: Path) -> str:
+    return PROJECT_KEY_CHARS.sub("-", str(folder))
+
+
+def recorded_id(path: Path) -> str | None:
+    try:
+        with path.open(encoding="utf-8", errors="replace") as lines:
+            for line in itertools.islice(lines, SCAN_LINES):
+                found = re.search(r'"sessionId":"([0-9a-f-]{36})"', line)
+                if found and SESSION_ID.match(found.group(1)):
+                    return found.group(1)
+    except OSError:
+        return None
+    return None
+
+
 def custom_title(path: Path) -> str | None:
     try:
         with path.open("rb") as data:
@@ -194,16 +219,20 @@ def error_text(result: dict) -> str:
 
 class ClaudeCodeEngine:
     name = "claude"
+    import_hint = IMPORT_HINT
+    import_filter = IMPORT_FILTER
 
     def __init__(self, models: dict[str, str] | None = None, executable: str | None = None,
                  projects_dir: Path | None = None, forks_file: Path | None = None,
-                 idle_timeout_s: float = IDLE_TIMEOUT_S, neutral_dir: Path | None = None):
+                 idle_timeout_s: float = IDLE_TIMEOUT_S, neutral_dir: Path | None = None,
+                 import_dir: Path | None = None):
         self.models = {**DEFAULT_MODELS, **(models or {})}
         self.command = [executable or find_claude() or CLAUDE]
         self.projects_dir = Path(projects_dir) if projects_dir else Path.home() / ".claude" / "projects"
         self.forks_file = Path(forks_file) if forks_file else FORKS_FILE
         self.idle_timeout_s = idle_timeout_s
         self.neutral_folder = Path(neutral_dir) if neutral_dir else NEUTRAL_DIR
+        self.import_folder = Path(import_dir) if import_dir else IMPORT_DIR
 
     def args(self, *options: str) -> list[str]:
         if not shutil.which(self.command[0]):
@@ -233,6 +262,7 @@ class ClaudeCodeEngine:
                 continue
         sessions = []
         forks = self.own_forks()
+        imports = self.imports_folder()
         for mtime, path in sorted(stamped, reverse=True):
             if path.stem in forks:
                 continue
@@ -240,14 +270,41 @@ class ClaudeCodeEngine:
             if not found:
                 continue
             app_title = custom_title(path)
-            if include_headless or app_title or not found[2]:
-                sessions.append(SessionInfo(self.name, path.stem, Path(found[0]), app_title or found[1],
-                                            datetime.fromtimestamp(mtime)))
+            imported = path.parent == imports
+            if include_headless or app_title or not found[2] or imported:
+                sessions.append(SessionInfo(self.name, path.stem, self.import_folder if imported else Path(found[0]),
+                                            app_title or found[1], datetime.fromtimestamp(mtime), imported))
                 if len(sessions) >= limit:
                     break
         return sessions
 
+    def imports_folder(self) -> Path:
+        return self.projects_dir / project_key(self.import_folder)
+
+    def import_session(self, file: Path) -> SessionInfo:
+        """Copy a session transcript from another computer so it can be forked here; a newer copy replaces the old.
+        A session that is already on this computer is returned as it is, without a copy."""
+        file = Path(file)
+        found = session_start(file)
+        session_id = file.stem if SESSION_ID.match(file.stem) else recorded_id(file)
+        if not found or not session_id:
+            raise ValueError(NOT_A_SESSION)
+        imports = self.imports_folder()
+        existing = self.session_file(session_id)
+        if existing is not None and existing.parent != imports:
+            return SessionInfo(self.name, session_id, Path((session_start(existing) or found)[0]),
+                               custom_title(existing) or found[1], datetime.fromtimestamp(existing.stat().st_mtime))
+        imports.mkdir(parents=True, exist_ok=True)
+        self.import_folder.mkdir(parents=True, exist_ok=True)
+        target = imports / f"{session_id}.jsonl"
+        if existing is None or not existing.samefile(file):
+            shutil.copyfile(file, target)
+        return SessionInfo(self.name, session_id, self.import_folder, custom_title(target) or found[1],
+                           datetime.fromtimestamp(target.stat().st_mtime), True)
+
     def fork(self, session: SessionInfo, role: str) -> "ClaudeCodeSession":
+        if session.imported:
+            self.import_folder.mkdir(parents=True, exist_ok=True)
         return ClaudeCodeSession(self, session.id, Path(session.project_dir), role)
 
     def neutral_dir(self) -> Path:

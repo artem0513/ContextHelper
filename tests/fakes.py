@@ -94,6 +94,8 @@ class FakeSession:
 
 class FakeEngine:
     name = "fake"
+    import_hint = "pick the session file"
+    import_filter = "Session (*.jsonl)"
 
     def __init__(self, replies=(), oneshot_replies=(), limit=None):
         self.replies = list(replies)
@@ -103,6 +105,7 @@ class FakeEngine:
         self.calls: list[tuple] = []
         self.forks: list[FakeSession] = []
         self.sessions: list[FakeSession] = []
+        self.imported: list[SessionInfo] = []
         self.hold = threading.Event()
         self.hold.set()
         self.turn_started = threading.Event()
@@ -118,7 +121,16 @@ class FakeEngine:
 
     def list_sessions(self, include_headless=False):
         self.calls.append(("list_sessions",))
-        return [session_info()]
+        return [session_info()] + self.imported
+
+    def import_session(self, file):
+        self.calls.append(("import_session", Path(file)))
+        if Path(file).suffix != ".jsonl":
+            raise ValueError("not a session file")
+        info = SessionInfo("fake", Path(file).stem, Path("imported"), "Task on the other computer",
+                           datetime(2026, 12, 9, 15, 0), True)
+        self.imported.append(info)
+        return info
 
     def fork(self, session, role):
         self.calls.append(("fork", session.id, role))

@@ -305,6 +305,9 @@ class LiveView(QWidget):
         session = self.meeting.session_info
         if session is None:
             return NO_CONTEXT_TIP
+        if session.imported:
+            return (f"The assistant is a read-only fork of “{session.title}”, copied from another computer: it knows "
+                    "that conversation but cannot read the code")
         return f"The assistant is a read-only fork of “{session.title}”\n{session.project_dir}"
 
     def build(self) -> None:

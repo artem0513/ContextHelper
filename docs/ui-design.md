@@ -23,7 +23,9 @@ References: live-suggestion overlays (Cluely, Final Round AI) for the floating p
   **General** (no session: the assistant answers from general knowledge and cannot see code).
 - My work: a search field and the session list grouped by project (project rows bold with a count; session
   rows with the title, a muted project chip and a friendly time; the selected row has an accent tint and an
-  accent bar on the left). "Show headless sessions" stays as a small option under the list.
+  accent bar on the left). "Show headless sessions" stays as a small option under the list, next to a small
+  ghost button "Import from another computer…" (a file dialog for a session transcript; the session is then
+  selected, under the group "From another computer", and a success banner names it).
 - Meeting name (placeholder from the session title, or "General meeting").
 - **Agenda**: a plain text field, "Questions I want to ask, one per line (optional)", 3 lines high (2 when the
   window is small), for My work and General. The text is remembered per working session (General has its own) in

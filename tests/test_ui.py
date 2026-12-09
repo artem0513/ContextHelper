@@ -750,7 +750,7 @@ def test_session_filter_expands_matching_projects_and_selects_a_match(tmp_path):
 
 def test_project_rows_are_not_sessions_and_a_double_click_picks_a_session(tmp_path):
     view = picker(tmp_path, SESSIONS)
-    view.resize(800, 700)
+    view.resize(800, 760)
     view.show()
     view.activateWindow()
     assert pump(lambda: view.isActiveWindow())
@@ -1365,3 +1365,26 @@ def test_the_live_bar_shows_which_context_the_assistant_uses(tmp_path):
     session = window.meeting.session_info
     assert window.live.context.text().startswith("Context: ") and session.title in window.live.context.toolTip()
     end(window)
+
+
+def test_a_session_from_another_computer_is_imported_selected_and_named_in_the_live_bar(tmp_path):
+    window = make_window(tmp_path)
+    view = window.start_view
+    assert not view.import_button.isHidden() and "pick the session file" in view.import_button.toolTip()
+    view.import_file(tmp_path / "7aaecc.jsonl")
+    assert pump(lambda: view.selected_session() is not None and view.selected_session().imported)
+    assert view.tree.currentItem().parent().text(0) == "From another computer"
+    assert view.message.text.text() == "Imported “Task on the other computer”. It is selected in the list."
+    window.begin(False)
+    assert window.live.context.text() == "Context: Task on the other computer"
+    assert "copied from another computer" in window.live.context.toolTip()
+    end(window)
+
+
+def test_a_failed_import_says_why_and_keeps_the_selection(tmp_path):
+    window = make_window(tmp_path)
+    view = window.start_view
+    view.import_file(tmp_path / "notes.txt")
+    assert pump(lambda: view.import_button.isEnabled() and not view.message.isHidden())
+    assert view.message.text.text() == "Could not import the session: not a session file"
+    assert view.selected_session().id == "work-session"
