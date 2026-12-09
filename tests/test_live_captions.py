@@ -94,7 +94,7 @@ def test_the_session_asks_for_live_transcription_of_24_khz_pcm_without_server_tu
     audio = update["session"]["audio"]["input"]
     assert update["type"] == "session.update" and update["session"]["type"] == "transcription"
     assert audio["format"] == {"type": "audio/pcm", "rate": 24000} and audio["turn_detection"] is None
-    assert audio["transcription"] == {"model": "gpt-live-transcribe", "delay": "low", "languages": ["ru", "uk", "en"],
+    assert audio["transcription"] == {"model": "gpt-live-transcribe", "delay": "minimal", "languages": ["ru", "uk", "en"],
                                       "keywords": ["Artem", "PROJ-142"]}
     assert "languages" not in session_update(None, None)["session"]["audio"]["input"]["transcription"]
 
@@ -198,6 +198,9 @@ class FakeLive:
         self.on_text, self.languages, self.keywords = on_text, languages, keywords
         self.calls: list[tuple] = []
 
+    def open_soon(self):
+        self.calls.append(("open_soon",))
+
     def begin(self, key):
         self.calls.append(("begin", key))
 
@@ -295,3 +298,29 @@ def test_when_the_server_ends_the_session_the_next_phrase_opens_a_new_one_withou
     assert wait_for(lambda: second.kinds() == ["session.update", "input_audio_buffer.append"])
     assert recorder.errors == []
     live.close()
+
+
+def test_connect_opens_the_session_before_the_first_phrase():
+    socket = FakeSocket()
+    live, recorder, connects = captions(socket)
+    live.open_soon()
+    assert wait_for(lambda: socket.kinds() == ["session.update"]) and len(connects) == 1
+    live.begin("0:1")
+    live.append(np.full(160, 0.1, dtype=np.float32), SAMPLE_RATE)
+    assert wait_for(lambda: socket.kinds() == ["session.update", "input_audio_buffer.append"]) and len(connects) == 1
+    live.close()
+
+
+def test_warm_up_opens_both_channels_and_pieces_after_the_final_line_still_show():
+    listener, clock, made, previews, ends, utterances = live_listener(ScriptedRecognizer(them=["We ship on Friday"]))
+    listener.warm_up()
+    assert [live.calls for live in made] == [[("open_soon",)], [("open_soon",)]]
+    play(listener, clock, "them", silence(0.5))
+    play(listener, clock, "them", tone(1.5))
+    play(listener, clock, "them", silence(1.0))
+    assert listener.wait_idle(3) and len(utterances) == 1
+    them = made[1]
+    phrase = next(call[1] for call in them.calls if call[0] == "begin")
+    them.on_text(phrase, "We ship on")
+    assert previews[-1][:3] == ("them", phrase, "We ship on") and previews[-1][3] == utterances[0].start
+    listener.close(3)

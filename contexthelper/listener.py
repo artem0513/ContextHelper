@@ -14,6 +14,8 @@ from contexthelper.vad import FRAME, FRAME_SECONDS, Chunk, Segmenter
 MAX_KEYWORDS = 50
 JOIN_S = 2.0
 LIVE_LANGUAGES = {"en": ["en"], "auto": ["ru", "uk", "en"]}
+LIVE_SPEAKERS = ("me", "them")
+PREVIEW_PHRASES = 64  # phrase starts kept per channel, so pieces of text that come after the final line still match
 
 
 def recognition_language(mode: str) -> str | None:
@@ -157,19 +159,35 @@ class Listener:
             return
         if channel.live_frame != segmenter.start_frame:
             if channel.live is None:
-                channel.live = self.live_factory(
-                    lambda phrase, text, c=channel: self.preview(c, phrase, text), self.on_live_error,
-                    LIVE_LANGUAGES.get(self.language, LIVE_LANGUAGES["auto"]), list(self.keywords) or None)
+                channel.live = self.make_live(channel)
             carried = channel.live_next[1] if channel.live_next and channel.live_next[0] == segmenter.start_frame \
                 else 0
             channel.live_frame, channel.live_sent, channel.live_next = segmenter.start_frame, carried, None
             phrase = phrase_key(channel.generation, segmenter.start_frame)
             channel.preview_starts[phrase] = segmenter.start_frame * FRAME_SECONDS + offset
+            while len(channel.preview_starts) > PREVIEW_PHRASES:
+                channel.preview_starts.pop(next(iter(channel.preview_starts)))
             channel.live.begin(phrase)
         frames = segmenter.frames
         if len(frames) > channel.live_sent:
             channel.live.append(np.concatenate(frames[channel.live_sent:]), SAMPLE_RATE)
             channel.live_sent = len(frames)
+
+    def make_live(self, channel: Channel):
+        return self.live_factory(lambda phrase, text, c=channel: self.preview(c, phrase, text), self.on_live_error,
+                                 LIVE_LANGUAGES.get(self.language, LIVE_LANGUAGES["auto"]), list(self.keywords) or None)
+
+    def warm_up(self, speakers=LIVE_SPEAKERS) -> None:
+        """Open the live text sessions when listening starts, so the first phrase does not wait for the
+        connection."""
+        if self.live_factory is None or self.closed:
+            return
+        for speaker in speakers:
+            channel = self.channel(speaker)
+            with channel.lock:
+                if channel.live is None:
+                    channel.live = self.make_live(channel)
+                channel.live.open_soon()
 
     def preview(self, channel: Channel, phrase: str, text: str) -> None:
         start = channel.preview_starts.get(phrase)
@@ -217,7 +235,7 @@ class Listener:
         result = self.recognizer.transcribe(wav_bytes(chunk.audio), recognition_language(self.language), prompt,
                                             list(self.keywords) or None)
         text = " ".join(result.text.split())
-        start = channel.preview_starts.pop(phrase, chunk.start + offset)
+        start = channel.preview_starts.get(phrase, chunk.start + offset)
         if not text:
             return False
         channel.previous = tail(f"{channel.previous} {text}".strip(), CONTEXT_CHARS)

@@ -241,6 +241,7 @@ class Meeting:
             self.publish("error", message=f"audio: {error}")
             return
         self.listening = True
+        self.listener.warm_up()
         self.status("listening")
 
     def stop(self) -> None:

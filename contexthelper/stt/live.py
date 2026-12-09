@@ -16,7 +16,7 @@ log = logging.getLogger(__name__)
 URL = "wss://api.openai.com/v1/realtime?intent=transcription"
 MODEL = "gpt-live-transcribe"
 RATE = 24000  # the Realtime API takes raw 16-bit little-endian mono PCM at 24 kHz
-DELAY = "low"  # earlier partial text over a little accuracy; the preview is replaced by the batch text anyway
+DELAY = "minimal"  # the earliest partial text; the preview is replaced by the batch text anyway
 OPEN_TIMEOUT_S = 10.0
 MAX_BACKLOG = 600  # events kept while the connection opens: about a minute of audio in the listener's pieces
 CLOSE_TIMEOUT_S = 2.0
@@ -97,6 +97,12 @@ class LiveCaptions:
             self.current, self.sent = key, False
             self.order.append(key)
             self.texts[key] = ""
+
+    def open_soon(self) -> None:
+        """Open the connection ahead of the first phrase, in the background."""
+        with self.lock:
+            if not (self.failed or self.closed):
+                self.open_locked()
 
     def append(self, audio: np.ndarray, rate: int) -> None:
         data = pcm24k(audio, rate)

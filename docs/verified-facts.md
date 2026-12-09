@@ -30,6 +30,7 @@ Claude Code CLI **2.1.329**, Windows 11. Tested on a throwaway git repo and a th
 | Text during speech | `conversation.item.input_audio_transcription.delta` events, one word every 0.1-0.4 s, the first about 1.6 s after the speech began, all before the commit | a 6 s phrase streamed in real time |
 | Final | `input_audio_buffer.committed` 0.2 s after the commit, then `...transcription.completed` with `transcript` 0.7 s after it | same run |
 | In the app | the first word of a phrase appears 2.9-4.2 s before its final line (the batch recognizer, plus the echo hold for "me") | `scratchpad` run of a meeting on the demo WAV files |
+| Warm session | with the sessions opened when listening starts and `delay: "minimal"`, the first word of a short Russian phrase showed 0.9 s after the speech began (1.5 s when the session opened on the first phrase; in the installed app the first phrase could pass before the connection was up) | a meeting on a synthesized "Раз, два, три, четыре, пять" |
 
 ## Observations that matter for cost
 - The first turn of a fork re-writes the whole context into the cache when the model changes
