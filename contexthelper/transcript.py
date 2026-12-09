@@ -5,6 +5,7 @@ from pathlib import Path
 
 ME, THEM = "me", "them"
 TYPED = "me (typed)"
+SPEAKER_LABELS = {THEM: "Them", ME: "Me", TYPED: "Me (typed)"}
 
 
 @dataclass
@@ -33,6 +34,10 @@ class Transcript:
 
     def block(self, utterances: list[Utterance]) -> str:
         return "\n".join(self.line(u) for u in utterances)
+
+    def plain_text(self) -> str:
+        return "\n".join(f"{self.clock(u.start)} {SPEAKER_LABELS.get(u.speaker, u.speaker)}: {' '.join(u.text.split())}"
+                         for u in sorted(self.utterances(), key=lambda u: u.start))
 
     def append(self, utterance: Utterance) -> int:
         with self.lock:

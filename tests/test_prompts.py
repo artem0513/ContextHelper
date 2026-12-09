@@ -20,6 +20,9 @@ from contexthelper import prompts
     ("SAY: first\nSAY: second\nWHY: w\nSOURCE: code", ("first", "w", "code")),
     ("SAY: x\nSOURCE: the decision log", ("x", "", "log")),
     ("SAY: x\nSOURCE: unknown", ("x", "", "none")),
+    ("SAY: REST is simpler, gRPC is faster.\nWHY: binary protocol\nSOURCE: general",
+     ("REST is simpler, gRPC is faster.", "binary protocol", "general")),
+    ("SAY: x\nSOURCE: general knowledge", ("x", "", "general")),
     ("Just a plain answer.", ("Just a plain answer.", "", "none")),
     ("-", ("", "", "none")),
     ("", ("", "", "none")),
@@ -118,9 +121,56 @@ def test_summary_prompt_has_the_sections_and_the_full_transcript():
     assert prompts.summary("").endswith("verbatim:\n(no speech)")
 
 
+SAY_STYLE = ["about 25 words at most", "main point first", "plain everyday words", "active voice",
+             "one idea per sentence", '"Great question"', '"it is not X, it is Y"', "lists", "decorative dashes",
+             "stack of hedges", "jargon the others did not use", "Keep numbers and names exact",
+             "WHY: <one short sentence", '"SAY: -"']
+
+
+@pytest.mark.parametrize("text", [prompts.rules("en"), prompts.rules("auto"), prompts.general_rules("en"),
+                                  prompts.general_rules("auto")])
+def test_every_mode_asks_for_a_short_human_say_line(text):
+    for part in SAY_STYLE:
+        assert part in text
+    assert "with a short, plain SAY" in prompts.turn("a", "pause")
+    assert "with a short, plain SAY" in prompts.manual("a", 0, "b")
+
+
+def test_general_rules_have_no_code_access_and_mark_the_source_general():
+    text = prompts.general_rules("en")
+    for part in ("quiet assistant on a live call", "no access to the owner's code", "no tools",
+                 "general knowledge", "If you are not sure, say so plainly", "SOURCE: general", "The call is in English.",
+                 '"[them 12:03:05] text"'):
+        assert part in text
+    assert "git" not in text and "decision log" not in text and "log | code" not in text
+    assert "Russian, Ukrainian or English" in prompts.general_rules("auto")
+    assert "SOURCE: log | code | none" in prompts.rules("en") and "SOURCE: general" not in prompts.rules("en")
+
+
+def test_general_hard_and_manual_prompts_do_not_send_the_assistant_to_the_code():
+    block = "[them 12:03:05] Look at this error"
+    hard = prompts.hard(block, general=True)
+    assert block in hard and "Think it through" in hard and "decision log" not in hard
+    manual = prompts.manual("what does it mean?", 1, block, general=True)
+    assert "first read what is visible" in manual and "general knowledge" in manual and "what is missing" in manual
+    assert "Grep" not in manual and "git" not in manual and "repository" not in manual
+    assert "Grep for the exact text" in prompts.manual("what does it mean?", 1, block)
+
+
+def test_translate_prompt_keeps_names_and_asks_for_the_translation_only():
+    text = prompts.translate("  We ship PROJ-142 on Friday  ", "ru")
+    for part in ("natural spoken Russian", "names, code identifiers, ticket keys, numbers and product names",
+                 "Do not answer", "translation only"):
+        assert part in text
+    assert text.endswith("\n\nWe ship PROJ-142 on Friday")
+    assert "natural spoken de" in prompts.translate("x", "de")
+
+
 def test_prompts_are_engine_neutral():
     texts = [prompts.prepare("x", "en"), prompts.prepare("x", "auto"), prompts.turn("a", "pause"),
              prompts.activated("a", "b"), prompts.passive_summary("a"), prompts.filter_check("a"),
-             prompts.summary("a"), prompts.hard("a"), prompts.manual("a", 1, "b", "c")]
+             prompts.summary("a"), prompts.hard("a"), prompts.manual("a", 1, "b", "c"), prompts.general_rules("en"),
+             prompts.general_rules("auto"), prompts.hard("a", True), prompts.manual("a", 1, "b", "c", True),
+             prompts.translate("a", "ru")]
     for text in texts:
         assert not re.search(r"cl" r"aude|co" r"dex|op" r"us|son" r"net|hai" r"ku|--\w", text, re.I)

@@ -1,5 +1,7 @@
 import copy
 import json
+import re
+import threading
 import time
 from datetime import datetime
 
@@ -13,24 +15,25 @@ from contexthelper import meeting as meeting_module
 from contexthelper.events import EventBus
 from contexthelper.meeting import Meeting, folder_name
 from contexthelper.transcript import Utterance
+from contexthelper.translation import mostly_latin
 from contexthelper.triggers import find
 from contexthelper.vad import Segmenter
-from fakes import (ME_LEVEL, SUMMARY, FakeClock, FakeEngine, NullSource, Recorder, ScaledClock, ScriptedRecognizer,
-                   energy, session_info, settings, silence, tone, wait_for)
+from fakes import (ME_LEVEL, SUMMARY, TRANSLATE, FakeClock, FakeEngine, NullSource, Recorder, ScaledClock,
+                   ScriptedRecognizer, energy, session_info, settings, silence, tone, wait_for)
 
 LONG = "we need to decide today how the order cancellation should behave when the payment gateway times out"
 ANSWER = "Let me check.\nSAY: We retry twice because the gateway times out.\nWHY: decision log, PROJ-142\nSOURCE: log"
 TICKS = 0.7
 
 
-def build(tmp_path, engine=None, recognizer=None, source=None, clock=None, language="en", **overrides):
+def build(tmp_path, engine=None, recognizer=None, source=None, clock=None, language="en", general=False, **overrides):
     bus = EventBus()
     recorder = Recorder(bus)
     engine = engine or FakeEngine()
     clock = clock or FakeClock()
     meeting = Meeting(settings(tmp_path, **overrides), bus, engine, recognizer or ScriptedRecognizer(),
-                      source or NullSource(), session_info(tmp_path / "work"), "Sprint review", "review", language,
-                      clock=clock, segmenter_factory=lambda: Segmenter(detector=energy))
+                      source or NullSource(), None if general else session_info(tmp_path / "work"), "Sprint review",
+                      "review", language, clock=clock, segmenter_factory=lambda: Segmenter(detector=energy))
     return meeting, engine, recorder, clock
 
 
@@ -79,8 +82,9 @@ def test_passive_mode_records_but_sends_nothing(tmp_path):
     assert len(sends(engine)) == 1
     assert events.of("mode") == [] and events.of("alert") == []
     assert len(events.of("utterance")) == 4
-    assert events.of("utterance")[0] == {"speaker": "them", "text": LONG, "start": pytest.approx(0.0),
+    assert events.of("utterance")[0] == {"index": 0, "speaker": "them", "text": LONG, "start": pytest.approx(0.0),
                                          "end": pytest.approx(2.0)}
+    assert [u["index"] for u in events.of("utterance")] == [0, 1, 2, 3]
     lines = (meeting.folder / "transcript.md").read_text(encoding="utf-8").splitlines()
     assert sum(1 for line in lines if line.startswith("- [them ")) == 3
     meeting.finish()
@@ -95,7 +99,7 @@ def test_name_and_question_alert_asked_and_one_turn_with_a_parsed_hint(tmp_path)
     assert wait_for(lambda: events.of("hint"))
     assert events.of("mode") == [{"mode": "active", "reason": "name"}]
     assert events.of("alert") == [{"level": "asked", "topic": "Artem"}]
-    assert events.of("hint") == [{"say": "We retry twice because the gateway times out.",
+    assert events.of("hint") == [{"id": 1, "say": "We retry twice because the gateway times out.",
                                   "why": "decision log, PROJ-142", "source": "log", "raw": ANSWER,
                                   "reason": "activated"}]
     assert "".join(d["text"] for d in events.of("hint_delta")) == ANSWER
@@ -503,3 +507,313 @@ def test_only_english_pins_the_language_everything_else_is_automatic(tmp_path, l
     assert wait_for(lambda: events.of("utterance"))
     assert recognizer.calls[0]["language"] == (expected if expected == "en" else None)
     meeting.finish()
+
+
+GENERAL_ANSWER = ("SAY: REST is simpler; gRPC is faster for service calls.\nWHY: gRPC uses HTTP/2 and binary messages\n"
+                  "SOURCE: general")
+GENERAL_SAY = "REST is simpler; gRPC is faster for service calls."
+LINES = ["We should ship the release on Friday", "The payment gateway still times out",
+         "Can we move the demo to Monday"]
+
+
+def agent_sends(engine, role="review"):
+    return next((s.sent for s in engine.sessions if s.role == role), [])
+
+
+def translation_sends(engine):
+    return [text.splitlines()[-1] for s in engine.sessions if s.role == "filter" for text in s.sent]
+
+
+def translated(text):
+    return "RU " + text
+
+
+def test_a_general_meeting_needs_no_brief_starts_active_and_answers_with_the_general_rules(tmp_path):
+    meeting, engine, events, clock = build(tmp_path, general=True)
+    assert meeting.is_general and meeting.mode == "active"
+    assert meeting.prepare()
+    assert engine.calls == [] and not (meeting.folder / "brief.md").exists()
+    meeting.start()
+    clock.advance(300)
+    time.sleep(TICKS)
+    assert engine.calls == [] and events.of("mode") == []
+    engine.replies = [GENERAL_ANSWER]
+    say(meeting, clock, "them", "How is gRPC different from REST?")
+    assert wait_for(lambda: events.of("hint"))
+    assert engine.calls == [("new_session", "review")] and engine.forks == []
+    first = agent_sends(engine)[0]
+    assert first.startswith("Meeting rules") and "no access to the owner's code" in first and "git" not in first
+    assert "How is gRPC different from REST?" in first and "a question was asked" in first
+    hint = events.of("hint")[0]
+    assert (hint["id"], hint["say"], hint["source"], hint["reason"]) == (1, GENERAL_SAY, "general", "question")
+    clock.advance(300)
+    time.sleep(TICKS)
+    assert len(agent_sends(engine)) == 1 and events.of("mode") == []
+    say(meeting, clock, "them", "And which one streams better?")
+    assert wait_for(lambda: len(events.of("hint")) == 2)
+    assert not agent_sends(engine)[1].startswith("Meeting rules") and "which one streams" in agent_sends(engine)[1]
+    assert {"text": "starting the assistant"} in events.of("status")
+    assert meeting.finish() == SUMMARY
+    summary_prompt = agent_sends(engine)[-1]
+    assert summary_prompt.startswith("The call is over")
+    assert "How is gRPC different from REST?" in summary_prompt and "which one streams better" in summary_prompt
+    assert engine.sessions[0].closed and engine.forks == []
+    assert (meeting.folder / "summary.md").read_text(encoding="utf-8") == SUMMARY + "\n"
+
+
+def test_a_general_meeting_still_alerts_and_takes_notes_screenshots_and_hard_questions(tmp_path):
+    meeting, engine, events, clock = build(tmp_path, general=True)
+    meeting.start()
+    say(meeting, clock, "them", "Artem, can you explain what gRPC is?")
+    assert wait_for(lambda: events.of("hint"))
+    assert events.of("alert") == [{"level": "asked", "topic": "Artem"}] and events.of("mode") == []
+    assert meeting.send_note("what is on the screen?", [PNG])
+    assert wait_for(lambda: len(events.of("hint")) == 2)
+    note = agent_sends(engine)[1]
+    assert note.startswith("The owner typed a note") and "general knowledge" in note and "Grep" not in note
+    assert engine.sessions[0].images == [[], [PNG]]
+    meeting.ask_hard()
+    assert wait_for(lambda: len(events.of("hint")) == 3)
+    text, role = engine.sessions[0].asked[0]
+    assert role == "hard" and text.startswith("Meeting rules") and "no access to the owner's code" in text
+    assert "Think it through" in text and "Artem, can you explain what gRPC is?" in text
+    assert "what is on the screen?" in text
+    assert engine.calls == [("new_session", "review")]
+    meeting.finish()
+
+
+def test_transcript_text_and_path_work_during_and_after_the_meeting(tmp_path):
+    meeting, engine, events, clock = build(tmp_path)
+    meeting.start()
+    meeting.on_utterance(Utterance("them", "We agreed to ship on Friday", 5.0, 7.0))
+    meeting.on_utterance(Utterance("me", "Yes", 1.0, 2.0))
+    clock.advance(10)
+    assert meeting.send_note("which line?", [PNG])
+    at = meeting.transcript.clock
+    expected = (f"{at(1.0)} Me: Yes\n{at(5.0)} Them: We agreed to ship on Friday\n"
+                f"{at(10.0)} Me (typed): which line? [screenshots/001.png]")
+    assert meeting.transcript_text() == expected
+    assert re.fullmatch(r"\d\d:\d\d:\d\d Me: Yes", meeting.transcript_text().splitlines()[0])
+    assert meeting.transcript_path == meeting.folder / "transcript.md" and meeting.transcript_path.is_file()
+    assert meeting.finish() == SUMMARY
+    assert meeting.transcript_text() == expected and meeting.transcript_path.is_file()
+
+
+def test_discard_stops_closes_the_agent_and_translation_and_removes_only_its_own_folder(tmp_path):
+    meeting, engine, events, clock = build(tmp_path)
+    sibling, *_ = build(tmp_path)
+    keep = tmp_path / "meetings" / "notes.txt"
+    keep.write_text("keep", encoding="utf-8")
+    meeting.prepare()
+    meeting.start()
+    assert meeting.set_translation(True)
+    say(meeting, clock, "them", "Artem, why did you change the retry policy?")
+    assert wait_for(lambda: events.of("hint") and events.of("translation"))
+    assert meeting.discard()
+    assert not meeting.folder.exists() and sibling.folder.is_dir() and keep.read_text(encoding="utf-8") == "keep"
+    assert meeting.source.stopped == 1 and not meeting.listening and not meeting.translation_enabled
+    assert engine.forks[0].closed and [s.role for s in engine.sessions] == ["filter"] and engine.sessions[0].closed
+    assert events.of("status")[-1] == {"text": "discarded"} and events.of("summary") == []
+    assert events.of("error") == []
+    sent, utterances = len(sends(engine)), len(events.of("utterance"))
+    assert meeting.discard()
+    assert meeting.finish() is None and not meeting.prepare() and not meeting.send_note("late")
+    assert not meeting.set_translation(True)
+    meeting.on_utterance(Utterance("them", "late words from the call", 50.0, 51.0))
+    meeting.ask_now()
+    meeting.ask_hard()
+    time.sleep(TICKS)
+    assert len(sends(engine)) == sent and len(engine.forks) == 1 and len(events.of("utterance")) == utterances
+    assert not meeting.folder.exists() and events.of("error") == []
+    sibling.finish()
+
+
+def test_discard_ends_a_running_turn_without_a_summary(tmp_path, monkeypatch):
+    monkeypatch.setattr(meeting_module, "JOIN_S", 1.0)
+    meeting, engine, events, clock = build(tmp_path)
+    meeting.start()
+    say(meeting, clock, "them", "We agreed to ship on Friday")
+    engine.hold.clear()
+    meeting.ask_now()
+    assert engine.turn_started.wait(5)
+    stuck = engine.forks[0]
+
+    def close():
+        stuck.closed = True
+        engine.hold.set()
+    stuck.close = close
+    started = time.monotonic()
+    assert meeting.discard()
+    assert time.monotonic() - started < 5
+    assert stuck.closed and len(engine.forks) == 1 and not meeting.folder.exists()
+    assert events.of("summary") == []
+
+
+def test_discard_after_finish_removes_the_folder_and_a_folder_outside_the_meetings_dir_is_kept(tmp_path):
+    meeting, engine, events, clock = build(tmp_path)
+    assert meeting.finish() == "No speech was recorded."
+    assert meeting.discard() and not meeting.folder.exists()
+    other, _, other_events, _ = build(tmp_path)
+    other.settings.meetings_dir = tmp_path / "elsewhere"
+    assert not other.discard()
+    assert other.folder.is_dir() and other_events.of("error")[-1]["message"].startswith("not deleted:")
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("Why did you change the retry policy?", True), ("Вася said the build is green", True),
+    ("Почему ты поменял retry policy в OrderService?", False), ("Чому ти змінив цей метод?", False),
+    ("Ok thanks", False), ("PROJ-142 123 456", False), ("", False)])
+def test_only_mostly_latin_lines_of_a_few_words_need_a_translation(text, expected):
+    assert mostly_latin(text) == expected
+
+
+def test_a_short_english_say_line_still_counts():
+    assert mostly_latin("Agreed.", 1) and not mostly_latin("Согласен.", 1) and not mostly_latin("-", 1)
+
+
+def test_translation_runs_on_its_own_cheap_session_in_order_and_is_never_written(tmp_path):
+    meeting, engine, events, clock = build(tmp_path)
+    meeting.prepare()
+    meeting.start()
+    assert not meeting.translation_enabled
+    say(meeting, clock, "them", "This line comes before translation is on")
+    assert meeting.set_translation(True) and meeting.translation_enabled
+    engine.translation_hold.clear()
+    for line in LINES:
+        say(meeting, clock, "them", line)
+    engine.translation_hold.set()
+    assert wait_for(lambda: len(events.of("translation")) == 3)
+    assert events.of("translation") == [{"index": i + 1, "speaker": "them", "source": line, "text": translated(line)}
+                                        for i, line in enumerate(LINES)]
+    assert meeting.translations == {i + 1: translated(line) for i, line in enumerate(LINES)}
+    assert translation_sends(engine) == LINES
+    assert [s.role for s in engine.sessions] == ["filter"] and ("new_session", "filter") in engine.calls
+    assert not any(text.startswith(TRANSLATE) for text in sends(engine))
+    assert "RU " not in meeting.transcript_text() and all(line in meeting.transcript_text() for line in LINES)
+    assert "RU " not in (meeting.folder / "transcript.md").read_text(encoding="utf-8")
+    assert meeting.finish() == SUMMARY
+    assert engine.sessions[0].closed and "RU " not in sends(engine)[-1]
+    assert "RU " not in (meeting.folder / "transcript.md").read_text(encoding="utf-8")
+    assert "RU " not in meeting.transcript_text()
+    assert not meeting.set_translation(True)
+
+
+def test_russian_ukrainian_short_and_my_own_lines_are_not_translated(tmp_path):
+    meeting, engine, events, clock = build(tmp_path)
+    meeting.start()
+    meeting.set_translation(True)
+    for line in ("Почему ты поменял retry policy в OrderService?", "Чому ти змінив цей метод?", "OK thanks"):
+        say(meeting, clock, "them", line)
+    engine.replies = ["SAY: Мы повторяем дважды из-за таймаутов.\nWHY: решение\nSOURCE: log"]
+    say(meeting, clock, "me", LINES[1])
+    assert wait_for(lambda: events.of("hint"))
+    say(meeting, clock, "them", LINES[0])
+    assert wait_for(lambda: events.of("translation"))
+    time.sleep(TICKS)
+    assert [t["source"] for t in events.of("translation")] == [LINES[0]]
+    assert translation_sends(engine) == [LINES[0]] and events.of("hint_translation") == []
+    meeting.finish()
+
+
+def test_a_hint_say_line_is_translated_before_the_queued_lines_and_does_not_wait_for_them(tmp_path):
+    meeting, engine, events, clock = build(tmp_path)
+    meeting.prepare()
+    meeting.start()
+    meeting.set_translation(True)
+    engine.translation_hold.clear()
+    say(meeting, clock, "them", LINES[0])
+    assert engine.translation_started.wait(5)
+    say(meeting, clock, "them", LINES[1])
+    engine.replies = [ANSWER]
+    meeting.toggle_active()
+    assert wait_for(lambda: events.of("hint"))
+    assert events.of("translation") == []
+    engine.translation_hold.set()
+    assert wait_for(lambda: len(events.of("translation")) == 2 and events.of("hint_translation"))
+    say_line = "We retry twice because the gateway times out."
+    assert translation_sends(engine) == [LINES[0], say_line, LINES[1]]
+    assert events.of("hint_translation") == [{"id": 1, "source": say_line, "text": translated(say_line)}]
+    assert meeting.say_translation == events.of("hint_translation")[0]
+    assert [kind for kind in events.kinds() if kind in ("translation", "hint_translation")] == [
+        "translation", "hint_translation", "translation"]
+    meeting.finish()
+
+
+def test_turning_translation_off_drops_the_queue_and_stops_new_lines(tmp_path):
+    meeting, engine, events, clock = build(tmp_path)
+    meeting.start()
+    meeting.set_translation(True)
+    engine.translation_hold.clear()
+    say(meeting, clock, "them", LINES[0])
+    assert engine.translation_started.wait(5)
+    say(meeting, clock, "them", LINES[1])
+    assert meeting.set_translation(False) and not meeting.translation_enabled
+    engine.translation_hold.set()
+    say(meeting, clock, "them", LINES[2])
+    time.sleep(TICKS)
+    assert events.of("translation") == [] and translation_sends(engine) == [LINES[0]]
+    assert meeting.set_translation(True)
+    say(meeting, clock, "them", "Let us talk about the budget now")
+    assert wait_for(lambda: events.of("translation"))
+    assert [t["source"] for t in events.of("translation")] == ["Let us talk about the budget now"]
+    assert len(engine.sessions) == 1
+    meeting.finish()
+    assert engine.sessions[0].closed
+
+
+def test_translation_errors_are_reported_and_a_lost_session_is_replaced(tmp_path):
+    meeting, engine, events, clock = build(tmp_path)
+    original = engine.new_session
+    started = []
+
+    def new_session(role):
+        started.append(role)
+        if len(started) == 1:
+            raise RuntimeError("the assistant was not found")
+        return original(role)
+    engine.new_session = new_session
+    engine.translation_replies = [EngineError("overloaded"), EngineError("the process ended", fatal=True)]
+    meeting.start()
+    meeting.set_translation(True)
+    for line in LINES + ["Let us talk about the budget now"]:
+        say(meeting, clock, "them", line)
+    assert wait_for(lambda: events.of("translation"))
+    assert [t["source"] for t in events.of("translation")] == ["Let us talk about the budget now"]
+    assert [e["message"] for e in events.of("error")] == ["translation: the assistant was not found",
+                                                          "translation: overloaded", "translation: the process ended"]
+    assert [s.closed for s in engine.sessions] == [True, False]
+    say(meeting, clock, "them", "Artem, can you check the logs?")
+    assert wait_for(lambda: events.of("hint"))
+    meeting.finish()
+    assert all(s.closed for s in engine.sessions)
+
+
+def test_a_general_meeting_translates_on_a_second_session_apart_from_the_hint_session(tmp_path):
+    meeting, engine, events, clock = build(tmp_path, general=True)
+    meeting.start()
+    meeting.set_translation(True)
+    engine.replies = [GENERAL_ANSWER]
+    say(meeting, clock, "them", "How is gRPC different from REST?")
+    assert wait_for(lambda: events.of("hint_translation") and events.of("translation"))
+    assert sorted(s.role for s in engine.sessions) == ["filter", "review"]
+    assert not any(text.startswith(TRANSLATE) for text in agent_sends(engine))
+    assert sorted(translation_sends(engine)) == sorted(["How is gRPC different from REST?", GENERAL_SAY])
+    assert events.of("hint_translation") == [{"id": 1, "source": GENERAL_SAY, "text": translated(GENERAL_SAY)}]
+    assert meeting.discard()
+    assert all(s.closed for s in engine.sessions)
+
+
+def test_discard_during_a_running_prepare_leaves_no_files_behind(tmp_path, monkeypatch):
+    monkeypatch.setattr(meeting_module, "JOIN_S", 1.0)
+    meeting, engine, events, clock = build(tmp_path)
+    engine.hold.clear()
+    result = []
+    thread = threading.Thread(target=lambda: result.append(meeting.prepare()))
+    thread.start()
+    assert engine.turn_started.wait(5)
+    assert meeting.discard()
+    assert engine.forks[0].closed and not meeting.folder.exists()
+    engine.hold.set()
+    thread.join(5)
+    assert result == [False] and not meeting.folder.exists()
+    assert events.of("brief") == [] and events.of("error") == []

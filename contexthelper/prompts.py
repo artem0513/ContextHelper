@@ -13,10 +13,25 @@ REASONS = {
               "came earlier",
 }
 GLOSSARY_KEYS = ("names", "tickets", "terms")
-SOURCES = ("log", "code")
+GENERAL_SOURCE = "general"
+SOURCES = ("log", "code", GENERAL_SOURCE)
+TRANSLATION_LANGUAGES = {"ru": "Russian"}
 NOTHING = {"", "-", "—", "–", "none", "n/a"}
 FIELD = re.compile(r"^[\s>*_#`-]*(say|why|source)[\s*_`]*:[\s*_`]*(.*)$", re.I)
 EDGE_MARKS = " \t\"'«»“”*`"
+TRANSCRIPT_LINES = ('- I will send you the transcript of a live call as it builds up. Lines look like "[them 12:03:05] '
+                    'text": "me" is the owner, "them" is everyone else. Only the owner sees your answers.')
+ANSWER = "Answer in the language of the conversation, in the SAY/WHY/SOURCE format, with a short, plain SAY."
+
+
+def answer_format(sources: str) -> str:
+    return f"""- Reply to every transcript message in exactly this format and nothing else:
+SAY: <what the owner can say out loud right now>
+WHY: <one short sentence for the owner: the reason or the fact behind SAY>
+SOURCE: {sources}
+- SAY is what a calm colleague would say out loud in the call: one or two short sentences, about 25 words at most. Put the main point first. Use plain everyday words and the active voice, one idea per sentence.
+- In SAY, do not open with filler such as "Great question" or "Good point", do not build a sentence on a contrast like "it is not X, it is Y", and do not use lists, decorative dashes or a stack of hedges. Do not use jargon the others did not use. Keep numbers and names exact.
+- If the owner does not need to say anything, reply "SAY: -" with WHY and SOURCE as usual. That is a normal answer."""
 
 
 def rules(language_mode: str, decision_log: str = DEFAULT_DECISION_LOG) -> str:
@@ -24,7 +39,7 @@ def rules(language_mode: str, decision_log: str = DEFAULT_DECISION_LOG) -> str:
     return f"""Meeting rules (they apply to every message from now on):
 - You are a read-only copy of the owner's working session. Use only the file search and read tools and the commands git diff, git log, git show and git blame. Never edit, create or delete files, never commit, never run any other command, and never contact anything outside (no messages, tickets or web requests).
 - Run each git command on its own, from the project folder: plain `git diff ...`, `git log ...`, `git show ...` or `git blame ...`, one command per call, without -C, cd, pipes, redirection or chaining with ; && ||. Anything else is refused.
-- I will send you the transcript of a live call as it builds up. Lines look like "[them 12:03:05] text": "me" is the owner, "them" is everyone else. Only the owner sees your answers.
+{TRANSCRIPT_LINES}
 - The call is in {language}. Answer in the language the conversation is in at that moment; keep names of code, tickets and terms exactly as in the code.
 - For a question about code, look for the answer in this order:
   1. the decision log {decision_log}: search it for the file and method name and read only the matching lines;
@@ -32,12 +47,19 @@ def rules(language_mode: str, decision_log: str = DEFAULT_DECISION_LOG) -> str:
   3. the current code;
   4. `git blame` and `git log` for neighbouring code the owner did not touch.
 - Mark the source of every answer: "log" if it comes from the decision log or from what was decided in this session, "code" if it comes from the code or the git history, "none" otherwise.
-- Reply to every transcript message in exactly this format and nothing else:
-SAY: <one or two short sentences the owner can say right now>
-WHY: <one short line for the owner: the reason or the fact behind it>
-SOURCE: log | code | none
-- If the owner does not need to say anything, reply "SAY: -" with WHY and SOURCE as usual. That is a normal answer.
+{answer_format("log | code | none")}
 - Do not invent facts. If you could not check something, say so in WHY and keep SAY careful."""
+
+
+def general_rules(language_mode: str) -> str:
+    language = CALL_LANGUAGES.get(language_mode, CALL_LANGUAGES["auto"])
+    return f"""Meeting rules (they apply to every message from now on):
+- You are a quiet assistant on a live call. You help the owner answer.
+- You have no access to the owner's code, files or notes, and you have no tools. Answer from general knowledge.
+{TRANSCRIPT_LINES}
+- The call is in {language}. Answer in the language the conversation is in at that moment; keep names and terms exactly as they were said.
+{answer_format(GENERAL_SOURCE)}
+- If you are not sure, say so plainly in WHY and keep SAY careful. Do not invent facts, numbers or names."""
 
 
 def prepare(meeting_name: str, language_mode: str, decision_log: str = DEFAULT_DECISION_LOG) -> str:
@@ -61,8 +83,7 @@ names: colleagues' names from this session; tickets: ticket keys; terms: classes
 def turn(transcript_block: str, reason: str) -> str:
     why = REASONS.get(reason, reason)
     body = transcript_block.strip() or "(no new speech)"
-    return (f"New transcript since the last message ({why}):\n{body}\n\n"
-            "Answer in the language of the conversation, in the SAY/WHY/SOURCE format.")
+    return f"New transcript since the last message ({why}):\n{body}\n\n{ANSWER}"
 
 
 def activated(context_block: str, passive_summary: str) -> str:
@@ -77,14 +98,18 @@ The last minutes, verbatim:
 Answer in the language of the conversation, in the SAY/WHY/SOURCE format ("SAY: -" if the owner does not need to say anything yet)."""
 
 
-def manual(note: str, images: int, transcript_block: str, passive_summary: str = "") -> str:
+def manual(note: str, images: int, transcript_block: str, passive_summary: str = "", general: bool = False) -> str:
     shots = f"{images} screenshot{'' if images == 1 else 's'}"
     attached = (f" and attached {shots} from the call to this message (for example a shared screen with a diff or "
                 "code)" if images else "")
     earlier = (f"Summary of the earlier part of the call:\n{passive_summary.strip()}\n\n"
                if passive_summary.strip() else "")
-    reading = ("""
-For each screenshot: first read what is visible: the file name, the function, the highlighted or asked-about line, any error text. Then find it in the repository: Grep for the exact text of that line, then search the decision log for that file and function, then `git log` and `git blame` on that file. If a screenshot is unreadable or does not show what the note asks about, say in WHY what is missing.""" if images else "")
+    if general:
+        reading = """
+For each screenshot: first read what is visible: the text, the code, any error message, the highlighted or asked-about part. Answer from what you see and from general knowledge. If a screenshot is unreadable or does not show what the note asks about, say in WHY what is missing."""
+    else:
+        reading = """
+For each screenshot: first read what is visible: the file name, the function, the highlighted or asked-about line, any error text. Then find it in the repository: Grep for the exact text of that line, then search the decision log for that file and function, then `git log` and `git blame` on that file. If a screenshot is unreadable or does not show what the note asks about, say in WHY what is missing."""
     return f"""The owner typed a note during the call{attached}. Answer what the note asks; the transcript is the context.
 
 {earlier}New transcript since the last message:
@@ -92,8 +117,8 @@ For each screenshot: first read what is visible: the file name, the function, th
 
 The owner's note:
 {note.strip() or "(no text, see the screenshots)"}
-{reading}
-Answer in the language of the conversation, in the SAY/WHY/SOURCE format."""
+{reading if images else ""}
+{ANSWER}"""
 
 
 def passive_summary(text: str) -> str:
@@ -132,10 +157,19 @@ The full transcript of the call, verbatim:
 {transcript_block.strip() or "(no speech)"}"""
 
 
-def hard(transcript_block: str) -> str:
-    return f"""The owner wants a more careful answer to this part of the call. Check the decision log and the code before you answer. Same rules, same SAY/WHY/SOURCE format.
+def hard(transcript_block: str, general: bool = False) -> str:
+    check = ("Think it through before you answer and say plainly what you are not sure about." if general else
+             "Check the decision log and the code before you answer.")
+    return f"""The owner wants a more careful answer to this part of the call. {check} Same rules, same SAY/WHY/SOURCE format.
 
 {transcript_block.strip() or "(no new speech)"}"""
+
+
+def translate(text: str, target: str) -> str:
+    language = TRANSLATION_LANGUAGES.get(target, target)
+    return f"""Translate this line from a live call into natural spoken {language}. Keep names, code identifiers, ticket keys, numbers and product names exactly as they are. Do not answer or comment on it. Reply with the translation only, without quotes or notes.
+
+{text.strip()}"""
 
 
 def clean(value: str) -> str:

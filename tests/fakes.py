@@ -19,6 +19,7 @@ BRIEF = """## PROJ-142
 
 GLOSSARY: {"names": ["Maria"], "tickets": ["PROJ-142"], "terms": ["OrderService.cancelOrder"]}"""
 SUMMARY = "## Decisions\n- Keep the retry (Maria)."
+TRANSLATE = "Translate this line"
 
 
 class FakeClock:
@@ -64,11 +65,11 @@ def wait_for(predicate, timeout: float = 5.0, step: float = 0.02) -> bool:
 
 
 class FakeSession:
-    def __init__(self, engine: "FakeEngine", source: SessionInfo, role: str, number: int):
+    def __init__(self, engine: "FakeEngine", source: SessionInfo | None, role: str, number: int):
         self.engine = engine
         self.source = source
         self.role = role
-        self.id = f"fork-{number}"
+        self.id = f"{'fork' if source else 'new'}-{number}"
         self.model = role
         self.sent: list[str] = []
         self.images: list[list[bytes]] = []
@@ -94,12 +95,17 @@ class FakeEngine:
     def __init__(self, replies=(), oneshot_replies=(), limit=None):
         self.replies = list(replies)
         self.oneshot_replies = list(oneshot_replies)
+        self.translation_replies: list = []
         self.limit = limit
         self.calls: list[tuple] = []
         self.forks: list[FakeSession] = []
+        self.sessions: list[FakeSession] = []
         self.hold = threading.Event()
         self.hold.set()
         self.turn_started = threading.Event()
+        self.translation_hold = threading.Event()
+        self.translation_hold.set()
+        self.translation_started = threading.Event()
         self.usage = Usage(input_tokens=100, output_tokens=10, cache_read_tokens=1000, cache_write_tokens=50,
                            cost_usd=0.01)
 
@@ -112,6 +118,12 @@ class FakeEngine:
         fork = FakeSession(self, session, role, len(self.forks) + 1)
         self.forks.append(fork)
         return fork
+
+    def new_session(self, role):
+        self.calls.append(("new_session", role))
+        session = FakeSession(self, None, role, len(self.sessions) + 1)
+        self.sessions.append(session)
+        return session
 
     def oneshot(self, prompt, role):
         self.calls.append(("oneshot", role, prompt))
@@ -130,6 +142,9 @@ class FakeEngine:
         return HINT
 
     def reply(self, text):
+        if text.startswith(TRANSLATE):
+            yield from self.translation(text)
+            return
         self.turn_started.set()
         self.hold.wait(10)
         reply = self.replies.pop(0) if self.replies else self.default_reply(text)
@@ -141,6 +156,15 @@ class FakeEngine:
         yield TextDelta(reply[middle:])
         if self.limit is not None:
             yield LimitUpdate(self.limit)
+        yield TurnDone(reply, Usage(**vars(self.usage)))
+
+    def translation(self, text):
+        self.translation_started.set()
+        self.translation_hold.wait(10)
+        reply = self.translation_replies.pop(0) if self.translation_replies else "RU " + text.splitlines()[-1]
+        if isinstance(reply, EngineError):
+            yield reply
+            return
         yield TurnDone(reply, Usage(**vars(self.usage)))
 
     @property

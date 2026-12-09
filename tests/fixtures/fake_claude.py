@@ -39,8 +39,9 @@ def stream(event: dict, parent: str | None = None) -> None:
 def turn(number: int, text: str) -> None:
     reply = f"reply {number}: {text}"
     if number == 1:
+        tools = option("--tools").split(",") if option("--tools") else []
         emit({"type": "system", "subtype": "init", "session_id": session_id, "model": "claude-fake-1",
-              "tools": ["Bash", "Glob", "Grep", "Read"], "mcp_servers": [], "permissionMode": "dontAsk"})
+              "tools": tools, "mcp_servers": [], "permissionMode": "dontAsk"})
     if mode != "nopartial":
         stream({"type": "message_start", "message": {"id": f"msg_{number}", "content": []}})
         stream({"type": "content_block_delta", "index": 0, "delta": {"type": "thinking_delta", "thinking": "hm"}})

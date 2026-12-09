@@ -5,8 +5,19 @@ from `contexthelper/engine/base.py` and never names Claude, Codex, models or CLI
 
 ## Units
 - **Meeting** (`contexthelper/meeting.py`): owns its id, name, colour, audio source, per-channel segmenters,
-  transcript, trigger engine, mode (passive/active), agent session, usage and output folder.
+  transcript, trigger engine, mode (passive/active), agent session, translator, usage and output folder.
   Every event it publishes carries its `meeting_id`.
+- **General meeting**: a `Meeting` created with `session=None` (`is_general`). It is not tied to a working
+  session: the assistant is `engine.new_session(role)`, with no history and no tools, so it answers from general
+  knowledge. `prepare()` runs no brief turn and returns at once; the first turn carries the general rules
+  (`prompts.general_rules`). It starts active and never falls back to passive on the timeout; it still sends a
+  turn only on the normal pause / question / monologue / hotkey / note rules, never on a timer. The hotkey can
+  still switch it to passive. Names and topics still raise alerts. `finish()` writes the summary from the full
+  transcript, as for a fork.
+- **Translator** (`contexthelper/translation.py`): optional live translation of the other side's lines into
+  `translate_to` (settings, default `ru`). It runs on its own long-lived `new_session("filter")` session and its
+  own worker, one translation at a time, so it never blocks or counts as the meeting's hint turn. The session is
+  replaced after 40 translations to keep its history small, and after a fatal engine error.
 - **Shared services**: recognizer (`contexthelper/stt/`), agent engine (`contexthelper/engine/`),
   event bus (`contexthelper/events.py`), window and notifications (`contexthelper/ui/`), settings
   (`contexthelper/config.py`).
@@ -32,7 +43,12 @@ can pin English (`"en"`; default `"auto"`; an old `"ru"` reads as `"auto"`).
   `EngineError.fatal` means the session cannot go on (the process ended, or sent nothing for the engine's idle
   timeout); the meeting then closes it, and the next turn forks again and re-sends the meeting rules.
 - `AgentSession.ask_once(text, role, images=())`: one turn on another model without changing the main fork
-  (Claude: a fork of the fork).
+  (Claude: a fork of the fork; on a `new_session` session: one more new session, so the caller sends the rules
+  and the context in the text).
+- `new_session(role)` → `AgentSession`: a fresh assistant session with no history and no tools; it cannot read
+  code. Claude: the same long-lived stream-json process as a fork, without `--resume`/`--fork-session`, with
+  `--tools ""`, `--no-session-persistence`, `--setting-sources user`, hooks off, no MCP servers, in a new empty
+  temporary folder that is removed on `close()`. Used by general meetings and by the translator.
 - `oneshot(prompt, role)` → text, with no session and no tools (passive-part summary, optional filter).
 - The fork may only read: Read, Grep, Glob and `git diff|log|show|blame`. No MCP servers, no writes,
   no commits, no messages to external systems. Secrets (`~/.contexthelper`, `~/.ssh`, `~/.claude`, `.env`,
@@ -42,28 +58,56 @@ can pin English (`"en"`; default `"auto"`; an old `"ru"` reads as `"auto"`).
 | kind | data |
 |---|---|
 | `status` | `text` |
-| `utterance` | `speaker` (`me`/`them`/`me (typed)`), `text`, `start`, `end` |
+| `utterance` | `index` (position in the transcript), `speaker` (`me`/`them`/`me (typed)`), `text`, `start`, `end` |
 | `mode` | `mode` (`passive`/`active`), `reason` |
 | `alert` | `level` (`attention`/`asked`), `topic` |
 | `turn_started` | `chars` |
 | `hint_delta` | `text` |
-| `hint` | `say`, `why`, `source` (`log`/`code`/`none`), `raw` |
+| `hint` | `id` (1, 2, ... per meeting), `say`, `why`, `source` (`log`/`code`/`general`/`none`), `raw` |
+| `translation` | `index` (of the `utterance`), `speaker`, `source` (original text), `text` (translation) |
+| `hint_translation` | `id` (of the `hint`), `source` (original SAY line), `text` (translation) |
 | `usage` | `turns`, `input_tokens`, `output_tokens`, `cache_read_tokens`, `cache_write_tokens`, `cost_usd`, `limit_kind`, `limit_utilization`, `limit_resets_at` |
 | `brief` | `path`, `text`, `glossary` |
 | `summary` | `path`, `text` |
 | `error` | `message` |
 
+## Meeting API for the window
+- `prepare()`, `start()`, `stop()`, `ask_now()`, `toggle_active()`, `ask_hard()`, `send_note(text, images)`,
+  `not_for_me()`, `finish()` as before; `is_general`, `mode`, `folder`, `listening`.
+- `transcript_text()` → the whole transcript as plain text, one line per utterance in time order:
+  `hh:mm:ss Them: ...`, `hh:mm:ss Me: ...`, `hh:mm:ss Me (typed): ... [screenshots/001.png]`. Always the original
+  language. Works during and after the meeting.
+- `transcript_path`: `transcript.md` in the meeting folder (also original language only).
+- `discard()` → bool: for a second Prepare. Stops listening without waiting for pending recognition, stops the
+  running turn the same way `finish()` does (waits `JOIN_S`, then closes the agent session and waits again),
+  closes the agent and translation sessions, writes no summary and deletes this meeting's own folder. It refuses
+  (returns False and publishes `error`) when the folder is not a direct child of `settings.meetings_dir`, or is a
+  link. Idempotent, safe after `finish()`; `finish()` after it returns None. The window then creates a new
+  `Meeting` (new folder, new fork).
+- `set_translation(enabled)` → bool (False after finish/discard), `translation_enabled`. When on, every new
+  `them` line that is mostly Latin (at least 3 words, at least 80 % of the words Latin) is translated in order;
+  a hint whose SAY line is mostly Latin is translated before the queued lines. Turning it off drops the queued
+  lines and the one in flight. Translation errors become `error` events; the meeting goes on.
+- `translations` (utterance index → translation) and `say_translation` (the last `hint_translation` payload)
+  keep the translations in memory so a redrawn window can show them again. They are never written to a file,
+  never put into `transcript_text()` or `transcript.md`, and never sent to the summary.
+
 ## Hint format
-The fork answers every turn as:
+The assistant answers every turn as:
 ```
 SAY: <ready line in the language of the conversation, or ->
-WHY: <one short explanation>
-SOURCE: log | code | none
+WHY: <one short sentence>
+SOURCE: log | code | none          (a fork)
+SOURCE: general                    (a general meeting)
 ```
-`SAY: -` means nothing to say; that is a normal answer.
+`SAY: -` means nothing to say; that is a normal answer. In every mode the rules ask for a SAY line a calm
+colleague would say out loud: one or two short sentences (about 25 words at most), the main point first, plain
+everyday words, active voice, one idea per sentence; no filler openers, no "it is not X, it is Y" contrasts, no
+lists, no decorative dashes, no stacked hedges, no jargon the others did not use; numbers and names exact.
 
 ## Triggers (pure logic, `contexthelper/triggers.py`, settings in `config.py`)
-- Passive by default: recognise and record, send nothing.
+- Passive by default: recognise and record, send nothing. A general meeting (`stay_active`) starts active and
+  skips the passive timeout.
 - Active when: my name is said; my topics or tickets come up; I start talking; or the hotkey.
 - Back to passive after `passive_timeout_s` without my name or topics, or by hotkey.
 - In active mode a turn is sent when: the other side is silent for `pause_s` and at least `min_words`
@@ -85,9 +129,10 @@ SOURCE: log | code | none
 
 ## Files
 - Settings: `~/.contexthelper/settings.json` (all numbers above, names, topics, role mapping,
-  sound, hotkeys, language, audio devices). Secrets: `~/.contexthelper/secrets.env`. `~` is `%USERPROFILE%` on Windows.
+  sound, hotkeys, language, translation target `translate_to`, audio devices). Secrets: `~/.contexthelper/secrets.env`. `~` is `%USERPROFILE%` on Windows.
 - Meeting folder: `~/.contexthelper/meetings/<yyyy-mm-dd_hhmm>_<name>/` with `transcript.md`,
-  `brief.md`, `glossary.json`, `summary.md`, `usage.json`, `false_alarms.jsonl`, `screenshots/`.
+  `brief.md`, `glossary.json`, `summary.md`, `usage.json`, `false_alarms.jsonl`, `screenshots/`. A general
+  meeting has no `brief.md` or `glossary.json`. Translations are not written anywhere.
 - The summary is never written into the working session: it goes to the clipboard and to `summary.md`.
 
 ## Platforms and packaging

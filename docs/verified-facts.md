@@ -101,3 +101,17 @@ and `--setting-sources user` to `oneshot`. The child environment has no `ANTHROP
 Not covered or not checked: `git show <commit>:<file>` and `git diff` still print tracked files, including a
 committed `.env`; a code file named `secrets.py` is denied too; paths that differ only in letter case and files on
 another drive than `C:` were not tried.
+
+### New sessions without a working session (2026-12-09)
+
+`ClaudeCodeEngine.new_session(role)`: `-p --model <m>` with the stream-json flags, `--no-session-persistence --tools ""`,
+`--setting-sources user`, hooks off, no MCP servers, `cwd` = a new empty temporary folder. Checked live on Haiku (all
+roles mapped to `haiku`) with a general meeting: one typed note, then two English lines translated.
+
+| Question | Answer | How it was checked |
+|---|---|---|
+| Tools | `init.tools == []` and `init.mcp_servers == []` for the meeting session and the translation session | `system/init` events |
+| Init per turn | `system/init` came before each of the two turns of the translation process, not only the first | `init` events |
+| Session file | no `<session_id>.jsonl` anywhere under `~/.claude/projects` | glob by the init session ids |
+| Side effect | the CLI still creates `~/.claude/projects/<slug of the temp folder>/` with an empty `memory/` folder, one per process; `oneshot` already does the same (`contexthelper-oneshot-*`) | listed the folder before and after |
+| Answer | a Russian note got a Russian SAY of 17 words, `SOURCE: general`, about 6 s after the note | live turn |

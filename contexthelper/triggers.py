@@ -143,14 +143,15 @@ def plain_block(utterances: list[Utterance]) -> str:
 
 class Triggers:
     def __init__(self, settings, clock: Callable[[], float], topics: list[str] | None = None,
-                 format_block: Callable[[list[Utterance]], str] | None = None):
+                 format_block: Callable[[list[Utterance]], str] | None = None, stay_active: bool = False):
         self.settings = settings
         self.clock = clock
         self.format_block = format_block or plain_block
         self.names = compile_names(settings.my_names)
         self.topics: list[tuple[str, re.Pattern]] = []
         self.set_topics(settings.topics if topics is None else topics)
-        self.mode = PASSIVE
+        self.stay_active = stay_active
+        self.mode = ACTIVE if stay_active else PASSIVE
         self.pending: list[Utterance] = []
         self.in_flight = False
         self.question = False
@@ -201,7 +202,8 @@ class Triggers:
     def on_tick(self, now: float | None = None) -> list[Action]:
         now = self.clock() if now is None else now
         actions = []
-        if self.mode == ACTIVE and now - self.last_relevant >= self.settings.passive_timeout_s:
+        if (self.mode == ACTIVE and not self.stay_active
+                and now - self.last_relevant >= self.settings.passive_timeout_s):
             actions += self.deactivate("timeout")
         return actions + self.evaluate(now)
 

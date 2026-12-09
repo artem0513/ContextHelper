@@ -34,11 +34,13 @@ class Settings:
     filter_enabled: bool = False
     sound: bool = True
     language: str = "auto"
+    translate_to: str = "ru"
     mic_device: str = ""
     them_device: str = ""
     roles: dict[str, dict[str, str]] = field(default_factory=default_roles)
     meetings_dir: Path = HOME / "meetings"
     hotkeys: dict[str, str] = field(default_factory=default_hotkeys)
+    ui_state: dict = field(default_factory=dict)
     path: Path = field(default=SETTINGS_FILE, repr=False, compare=False)
 
     @classmethod

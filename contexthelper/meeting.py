@@ -2,6 +2,7 @@ import json
 import logging
 import queue
 import re
+import shutil
 import threading
 import time
 import uuid
@@ -20,8 +21,9 @@ from contexthelper.engine.base import (AgentEngine, AgentSession, EngineError, L
 from contexthelper.events import Event, EventBus
 from contexthelper.listener import Listener
 from contexthelper.stt.base import Recognizer
-from contexthelper.transcript import TYPED, Transcript, Utterance
-from contexthelper.triggers import PASSIVE, ActivatedContext, Alert, ModeChange, SendTurn, Triggers
+from contexthelper.transcript import THEM, TYPED, Transcript, Utterance
+from contexthelper.translation import Translator, mostly_latin
+from contexthelper.triggers import ActivatedContext, Alert, ModeChange, SendTurn, Triggers
 from contexthelper.vad import Segmenter
 
 TICK_S = 0.25
@@ -60,8 +62,8 @@ def create_folder(root: Path, name: str, when: datetime) -> Path:
 
 class Meeting:
     def __init__(self, settings: Settings, bus: EventBus, engine: AgentEngine, recognizer: Recognizer,
-                 source: AudioSource, session: SessionInfo, name: str, role: str = "normal", language: str = "auto",
-                 color: str | None = None, clock: Callable[[], float] = time.monotonic,
+                 source: AudioSource, session: SessionInfo | None, name: str, role: str = "normal",
+                 language: str = "auto", color: str | None = None, clock: Callable[[], float] = time.monotonic,
                  segmenter_factory: Callable[[], Segmenter] | None = None):
         self.settings = settings
         self.bus = bus
@@ -80,19 +82,24 @@ class Meeting:
         self.folder_path = create_folder(Path(settings.meetings_dir), name, started)
         self.transcript = Transcript(self.folder_path / "transcript.md", started,
                                      f"{name} ({started:%Y-%m-%d %H:%M})")
-        self.triggers = Triggers(settings, self.now, format_block=self.transcript.block)
+        self.triggers = Triggers(settings, self.now, format_block=self.transcript.block, stay_active=self.is_general)
         self.listener = Listener(recognizer, self.on_utterance, self.on_speech, self.on_error, segmenter_factory,
                                  self.now, self.language, settings.my_names)
+        self.translator = Translator(engine, settings.translate_to, self.on_error, JOIN_S)
+        self.translations: dict[int, str] = {}
+        self.say_translation: dict | None = None
+        self.hints = 0
         self.inbox: queue.Queue = queue.Queue()
         self.jobs: queue.Queue = queue.Queue()
         self.turn_lock = threading.Lock()
         self.append_lock = threading.Lock()
         self.file_lock = threading.Lock()
         self.threads_lock = threading.Lock()
+        self.end_lock = threading.Lock()
         self.agent: AgentSession | None = None
         self.rules_sent = False
         self.glossary: dict[str, list[str]] = {key: [] for key in prompts.GLOSSARY_KEYS}
-        self.mode = PASSIVE
+        self.mode = self.triggers.mode
         self.processed = 0
         self.seen = 0
         self.carry = ""
@@ -105,12 +112,28 @@ class Meeting:
         self.limit: LimitInfo | None = None
         self.listening = False
         self.finished = False
+        self.discarded = False
         self.loop_thread: threading.Thread | None = None
         self.worker_thread: threading.Thread | None = None
 
     @property
     def folder(self) -> Path:
         return self.folder_path
+
+    @property
+    def is_general(self) -> bool:
+        return self.session_info is None
+
+    @property
+    def transcript_path(self) -> Path:
+        return self.transcript.path
+
+    @property
+    def translation_enabled(self) -> bool:
+        return self.translator.enabled
+
+    def transcript_text(self) -> str:
+        return self.transcript.plain_text()
 
     def now(self) -> float:
         return self.clock() - self.t0
@@ -128,6 +151,9 @@ class Meeting:
         if self.finished:
             return False
         self.ensure_threads()
+        if self.is_general:
+            self.status("general meeting: no working session, no brief")
+            return True
         self.status("preparing the brief")
         reply = self.converse(prompts.prepare(self.name, self.language, self.decision_log()), "prepare",
                               stream=False, rules=False)
@@ -137,9 +163,12 @@ class Meeting:
         self.glossary = prompts.parse_glossary(reply)
         brief = prompts.without_glossary(reply)
         brief_path = self.folder / "brief.md"
-        brief_path.write_text(brief + "\n", encoding="utf-8")
-        (self.folder / "glossary.json").write_text(json.dumps(self.glossary, ensure_ascii=False, indent=2) + "\n",
-                                                   encoding="utf-8")
+        with self.file_lock:
+            if self.discarded:
+                return False
+            brief_path.write_text(brief + "\n", encoding="utf-8")
+            (self.folder / "glossary.json").write_text(json.dumps(self.glossary, ensure_ascii=False, indent=2) + "\n",
+                                                       encoding="utf-8")
         self.inbox.put(("topics", self.topics()))
         self.listener.set_keywords(self.keywords())
         self.publish("brief", path=str(brief_path), text=brief, glossary=self.glossary)
@@ -184,7 +213,13 @@ class Meeting:
             at = self.now()
             index = self.transcript.append(Utterance(TYPED, line, at, at))
             self.post(("note", index, (text, list(images))))
-        self.publish("utterance", speaker=TYPED, text=line, start=at, end=at)
+        self.publish("utterance", index=index, speaker=TYPED, text=line, start=at, end=at)
+        return True
+
+    def set_translation(self, enabled: bool) -> bool:
+        if self.finished or not self.translator.set_enabled(enabled):
+            return False
+        self.status("translation on" if enabled else "translation off")
         return True
 
     def save_screenshots(self, images: list[bytes] | tuple) -> list[str]:
@@ -217,31 +252,75 @@ class Meeting:
         self.jobs.put(("hard", self.hard_job))
 
     def finish(self) -> str | None:
-        if self.finished:
-            return None
-        self.finished = True
-        self.stop()
-        if not self.listener.close(DRAIN_S):
-            self.publish("error", message="recognition did not finish in time; the summary may miss the last words")
-        if self.stop_threads():
-            text = self.write_summary()
-        else:
-            self.publish("error", message="agent: the running turn did not stop; no summary was written")
-            text = None
-        self.drop_agent(self.agent)
-        self.publish_usage()
-        self.status("finished")
-        return text
+        with self.end_lock:
+            if self.finished:
+                return None
+            self.finished = True
+            self.stop()
+            if not self.listener.close(DRAIN_S):
+                self.publish("error", message="recognition did not finish in time; the summary may miss the last words")
+            if self.stop_threads():
+                text = self.write_summary()
+            else:
+                self.publish("error", message="agent: the running turn did not stop; no summary was written")
+                text = None
+            self.drop_agent(self.agent)
+            self.translator.close()
+            self.publish_usage()
+            self.status("finished")
+            return text
+
+    def discard(self) -> bool:
+        with self.end_lock:
+            if not self.discarded:
+                with self.append_lock:
+                    self.discarded = True
+                self.finished = True
+                self.stop()
+                self.listener.close(0)
+                self.stop_threads()
+                self.drop_agent(self.agent)
+                self.translator.close()
+                self.status("discarded")
+            return self.remove_folder()
+
+    def remove_folder(self) -> bool:
+        root = Path(self.settings.meetings_dir).resolve()
+        folder = self.folder
+        if folder.parent.resolve() != root or folder.is_symlink() or folder.is_junction():
+            self.publish("error", message=f"not deleted: {folder} is not a meeting folder in {root}")
+            return False
+        with self.file_lock:
+            if not folder.exists():
+                return True
+            try:
+                shutil.rmtree(folder)
+            except OSError as error:
+                self.publish("error", message=f"could not delete {folder}: {error}")
+                return False
+        return True
 
     def on_audio(self, channel: str, audio: np.ndarray) -> None:
         self.listener.feed(channel, audio)
 
     def on_utterance(self, utterance: Utterance) -> None:
         with self.append_lock:
+            if self.discarded:
+                return
             index = self.transcript.append(utterance)
             self.inbox.put(("utterance", index, utterance))
-        self.publish("utterance", speaker=utterance.speaker, text=utterance.text, start=utterance.start,
+        self.publish("utterance", index=index, speaker=utterance.speaker, text=utterance.text, start=utterance.start,
                      end=utterance.end)
+        if utterance.speaker == THEM and mostly_latin(utterance.text):
+            self.translator.add(utterance.text, lambda text, i=index, u=utterance: self.line_translated(i, u, text))
+
+    def line_translated(self, index: int, utterance: Utterance, text: str) -> None:
+        self.translations[index] = text
+        self.publish("translation", index=index, speaker=utterance.speaker, source=utterance.text, text=text)
+
+    def say_translated(self, hint: int, say: str, text: str) -> None:
+        self.say_translation = {"id": hint, "source": say, "text": text}
+        self.publish("hint_translation", **self.say_translation)
 
     def on_speech(self, speaker: str, active: bool, at: float) -> None:
         self.inbox.put(("speech", speaker, active, at))
@@ -395,7 +474,8 @@ class Meeting:
         note = "\n".join(text for text, _ in notes if text)
         images = [image for _, shots in notes for image in shots]
         self.last_turn_text = "\n".join(part for part in (block, note) if part)
-        reply = self.converse(prompts.manual(note, len(images), block, summary), "manual", images=images)
+        reply = self.converse(prompts.manual(note, len(images), block, summary, self.is_general), "manual",
+                              images=images)
         if reply is not None:
             self.publish_hint(reply, "manual")
 
@@ -409,12 +489,12 @@ class Meeting:
             return ""
 
     def hard_job(self) -> None:
-        text = self.last_turn_text or self.transcript.block(
-            self.transcript.last_seconds(self.settings.active_context_s))
+        recent = self.transcript.block(self.transcript.last_seconds(self.settings.active_context_s))
+        text = recent if self.is_general else self.last_turn_text or recent
         if not text:
             self.status("nothing to ask yet")
             return
-        reply = self.converse(prompts.hard(text), "hard", role="hard")
+        reply = self.converse(prompts.hard(text, self.is_general), "hard", role="hard")
         if reply is not None:
             self.publish_hint(reply, "hard")
 
@@ -434,9 +514,9 @@ class Meeting:
             except Exception as error:
                 self.publish("error", message=f"agent: {error}")
                 return None
-            with_rules = rules and not self.rules_sent
+            with_rules = rules and (not self.rules_sent or (role is not None and self.is_general))
             if with_rules:
-                text = prompts.rules(self.language, self.decision_log()) + "\n\n" + text
+                text = self.meeting_rules() + "\n\n" + text
             self.publish("turn_started", chars=len(text), reason=reason)
             reply = None
             lost = False
@@ -458,16 +538,26 @@ class Meeting:
                 self.publish("error", message=f"agent: {error}")
             if lost and not role:
                 self.drop_agent(agent)
-                self.status("the agent session ended; the next turn forks it again")
+                self.status("the agent session ended; the next turn " +
+                            ("starts a new one" if self.is_general else "forks it again"))
             if reply is not None and with_rules and not role and agent is self.agent:
                 self.rules_sent = True
             return reply
 
     def ensure_agent(self) -> AgentSession:
         if self.agent is None:
-            self.status("forking the session")
-            self.agent = self.engine.fork(self.session_info, self.role)
+            if self.is_general:
+                self.status("starting the assistant")
+                self.agent = self.engine.new_session(self.role)
+            else:
+                self.status("forking the session")
+                self.agent = self.engine.fork(self.session_info, self.role)
         return self.agent
+
+    def meeting_rules(self) -> str:
+        if self.is_general:
+            return prompts.general_rules(self.language)
+        return prompts.rules(self.language, self.decision_log())
 
     def drop_agent(self, agent: AgentSession | None) -> None:
         if agent is None:
@@ -503,12 +593,16 @@ class Meeting:
     def publish_usage(self) -> None:
         payload = self.usage()
         with self.file_lock:
-            (self.folder / "usage.json").write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+            if not self.discarded:
+                (self.folder / "usage.json").write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
         self.publish("usage", **payload)
 
     def publish_hint(self, reply: str, reason: str) -> None:
         say, why, source = prompts.parse_hint(reply)
-        self.publish("hint", say=say, why=why, source=source, raw=reply, reason=reason)
+        self.hints += 1
+        self.publish("hint", id=self.hints, say=say, why=why, source=source, raw=reply, reason=reason)
+        if say and mostly_latin(say, 1):
+            self.translator.add(say, lambda text, n=self.hints, s=say: self.say_translated(n, s, text), first=True)
 
     def write_summary(self) -> str | None:
         items = self.transcript.utterances()

@@ -54,7 +54,8 @@ def engine(tmp_path, repo, monkeypatch):
     for name in PROVIDER_ENV:
         monkeypatch.setenv(name, "must-not-reach-claude")
     monkeypatch.delenv("FAKE_CLAUDE_MODE", raising=False)
-    engine = ClaudeCodeEngine(projects_dir=projects, forks_file=tmp_path / "forks.txt")
+    engine = ClaudeCodeEngine(projects_dir=projects, forks_file=tmp_path / "forks.txt",
+                              neutral_dir=tmp_path / "assistant")
     engine.command = [sys.executable, str(FAKE)]
     return engine
 
@@ -258,11 +259,53 @@ def test_oneshot_has_no_tools_no_session_and_runs_in_an_empty_folder(engine, cal
     assert json.loads(values(argv, "--settings")[0]) == {"disableAllHooks": True}
     assert values(argv, "--output-format") == ["json"]
     assert call["stdin"] == "summarise this"
-    assert call["files"] == [] and Path(call["cwd"]) != repo and not Path(call["cwd"]).exists()
+    assert call["files"] == [] and Path(call["cwd"]) == engine.neutral_folder and not any(engine.neutral_folder.iterdir())
     assert call["env"] == dict.fromkeys(PROVIDER_ENV)
     monkeypatch.setenv("FAKE_CLAUDE_MODE", "error")
     with pytest.raises(RuntimeError):
         engine.oneshot("summarise this", "filter")
+
+
+def test_new_session_has_no_history_no_tools_no_saved_session_and_runs_in_an_empty_folder(engine, calls, repo,
+                                                                                          tmp_path):
+    session = engine.new_session("filter")
+    try:
+        events = list(session.send("hello"))
+        assert events[-1] == TurnDone("reply 1: hello", Usage(3, 7, 100, 20, 0.25, "claude-fake-1"), [])
+        second = list(session.send("and now?"))[-1]
+        assert second.text == "reply 2: and now?" and second.usage.cost_usd == 0.25
+    finally:
+        session.close()
+    assert len(calls()) == 1
+    call = calls()[0]
+    argv = call["argv"]
+    assert argv[:3] == ["-p", "--model", "haiku"]
+    assert not {"--resume", "--fork-session", "--session-id", "--allowedTools", "--disallowedTools"} & set(argv)
+    assert "--no-session-persistence" in argv and values(argv, "--tools") == [""]
+    assert values(argv, "--setting-sources") == ["user"]
+    assert "--strict-mcp-config" in argv and values(argv, "--mcp-config") == ['{"mcpServers":{}}']
+    assert json.loads(values(argv, "--settings")[0]) == {"disableAllHooks": True}
+    assert values(argv, "--input-format") == ["stream-json"] and values(argv, "--output-format") == ["stream-json"]
+    assert call["files"] == [] and Path(call["cwd"]) == engine.neutral_folder and not any(engine.neutral_folder.iterdir())
+    assert call["env"] == dict.fromkeys(PROVIDER_ENV)
+    assert not (tmp_path / "forks.txt").exists()
+    assert session.process.poll() is not None
+
+
+def test_ask_once_on_a_new_session_starts_another_new_session_on_the_role_model(engine, calls):
+    session = engine.new_session("normal")
+    try:
+        list(session.send("hello"))
+        events = list(session.ask_once("rules and context", "hard", [b"\x89PNG a"]))
+        assert events[-1].text == "reply 1: rules and context [1 images]"
+        child = calls()[1]
+        assert child["argv"][:3] == ["-p", "--model", "opus"] and "--resume" not in child["argv"]
+        assert values(child["argv"], "--tools") == [""] and "--no-session-persistence" in child["argv"]
+        assert Path(child["cwd"]) == engine.neutral_folder
+        assert session.process.poll() is None
+        assert list(session.send("after"))[-1].text == "reply 2: after"
+    finally:
+        session.close()
 
 
 def test_close_ends_the_process(fork):
@@ -435,4 +478,19 @@ def test_a_missing_claude_gives_a_clear_error_and_starts_nothing(tmp_path, repo,
         engine.fork(SessionInfo("claude", "base-1", repo, "work on db.py", datetime.now()), "normal")
     with pytest.raises(RuntimeError, match="was not found"):
         engine.oneshot("summarise this", "filter")
+    with pytest.raises(RuntimeError, match="was not found"):
+        engine.new_session("normal")
     assert not (tmp_path / "forks.txt").exists()
+
+
+def test_app_started_sessions_are_not_hidden_as_headless(tmp_path):
+    projects = tmp_path / "projects"
+    filler = [{"type": "attachment", "cwd": "C:/work"}] * 50 + [
+        {"type": "assistant", "cwd": "C:/work", "message": {"content": [{"type": "text", "text": "x" * 8000}]}}] * 60
+    write_jsonl(projects / "C--work" / "linked.jsonl", [
+        {"type": "custom-title", "customTitle": "Fix flaky gate", "sessionId": "linked"},
+        {"type": "user", "cwd": "C:/work", "turnOrigin": "sdk", "message": {"role": "user", "content": "brief"}}] + filler)
+    write_jsonl(projects / "C--work" / "script.jsonl", [
+        {"type": "user", "cwd": "C:/work", "turnOrigin": "sdk", "message": {"role": "user", "content": "from -p"}}])
+    engine = ClaudeCodeEngine(projects_dir=projects, forks_file=tmp_path / "forks.txt")
+    assert [(s.id, s.title) for s in engine.list_sessions()] == [("linked", "Fix flaky gate")]

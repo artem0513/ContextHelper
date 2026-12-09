@@ -421,3 +421,20 @@ def test_utterances_without_vad_measure_silence_from_arrival():
     t.on_utterance(them(LONG))
     assert t.on_tick(11.5) == []
     assert t.on_tick(11.75) == [SendTurn(f"[them] {LONG}", "pause")]
+
+
+def test_stay_active_starts_active_sends_on_the_normal_rules_and_never_times_out():
+    clock = FakeClock(0.0)
+    t = Triggers(Settings(topics=TOPICS, my_names=NAMES, passive_timeout_s=240), clock, stay_active=True)
+    assert t.mode == ACTIVE
+    for second in (0.0, 100.0, 500.0, 1000.0):
+        assert t.on_tick(second) == []
+    t.on_speech("them", True, 1000.0)
+    t.on_speech("them", False, 1002.0)
+    clock.t = 1002.5
+    assert t.on_utterance(them("Artem, can you explain gRPC")) == [Alert(ASKED, "Artem")]
+    assert t.on_tick(1003.0) == [SendTurn("[them] Artem, can you explain gRPC", "question")]
+    assert t.turn_finished() == []
+    assert t.on_tick(5000.0) == [] and t.mode == ACTIVE
+    assert t.on_toggle_active() == [ModeChange(PASSIVE, "hotkey")]
+    assert t.on_hotkey_ask() == [ModeChange(ACTIVE, "hotkey"), ActivatedContext("hotkey")]

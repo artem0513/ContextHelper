@@ -7,7 +7,6 @@ import re
 import shutil
 import subprocess
 import sys
-import tempfile
 import threading
 import uuid
 from collections import deque
@@ -31,10 +30,11 @@ READ_ONLY_TOOLS = ["--tools", "Read,Grep,Glob,Bash",
                    "--permission-mode", "dontAsk", "--permission-prompts", "none"]
 NO_HOOKS_NO_MCP = ["--setting-sources", "user", "--settings", '{"disableAllHooks": true}', "--strict-mcp-config",
                    "--mcp-config", '{"mcpServers":{}}']
+NO_TOOLS_NOT_SAVED = ["--no-session-persistence", "--tools", ""]
 SUBSCRIPTION_ONLY_UNSET = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "CLAUDE_CODE_USE_BEDROCK",
                            "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY", "OPENAI_API_KEY")
 IMAGE_MEDIA_TYPE = "image/png"
-SESSION_LIMIT = 50
+SESSION_LIMIT = 500
 SCAN_LINES = 300
 TITLE_CHARS = 200
 WRAPPERS = ("<command-", "<local-command-", "<task-notification>", "<bash-", "<user-prompt-submit-hook>",
@@ -47,6 +47,7 @@ HEADLESS_ORIGIN = "sdk"
 TITLE_TAIL_BYTES = 262144
 COST_TAIL_BYTES = 2 * 1024 * 1024
 FORKS_FILE = Path.home() / ".contexthelper" / "forks.txt"
+NEUTRAL_DIR = Path.home() / ".contexthelper" / "assistant"
 CLOSE_WAIT_S = 5
 IDLE_TIMEOUT_S = 180
 ONESHOT_TIMEOUT_S = 600
@@ -140,8 +141,10 @@ def session_start(path: Path) -> tuple[str, str, bool] | None:
 def custom_title(path: Path) -> str | None:
     try:
         with path.open("rb") as data:
-            data.seek(max(0, path.stat().st_size - TITLE_TAIL_BYTES))
-            found = CUSTOM_TITLE.findall(data.read())
+            size = path.stat().st_size
+            head = data.read(TITLE_TAIL_BYTES)
+            data.seek(max(len(head), size - TITLE_TAIL_BYTES))
+            found = CUSTOM_TITLE.findall(head) + CUSTOM_TITLE.findall(data.read())
     except OSError:
         return None
     if not found:
@@ -194,12 +197,13 @@ class ClaudeCodeEngine:
 
     def __init__(self, models: dict[str, str] | None = None, executable: str | None = None,
                  projects_dir: Path | None = None, forks_file: Path | None = None,
-                 idle_timeout_s: float = IDLE_TIMEOUT_S):
+                 idle_timeout_s: float = IDLE_TIMEOUT_S, neutral_dir: Path | None = None):
         self.models = {**DEFAULT_MODELS, **(models or {})}
         self.command = [executable or find_claude() or CLAUDE]
         self.projects_dir = Path(projects_dir) if projects_dir else Path.home() / ".claude" / "projects"
         self.forks_file = Path(forks_file) if forks_file else FORKS_FILE
         self.idle_timeout_s = idle_timeout_s
+        self.neutral_folder = Path(neutral_dir) if neutral_dir else NEUTRAL_DIR
 
     def args(self, *options: str) -> list[str]:
         if not shutil.which(self.command[0]):
@@ -233,8 +237,11 @@ class ClaudeCodeEngine:
             if path.stem in forks:
                 continue
             found = session_start(path)
-            if found and (include_headless or not found[2]):
-                sessions.append(SessionInfo(self.name, path.stem, Path(found[0]), custom_title(path) or found[1],
+            if not found:
+                continue
+            app_title = custom_title(path)
+            if include_headless or app_title or not found[2]:
+                sessions.append(SessionInfo(self.name, path.stem, Path(found[0]), app_title or found[1],
                                             datetime.fromtimestamp(mtime)))
                 if len(sessions) >= limit:
                     break
@@ -243,16 +250,22 @@ class ClaudeCodeEngine:
     def fork(self, session: SessionInfo, role: str) -> "ClaudeCodeSession":
         return ClaudeCodeSession(self, session.id, Path(session.project_dir), role)
 
+    def neutral_dir(self) -> Path:
+        self.neutral_folder.mkdir(parents=True, exist_ok=True)
+        return self.neutral_folder
+
+    def new_session(self, role: str) -> "ClaudeCodeSession":
+        return ClaudeCodeSession(self, None, None, role)
+
     def oneshot(self, prompt: str, role: str) -> str:
-        args = self.args("-p", "--model", self.models[role], "--no-session-persistence", "--tools", "",
-                         *NO_HOOKS_NO_MCP, "--output-format", "json")
-        with tempfile.TemporaryDirectory(prefix="contexthelper-oneshot-", ignore_cleanup_errors=True) as neutral:
-            try:
-                done = subprocess.run(args, cwd=neutral, input=prompt, capture_output=True, encoding="utf-8",
-                                      errors="replace", creationflags=NO_WINDOW, env=subscription_env(),
-                                      timeout=ONESHOT_TIMEOUT_S)
-            except subprocess.TimeoutExpired:
-                raise RuntimeError(f"claude did not answer within {ONESHOT_TIMEOUT_S} s") from None
+        args = self.args("-p", "--model", self.models[role], *NO_TOOLS_NOT_SAVED, *NO_HOOKS_NO_MCP,
+                         "--output-format", "json")
+        try:
+            done = subprocess.run(args, cwd=self.neutral_dir(), input=prompt, capture_output=True, encoding="utf-8",
+                                  errors="replace", creationflags=NO_WINDOW, env=subscription_env(),
+                                  timeout=ONESHOT_TIMEOUT_S)
+        except subprocess.TimeoutExpired:
+            raise RuntimeError(f"claude did not answer within {ONESHOT_TIMEOUT_S} s") from None
         lines = done.stdout.strip().splitlines()
         try:
             result = json.loads(lines[-1])
@@ -265,13 +278,14 @@ class ClaudeCodeEngine:
 
 
 class ClaudeCodeSession:
-    def __init__(self, engine: ClaudeCodeEngine, source_id: str, project_dir: Path, role: str, persist: bool = True):
+    def __init__(self, engine: ClaudeCodeEngine, source_id: str | None, project_dir: Path | None, role: str,
+                 persist: bool = True):
         self.engine = engine
         self.source_id = source_id
         self.project_dir = project_dir
         self.id = str(uuid.uuid4())
         self.model = engine.models[role]
-        self.cost = last_cost(engine.session_file(source_id))
+        self.cost = last_cost(engine.session_file(source_id)) if source_id else 0.0
         self.turns = 0
         self.partial = False
         self.busy = False
@@ -280,15 +294,24 @@ class ClaudeCodeSession:
         self.lock = threading.Lock()
         self.events = queue.Queue()
         self.stderr = deque(maxlen=STDERR_LINES)
-        args = engine.args("-p", "--resume", source_id, "--fork-session", "--session-id", self.id,
-                           "--model", self.model, *STREAM_JSON, *READ_ONLY_TOOLS, *NO_HOOKS_NO_MCP)
-        if persist:
-            engine.remember_fork(self.id)
+        self.neutral = None
+        if source_id:
+            args = engine.args("-p", "--resume", source_id, "--fork-session", "--session-id", self.id,
+                               "--model", self.model, *STREAM_JSON, *READ_ONLY_TOOLS, *NO_HOOKS_NO_MCP)
+            if persist:
+                engine.remember_fork(self.id)
+            else:
+                args.append("--no-session-persistence")
         else:
-            args.append("--no-session-persistence")
-        self.process = subprocess.Popen(args, cwd=project_dir, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                        stderr=subprocess.PIPE, encoding="utf-8", errors="replace",
-                                        creationflags=NO_WINDOW, env=subscription_env())
+            args = engine.args("-p", "--model", self.model, *STREAM_JSON, *NO_TOOLS_NOT_SAVED, *NO_HOOKS_NO_MCP)
+            self.neutral = engine.neutral_dir()
+        try:
+            self.process = subprocess.Popen(args, cwd=self.neutral or project_dir, stdin=subprocess.PIPE,
+                                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding="utf-8",
+                                            errors="replace", creationflags=NO_WINDOW, env=subscription_env())
+        except OSError:
+            self.remove_neutral()
+            raise
         threading.Thread(target=self.read_stdout, daemon=True).start()
         self.stderr_reader = threading.Thread(target=self.read_stderr, daemon=True)
         self.stderr_reader.start()
@@ -396,8 +419,11 @@ class ClaudeCodeSession:
         return EngineError(f"claude exited (code {code})" + (f": {detail}" if detail else ""), fatal=True)
 
     def ask_once(self, text: str, role: str, images: list[bytes] | tuple = ()) -> Iterator[AgentEvent]:
-        source = self.id if self.turns else self.source_id
-        child = ClaudeCodeSession(self.engine, source, self.project_dir, role, persist=False)
+        if self.source_id is None:
+            child = ClaudeCodeSession(self.engine, None, None, role)
+        else:
+            source = self.id if self.turns else self.source_id
+            child = ClaudeCodeSession(self.engine, source, self.project_dir, role, persist=False)
         try:
             yield from child.send(text, images)
         finally:
@@ -421,3 +447,7 @@ class ClaudeCodeSession:
             self.process.wait(CLOSE_WAIT_S)
         except subprocess.TimeoutExpired:
             self.end_process()
+        self.remove_neutral()
+
+    def remove_neutral(self) -> None:
+        self.neutral = None

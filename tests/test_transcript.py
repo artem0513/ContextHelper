@@ -51,3 +51,17 @@ def test_concurrent_appends_keep_every_line(tmp_path):
     lines = (tmp_path / "t.md").read_text(encoding="utf-8").splitlines()
     assert len(lines) == 400 and len(transcript) == 400
     assert [line.split("] ")[1] for line in lines if "] me " in line] == [f"me {n}" for n in range(200)]
+
+
+def test_plain_text_is_one_line_per_utterance_in_time_order_with_labels(tmp_path):
+    path = tmp_path / "t.md"
+    transcript = Transcript(path, STARTED, "Call")
+    transcript.append(Utterance("them", "Why two  retries?\nAnd why now?", 185.2, 188.0))
+    transcript.append(Utterance("me", "Because of the gateway.", 180.0, 184.0))
+    transcript.append(Utterance("me (typed)", "check db.py [screenshots/001.png]", 190.0, 190.0))
+    transcript.append(Utterance("them", "Same second, later", 190.0, 191.0))
+    assert transcript.plain_text() == ("12:03:00 Me: Because of the gateway.\n"
+                                       "12:03:05 Them: Why two retries? And why now?\n"
+                                       "12:03:10 Me (typed): check db.py [screenshots/001.png]\n"
+                                       "12:03:10 Them: Same second, later")
+    assert Transcript(tmp_path / "empty.md").plain_text() == ""

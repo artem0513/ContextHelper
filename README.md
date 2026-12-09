@@ -92,6 +92,22 @@ at once; you do not need to restart. Details: [docs/install.md](docs/install.md#
 4. **Finish** writes `summary.md` in the meeting folder and copies the summary to the clipboard. Nothing
    is written into your working session.
 
+The SAY line is kept short and plain in every mode: one or two sentences, about 25 words, main point first, the
+way a calm colleague would say it.
+
+New in the meeting core (the window controls come with the window redesign; API and events:
+[docs/architecture.md](docs/architecture.md#meeting-api-for-the-window)):
+- **Meeting without a working session** (general meeting): it listens and answers right away from general
+  knowledge. The assistant has no tools and cannot read your code; the source is `general`. There is no brief.
+- **Transcript**: it can be copied as plain text at any moment during or after the call
+  (`hh:mm:ss Them: ...`, `hh:mm:ss Me: ...`, `hh:mm:ss Me (typed): ...`); `transcript.md` is in the meeting
+  folder. Both are always in the original language.
+- **Prepare again**: discards the current meeting: listening and the running answer stop, the fork is closed and
+  the meeting folder is deleted. A new meeting with a new fork starts.
+- **Translation** (English to Russian; `translate_to` in the settings, default `ru`): when it is on, each English
+  line of the other side and each English SAY line is translated by a separate cheap assistant session. The
+  translation is only shown live; it is not saved, not in the copied transcript and not in the summary.
+
 Hotkeys come from `hotkeys` in the settings: `ask_now` (default `ctrl+alt+q`, "What do I answer?"),
 `toggle_active` (default `ctrl+alt+a`); `ask_hard` and `not_for_me` can be added. A hotkey that another
 program already uses is shown in the status bar and the button still works. On Windows they are global.
