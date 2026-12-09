@@ -218,6 +218,11 @@ lists, no decorative dashes, no stacked hedges, no jargon the others did not use
 - In active mode a turn is sent when: the other side is silent for `pause_s` and at least `min_words`
   words built up; or a question is detected (`?`, "so?", "why", "чому", "чи", "почему", "зачем") and
   silence ≥ `question_pause_s`; or `monologue_s` of speech without a pause; or the "what do I answer" hotkey.
+- "You are being asked" (red): a question right after my name or topic (the same line or the one before, within
+  15 s). In a group call a question often goes to someone else right after my name came up, so a question that
+  calls another person by name ("Maria, could you …", "… for the release, Oleksii?") and does not call me is not
+  mine: no red alert, and the assistant is told not to answer it in my place. A question to everyone ("do you
+  guys …") still counts.
 - Each turn carries all text built up since the previous one. While a turn runs, text keeps building up.
 - Every transcript block sent to the assistant (hint turns, the activation context, the hard question, the agenda
   check, the summary) lists its lines in time order by their start, like `transcript_text()` and the live window's

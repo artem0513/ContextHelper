@@ -36,6 +36,22 @@ QUESTION_WORDS = (
     r"|неужели|чому|навіщо|як(?!\s+(?:і|завжди|правило)(?!\w))|що\s+якщо|а\s+якщо|чи|хіба")
 QUESTION = re.compile(rf"\?|(?<!\w)ли(?!\w)|(?:^|[.!?,;:—–])\s*{FILLERS}(?:{QUESTION_WORDS})(?![\w-])", re.I)
 NOT_QUESTION = re.compile(r"(?<!\w)так\s+как(?!\w)", re.I)
+# Someone addressed by name: a capitalized word with a comma at the start of a sentence ("Surya, could you ...") or
+# after a comma at the end of the line ("... how about you, Artem?").
+CAPITALIZED = r"[A-ZА-ЯЁІЇЄҐ][\w'’-]*"
+ADDRESS_START = re.compile(rf"(?:^|[.!?]\s+)({CAPITALIZED}),")
+ADDRESS_END = re.compile(rf",\s*({CAPITALIZED})\s*[?!.]*\s*$")
+# Capitalized words that often open a sentence with a comma but are not names.
+NOT_NAMES = frozenset('''
+okay ok so yes yeah yep no nope well now also and but or hey hi hello question sorry thanks thank right alright all
+guys folks team everyone everybody anyone look listen see sure great good cool perfect actually basically anyway then
+first second finally again otherwise because if when maybe please oh ah um uh hmm wait true exactly correct i you we
+they he she it this that these those there here what why how which who where meaning like fine got understood
+ну так да нет ні слушай слухай слушайте смотри смотрите дивись короче окей ок ладно вот ось а и і но але значит
+тобто то хорошо добре понятно зрозуміло кстати ребята хлопці коллеги колеги друзья все всі вопрос питання
+извини извините вибач вибачте спасибо дякую кажется наверное мабуть конечно звісно ага угу эм ой вообще загалом
+сначала спочатку потом потім итак отже слушаю слухаю да-да так-так
+'''.split())
 
 
 @dataclass
@@ -239,9 +255,19 @@ class Triggers:
         self.last_relevant = now
         return self.activate("me") if self.mode == PASSIVE else []
 
+    def addressees(self, text: str) -> tuple[list[str], list[str]]:
+        """The people a line calls by name, split into the owner's names and other names."""
+        called = ADDRESS_START.findall(text) + ADDRESS_END.findall(text)
+        called = [word for word in called if word.lower() not in NOT_NAMES]
+        mine = [word for word in called if find(self.names, word)]
+        return mine, [word for word in called if word not in mine]
+
     def hear_them(self, utterance: Utterance, question: bool, now: float) -> list[Action]:
         self.heard += 1
         name, topic = find(self.names, utterance.text), find(self.topics, utterance.text)
+        mine, others = self.addressees(utterance.text) if question else ([], [])
+        if others and not mine:
+            question = False  # a question put to someone else by name is not the owner's question
         actions = []
         if name:
             self.name_seen = (name, now, self.heard)

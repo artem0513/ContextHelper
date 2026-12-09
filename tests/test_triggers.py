@@ -465,3 +465,29 @@ def test_what_to_ask_next_is_its_own_request_in_both_modes():
     assert t.turn_finished() == []
     t.on_utterance(them("We moved the release to Friday"))
     assert t.on_hotkey_ask("next") == [SendTurn("[them] We moved the release to Friday", "next")]
+
+
+def test_a_question_put_to_someone_else_by_name_is_not_my_question():
+    t, clock = make()
+    t.on_utterance(them("Artem fixed the build yesterday."))
+    clock.t = 3.0
+    assert of(t.on_utterance(them("Maria, could you check the logs?")), Alert) == []
+    clock.t = 6.0
+    t.on_utterance(them("Thanks to Artem we have the dashboard."))
+    clock.t = 8.0
+    assert of(t.on_utterance(them("Question, sorry. What is the plan for the release, Oleksii?")), Alert) == []
+    clock.t = 11.0
+    assert of(t.on_utterance(them("Олег, а ты что думаешь, Артем прав?")), Alert) == [Alert(ATTENTION, "Артем")]
+
+
+def test_a_question_that_calls_me_or_the_group_is_still_mine():
+    t, clock = make()
+    t.on_utterance(them("Maria told me about the migration."))
+    clock.t = 3.0
+    assert of(t.on_utterance(them("And how about you, Artem?")), Alert) == [Alert(ASKED, "Artem")]
+    clock.t = 70.0
+    t.on_utterance(them("Artem and Maria, both of you joined last week."))
+    clock.t = 73.0
+    assert of(t.on_utterance(them("Okay. So do you guys have access to Jira?")), Alert) == [Alert(ASKED, "Artem")]
+    clock.t = 140.0
+    assert of(t.on_utterance(them("Тёма, Маша говорит, что готово?")), Alert) == [Alert(ASKED, "Тёма")]

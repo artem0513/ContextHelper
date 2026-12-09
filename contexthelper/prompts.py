@@ -19,7 +19,8 @@ REASONS = {
 }
 REQUESTS = ("hotkey", "next")
 DRIVE = """- Help the owner drive the call, not only answer questions. When someone asks the owner something, SAY is the answer. When the others discuss something the owner can add to (a fact, a risk, a decision, their own experience), SAY is that short comment. When the owner is explaining something and pauses, SAY is the next point. When a topic winds down or nobody speaks, SAY is the next question or step.
-- Reply "SAY: -" with WHY and SOURCE as usual only when the owner should stay quiet right now: someone else is in the middle of a thought, or the owner has just asked something and waits for the answer."""
+- Several people may speak as "them". A question someone puts to another person by name is not the owner's question: reply "SAY: -" and name in WHY who was asked, unless the owner has something important to add, and then SAY is that addition, not an answer in their place.
+- Reply "SAY: -" with WHY and SOURCE as usual only when the owner should stay quiet right now: someone else is in the middle of a thought, the question was for someone else, or the owner has just asked something and waits for the answer."""
 GLOSSARY_KEYS = ("names", "tickets", "terms")
 GENERAL_SOURCE = "general"
 SOURCES = ("log", "code", GENERAL_SOURCE)

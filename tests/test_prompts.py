@@ -215,3 +215,9 @@ def test_a_request_from_a_button_keeps_its_instruction_when_it_switches_the_assi
     assert prompts.REASONS["hotkey"] in prompts.activated("", "", request="hotkey")
     assert "The owner asked" not in prompts.activated("", "", request="name")
     assert "the owner paused while speaking" in prompts.turn("[me 10:00:01] text", "my_pause")
+
+
+def test_the_assistant_does_not_answer_a_question_put_to_someone_else():
+    for text in (prompts.rules("en"), prompts.general_rules("en")):
+        assert "A question someone puts to another person by name is not the owner's question" in text
+        assert "the question was for someone else" in text
