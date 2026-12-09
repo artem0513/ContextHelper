@@ -83,7 +83,8 @@ Design: [docs/ui-design.md](docs/ui-design.md).
    [docs/install.md](docs/install.md)). The window remembers these choices.
    **Prepare & start** starts listening and prepares a short brief from the fork at the same time, and then
    turns each agenda question into a line you can say plus what a full answer must contain;
-   **Start without brief** only starts listening (the agenda keeps your wording). For a general meeting the button
+   **Start without context** starts a general meeting instead: no working session is read, which is also much
+   cheaper. The top bar shows the context in use ("Context: <session>" or "No context"). For a general meeting the button
    is **Start**; with an agenda it prepares the questions first.
    There is no language to choose: recognition detects the language of each phrase, so a call can start
    in Ukrainian or Russian and switch to English when an English speaker joins. The fork answers in the

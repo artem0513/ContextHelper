@@ -31,12 +31,15 @@ References: live-suggestion overlays (Cluely, Final Round AI) for the floating p
 - Mode as a segmented control: **Defend my code** (strong model, default) / **Normal** (faster, cheaper).
 - Audio as a drop-down: "System sound + microphone" or "Test with WAV files…" (the file fields appear only then).
 - Bottom bar: primary **Prepare & start** (prepares the brief and the agenda, then starts listening), secondary
-  **Start without brief** (no turn; the agenda keeps the questions as written). For General the button is
+  **Start without context** (starts a General meeting at once: no session is forked, the name defaults to
+  "General meeting", the agenda you typed is kept). For General the button is
   **Start**; with an agenda it prepares the questions in one turn. A muted line names the model and the
   subscription limit when known.
 - The last choices (kind, mode, audio, session, agendas) are remembered.
 
 ### 2. Live
+- The top bar shows which context the assistant uses: a chip "Context: <session>" (tooltip: the session and
+  its folder) or "No context" for a General meeting.
 - Top bar: a live dot (red while listening, grey when stopped) and "Listening", the meeting name, an elapsed
   timer, a **Passive / Active** pill (click to switch), a usage chip ("3 turns · 7-day limit 34%"), a
   **Mini** button, and a "⋯" menu: Brief, Start over (new fork), Open meeting folder.

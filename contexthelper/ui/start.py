@@ -30,8 +30,9 @@ DEFAULT_NAME = "Meeting"
 LOADING = "Loading sessions…"
 PREPARE_TEXT = "Prepare && start"
 PREPARE_TIP = "Fork the session, prepare a short brief and start listening"
-START_TEXT = "Start without brief"
-START_TIP = "Start listening now; the assistant reads the session when it is first asked"
+START_TEXT = "Start without context"
+START_TIP = ("A general meeting: the assistant does not read the selected session or your code; it answers "
+             "from general knowledge")
 GENERAL_START_TEXT = "Start"
 GENERAL_START_TIP = "Start listening; the assistant answers from general knowledge"
 GENERAL_NOTE = ("The assistant answers from general knowledge. It does not see your code, files or working "
@@ -175,6 +176,7 @@ class SessionTree(QTreeWidget):
 
 class StartView(QWidget):
     begin = Signal(bool)
+    begin_general = Signal()
     settings_clicked = Signal()
 
     def __init__(self, settings: Settings, engine: AgentEngine, parent=None,
@@ -310,7 +312,7 @@ class StartView(QWidget):
         self.model_line.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.secondary = button(START_TEXT, "secondary", tooltip=START_TIP)
         self.primary = button(PREPARE_TEXT, "primary", "play", PREPARE_TIP)
-        self.secondary.clicked.connect(lambda checked=False: self.begin.emit(False))
+        self.secondary.clicked.connect(lambda checked=False: self.begin_general.emit())
         self.primary.clicked.connect(lambda checked=False: self.begin.emit(self.kind.value() == WORK))
         bottom = bar("bottom")
         bottom.setLayout(row(self.model_line, None, self.secondary, self.primary, spacing=10,
@@ -508,6 +510,9 @@ class StartView(QWidget):
 
     def meeting_name(self) -> str:
         return self.name.text().strip() or self.name.placeholderText() or DEFAULT_NAME
+
+    def general_name(self) -> str:
+        return self.name.text().strip() or GENERAL_NAME
 
     def role(self) -> str:
         return self.mode.value()

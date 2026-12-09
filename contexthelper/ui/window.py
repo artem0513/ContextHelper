@@ -103,6 +103,7 @@ class MainWindow(QMainWindow):
 
         self.start_view = StartView(settings, engine)
         self.start_view.begin.connect(self.begin)
+        self.start_view.begin_general.connect(lambda: self.begin(False, general=True))
         self.start_view.settings_clicked.connect(self.edit_settings)
         self.start_view.settings_button.setVisible(open_settings is not None)
         self.summary_view = SummaryView()
@@ -249,15 +250,17 @@ class MainWindow(QMainWindow):
         self.raise_()
         self.activateWindow()
 
-    def make_choices(self, prepare: bool) -> Choices | None:
+    def make_choices(self, prepare: bool, general: bool = False) -> Choices | None:
         view = self.start_view
-        general = view.is_general()
+        forced = general
+        general = general or view.is_general()
         session = None if general else view.selected_session()
         if not general and session is None:
             view.say(NO_SESSION)
             return None
         agenda = view.agenda()
-        return Choices(general, session, view.meeting_name(), view.role(), view.wav_files(),
+        name = view.general_name() if forced else view.meeting_name()
+        return Choices(general, session, name, view.role(), view.wav_files(),
                        (prepare and not general) or (general and bool(agenda)), agenda)
 
     def make_source(self, wav) -> AudioSource:
@@ -280,11 +283,11 @@ class MainWindow(QMainWindow):
         saved = self.settings.ui_state.get("translate_to")
         return saved if isinstance(saved, str) and saved in TRANSLATION_LANGUAGES else self.settings.translate_to
 
-    def begin(self, prepare: bool) -> None:
+    def begin(self, prepare: bool, general: bool = False) -> None:
         if self.running():
             self.start_over()
             return
-        choices = self.make_choices(prepare)
+        choices = self.make_choices(prepare, general)
         if choices is None:
             return
         self.start_view.say("")

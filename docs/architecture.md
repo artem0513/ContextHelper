@@ -42,7 +42,8 @@ from `contexthelper/engine/base.py` and never names Claude, Codex, models or CLI
   general meeting (with the general rules). The reply is parsed leniently; an item without an ASK keeps its text and
   no criteria. When that turn fails, the asks stay the texts in a general and in a work meeting alike: `prepare()`
   still succeeds (a work meeting still has its brief) and one error is published, "Could not prepare your questions:
-  they stay as you wrote them". "Start without brief" sends no turn, so the asks are the texts. The current item
+  they stay as you wrote them". A work meeting started without a brief (no button for it now) sends no turn, so the asks are the texts;
+  "Start without context" starts a General meeting instead. The current item
   counts as asked when a committed "me" line (alone or with the previous one) has at least three quarters of the
   content words of its ask, text or follow-up, or when the owner presses Asked. After that, speech of the other side
   and a pause of `pause_s` start one check on the **evaluator**: its own long-lived `new_session("filter")` session

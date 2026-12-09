@@ -548,7 +548,7 @@ def test_start_over_asks_first_then_discards_and_starts_a_new_meeting(tmp_path, 
     engine = FakeEngine()
     window = make_window(tmp_path, engine=engine)
     window.start_view.name.setText("Retro")
-    window.start_view.secondary.click()
+    window.begin(False)
     first = window.meeting
     marker = first.folder / "marker.txt"
     marker.write_text("old", encoding="utf-8")
@@ -991,7 +991,7 @@ def test_a_failed_translation_removes_the_translating_block(tmp_path):
 @pytest.mark.parametrize("broken", ["source", "translation", "prepare"])
 def test_a_start_over_that_cannot_start_the_new_meeting_goes_back_to_the_start_screen(tmp_path, monkeypatch, broken):
     window = make_window(tmp_path)
-    window.start_view.secondary.click()
+    window.begin(False)
     first = window.meeting
     created = []
     create = window.create_meeting
@@ -1327,11 +1327,41 @@ def test_the_window_starts_a_general_meeting_with_an_agenda_and_prepares_it(tmp_
     end(plain)
 
 
-def test_start_without_brief_keeps_the_agenda_without_a_turn(tmp_path):
+def test_start_without_context_starts_a_general_meeting_and_keeps_the_agenda(tmp_path):
     engine = FakeEngine()
     window = make_window(tmp_path, engine=engine)
-    window.start_view.agenda_edit.setPlainText("When do we freeze?")
+    view = window.start_view
+    assert not view.is_general() and view.secondary.text() == "Start without context"
+    view.agenda_edit.setPlainText("When do we freeze?")
+    view.secondary.click()
+    meeting = window.meeting
+    assert meeting.is_general and meeting.name == "General meeting" and engine.forks == []
+    assert [item.text for item in meeting.agenda.items] == ["When do we freeze?"]
+    assert not view.is_general()
+    end(window)
+
+
+def test_a_work_meeting_name_is_not_used_for_a_meeting_without_context(tmp_path):
+    window = make_window(tmp_path)
+    view = window.start_view
+    assert view.name.placeholderText() != "General meeting"
+    view.secondary.click()
+    assert window.meeting.is_general and window.meeting.name == "General meeting"
+    end(window)
+    window = make_window(tmp_path / "typed")
+    window.start_view.name.setText("Client sync")
     window.start_view.secondary.click()
-    live = window.live
-    assert not live.preparing and live.agenda.line.text == "When do we freeze?" and engine.forks == []
+    assert window.meeting.name == "Client sync"
+    end(window)
+
+
+def test_the_live_bar_shows_which_context_the_assistant_uses(tmp_path):
+    window = make_window(tmp_path)
+    window.start_view.secondary.click()
+    assert window.live.context.text() == "No context" and "does not read" in window.live.context.toolTip()
+    end(window)
+    window = make_window(tmp_path / "work")
+    window.begin(False)
+    session = window.meeting.session_info
+    assert window.live.context.text().startswith("Context: ") and session.title in window.live.context.toolTip()
     end(window)

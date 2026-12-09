@@ -22,6 +22,9 @@ NORMAL = "normal"
 HOTKEY_ACTIONS = ("ask_now", "toggle_active", "ask_hard", "not_for_me")
 SOURCE_LABELS = {"log": "From the decision log", "code": "From the code", GENERAL_SOURCE: "General knowledge"}
 SOURCE_ICONS = {"log": "notebook-pen", "code": "code-xml", GENERAL_SOURCE: "globe"}
+NO_CONTEXT = "No context"
+NO_CONTEXT_TIP = "General meeting: the assistant does not read any working session or your code"
+CONTEXT_CHARS = 28
 STATUS_WORDS = {"listening", "stopped", "finished", "discarded", "translation on", "translation off"}
 BUSY_TEXT = {"prepare": "Preparing the brief…", "summary": "Writing the summary…",
              "agenda": "Preparing your questions…"}
@@ -291,11 +294,26 @@ class LiveView(QWidget):
         self.clock.start()
         self.setAcceptDrops(True)
 
+    def context_text(self) -> str:
+        session = self.meeting.session_info
+        if session is None:
+            return NO_CONTEXT
+        title = " ".join(session.title.split())
+        return "Context: " + (title if len(title) <= CONTEXT_CHARS else title[:CONTEXT_CHARS - 1] + "…")
+
+    def context_tip(self) -> str:
+        session = self.meeting.session_info
+        if session is None:
+            return NO_CONTEXT_TIP
+        return f"The assistant is a read-only fork of “{session.title}”\n{session.project_dir}"
+
     def build(self) -> None:
         self.dot = Dot("muted")
         self.state_label = label("Not listening", "strong")
         self.name = ElidedLabel(self.meeting.name, "body", "muted")
         self.name.setToolTip(str(self.meeting.folder))
+        self.context = chip(self.context_text(), "neutral", "caption")
+        self.context.setToolTip(self.context_tip())
         self.timer = label("00:00", "body", "muted")
         self.timer.setToolTip("Time since the meeting started")
         self.translate = button("Translate", "pill", "languages", height=theme.SMALL_HEIGHT, tone="muted")
@@ -334,7 +352,7 @@ class LiveView(QWidget):
         self.menu_button.clicked.connect(self.open_menu)
         top = bar("top")
         top.setLayout(row(self.dot, self.state_label, label("·", "body", "muted"), self.name,
-                          label("·", "body", "muted"), self.timer, None, row(self.translate, self.language, spacing=2),
+                          label("·", "body", "muted"), self.timer, self.context, None, row(self.translate, self.language, spacing=2),
                           self.mode_pill, self.mini, self.menu_button, spacing=8, margins=(24, 10, 16, 10)))
 
         self.asked = Banner(closable=False)
