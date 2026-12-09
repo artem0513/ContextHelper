@@ -41,7 +41,7 @@ def needed(entry) -> bool:
 
 
 a = Analysis(
-    [str(ROOT / "contexthelper" / "__main__.py")],
+    [str(ROOT / "packaging" / "launch.py")],
     pathex=[str(ROOT)],
     binaries=collect_dynamic_libs("onnxruntime"),
     datas=[(str(ROOT / "contexthelper" / "models"), "contexthelper/models"),

@@ -51,7 +51,8 @@ References: live-suggestion overlays (Cluely, Final Round AI) for the floating p
   - states: idle ("Listening… I'll suggest what to say as the call goes"), thinking (a subtle progress bar and
     "Thinking…" with the streamed text), attention (amber border), asked (red border, a short pulse and a
     banner "You are being asked — <topic>" above the card), error (an inline banner with one action).
-- Action row: **What do I answer?** (tonal primary, shows the hotkey), **Ask the strong model**, **Not for me**.
+- Action row: **What do I answer?** (tonal primary, shows the hotkey), **What to ask next?**, **Strong model**,
+  **Not for me**. When the row does not fit the window, the last three show only their icons (tooltips name them).
 - **Translate** toggle and a language pill right after it (in the top bar, next to the Passive/Active pill): the
   pill shows "RU" or "UA" with a chevron and opens a small menu, **Russian** / **Українська**; the choice is
   remembered. When on, each English line of the other side gets a translation right under it, and the SAY line

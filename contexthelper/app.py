@@ -1,19 +1,22 @@
 import argparse
 import logging
+import logging.handlers
 import ssl
 import sys
+import threading
 import time
 from pathlib import Path
 
 import numpy as np
 from PySide6.QtWidgets import QApplication, QDialog, QMessageBox, QWidget
 
-from contexthelper.config import Settings
+from contexthelper.config import HOME, Settings
 from contexthelper.engine.checks import EngineChoice, check_claude
 from contexthelper.engine.claude_code import ClaudeCodeEngine
 from contexthelper.events import EventBus
 from contexthelper.secrets import SECRETS_FILE, get_secret
 from contexthelper.stt.openai_api import KEY_NAME, OpenAIRecognizer, check_key
+from contexthelper.stt.live import LiveCaptions
 from contexthelper.ui.onboarding import OnboardingWizard
 from contexthelper.ui.window import APP_NAME, MainWindow
 from contexthelper.vad import FRAME, SileroVad
@@ -27,6 +30,14 @@ SELF_TEST_FRAMES = 4
 SELF_TEST_WAIT_S = 10.0
 SELF_TEST_STEP_S = 0.02
 SPEECH = 0.5
+LOG_FILE = HOME / "logs" / "contexthelper.log"
+LOG_BYTES = 1_000_000
+LOG_BACKUPS = 3
+LOG_FORMAT = "%(asctime)s %(name)s %(levelname)s %(message)s"
+CHECK_LIVE_SECONDS = 2.0
+CHECK_LIVE_WAIT_S = 15.0
+CHECK_TONE_HZ = 440.0
+CHECK_TONE_LEVEL = 0.2
 
 
 def build_recognizer() -> tuple[OpenAIRecognizer | None, str | None]:
@@ -53,6 +64,50 @@ def trusted_certificates() -> int:
     return ssl.create_default_context().cert_store_stats()["x509_ca"]
 
 
+def setup_logging() -> None:
+    """Warnings go to stderr and to a small rotating file, so a problem in the windowed app can be read later.
+    Only errors and service events are logged, never what was said in a call."""
+    logging.basicConfig(level=logging.WARNING, format=LOG_FORMAT)
+    try:
+        LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
+        handler = logging.handlers.RotatingFileHandler(LOG_FILE, maxBytes=LOG_BYTES, backupCount=LOG_BACKUPS,
+                                                       encoding="utf-8")
+    except OSError:
+        return
+    handler.setFormatter(logging.Formatter(LOG_FORMAT))
+    logging.getLogger().addHandler(handler)
+    logging.getLogger("contexthelper").setLevel(logging.INFO)
+
+
+def check_live() -> int:
+    """Open a live text session, stream a short tone and report what came back: a check of the network, TLS and the
+    websocket library inside the installed app."""
+    try:
+        recognizer = OpenAIRecognizer()
+    except RuntimeError as error:
+        print(f"live text check failed: {error}")
+        return 1
+    errors: list[str] = []
+    done = threading.Event()
+    live = recognizer.live_captions(lambda phrase, text: None, lambda message: (errors.append(message), done.set()))
+    seconds = np.arange(int(CHECK_LIVE_SECONDS * 16000)) / 16000
+    live.begin("check")
+    live.append((CHECK_TONE_LEVEL * np.sin(2 * np.pi * CHECK_TONE_HZ * seconds)).astype(np.float32), 16000)
+    live.commit()
+    deadline = time.monotonic() + CHECK_LIVE_WAIT_S
+    while time.monotonic() < deadline and not done.is_set():
+        if live.socket is not None and not live.awaiting:
+            break
+        time.sleep(0.1)
+    connected = live.socket is not None
+    live.close()
+    if errors or not connected:
+        print(f"live text check failed: {errors[0] if errors else 'no connection within the time limit'}")
+        return 1
+    print("live text ok: connected, audio streamed and committed")
+    return 0
+
+
 def self_test(settings_path: Path | None, engine_name: str | None) -> int:
     try:
         settings = Settings.load(settings_path)
@@ -65,6 +120,10 @@ def self_test(settings_path: Path | None, engine_name: str | None) -> int:
         if not certificates:
             raise RuntimeError("no trusted CA certificates, so HTTPS to the recognizer would fail")
         import soundcard
+        import websockets.sync.client  # noqa: F401  live text needs it inside the installed app
+        standard_secrets = __import__("secrets")
+        if not hasattr(standard_secrets, "token_bytes"):
+            raise RuntimeError("the standard secrets module is hidden by another module, so live text cannot connect")
 
         inputs, outputs = soundcard.all_microphones(), soundcard.all_speakers()
         app = QApplication.instance() or QApplication(sys.argv[:1])
@@ -92,10 +151,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--self-test", action="store_true",
                         help="check the settings, the VAD model, HTTPS certificates, the audio backend and the "
                         "window, then exit")
+    parser.add_argument("--check-live", action="store_true",
+                        help="open a live text session with the OpenAI key, stream a short tone, report, then exit")
     args = parser.parse_args(argv)
-    logging.basicConfig(level=logging.WARNING, format="%(asctime)s %(name)s %(levelname)s %(message)s")
+    setup_logging()
     if args.self_test:
         return self_test(args.settings, args.engine)
+    if args.check_live:
+        return check_live()
     app = QApplication.instance() or QApplication(sys.argv[:1])
     app.setApplicationName(APP_NAME)
     try:

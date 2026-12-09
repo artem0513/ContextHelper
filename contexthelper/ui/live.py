@@ -35,7 +35,9 @@ SILENCE_WARNING_S = 15
 SILENCE_TEXT = "Nobody has spoken for {quiet}. The meeting finishes in {left} s."
 KEEP_LISTENING = "Keep listening"
 AUTO_FINISHED = "The meeting finished by itself after {quiet} of silence."
-NEXT_TIP = "Ask the assistant for the next question to ask, to move the call forward"
+NEXT_TIP = "What should I ask next? The assistant suggests the one question to ask now, to move the call forward"
+ACTION_LABELS = {"next_button": "What to ask next?", "hard": "Strong model", "not_me": "Not for me"}
+ACTION_SPACING = 8
 THINKING = "Thinking…"
 IDLE_LISTENING = "Listening… I'll suggest what to say as the call goes."
 IDLE_QUIET = "Not listening. Notes and screenshots still work."
@@ -242,6 +244,7 @@ class HeroCard(QFrame):
         self.stripe.setGeometry(14, 2, self.width() - 28, self.stripe.height())
         self.fit()
 
+
     def mousePressEvent(self, event) -> None:
         self.clicked.emit()
         super().mousePressEvent(event)
@@ -392,12 +395,18 @@ class LiveView(QWidget):
         model = self.meeting.settings.models(self.meeting.engine.name).get("hard", "")
         hard_tip = f"One careful answer from the strong model ({model})" if model else \
             "One careful answer from the strong model"
-        self.hard = button("Ask the strong model", "secondary", "sparkles", self.tip(hard_tip, "ask_hard"))
+        self.hard = button(ACTION_LABELS["hard"], "secondary", "sparkles", self.tip(hard_tip, "ask_hard"))
         self.hard.clicked.connect(lambda checked=False: self.run("ask_hard"))
-        self.next_button = button("What should I ask next?", "secondary", "lightbulb", NEXT_TIP)
+        self.next_button = button(ACTION_LABELS["next_button"], "secondary", "lightbulb", NEXT_TIP)
         self.next_button.clicked.connect(lambda checked=False: self.run("ask_next"))
-        self.not_me = button("Not for me", "ghost", "bell-off", self.tip("Clear the alert and note it as a false "
-                                                                         "alarm", "not_for_me"), tone="muted")
+        self.not_me = button(ACTION_LABELS["not_me"], "ghost", "bell-off",
+                             self.tip("Not for me: clear the alert and note it as a false alarm", "not_for_me"),
+                             tone="muted")
+        self.compact_actions = False
+        self.action_width = (sum(getattr(self, name).sizeHint().width() for name in ACTION_LABELS)
+                             + ACTION_SPACING * len(ACTION_LABELS))
+        for name in ACTION_LABELS:
+            getattr(self, name).setMinimumWidth(theme.BUTTON_HEIGHT)
         self.not_me.clicked.connect(lambda checked=False: self.run("not_for_me"))
         for widget in (self.hard, self.not_me):
             widget.setMinimumWidth(1)
@@ -478,6 +487,20 @@ class LiveView(QWidget):
 
     def open_menu(self) -> None:
         self.menu.popup(self.menu_button.mapToGlobal(self.menu_button.rect().bottomLeft()))
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self.fit_actions()
+
+    def fit_actions(self) -> None:
+        """When the action row does not fit the window, the secondary buttons show only their icons; their tooltips
+        still name them. The widths with labels are measured once, so switching never resizes the window."""
+        room = self.width() - PAGE_MARGINS[0] - PAGE_MARGINS[2]
+        compact = self.ask.sizeHint().width() + self.action_width > room
+        if compact != self.compact_actions:
+            self.compact_actions = compact
+            for name, label in ACTION_LABELS.items():
+                getattr(self, name).setText("" if compact else label)
 
     def set_keys_text(self, text: str, tooltip: str = "") -> None:
         self.keys_label.set_text(text)

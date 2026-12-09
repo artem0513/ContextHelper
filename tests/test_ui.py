@@ -16,7 +16,7 @@ import pytest
 from PySide6.QtCore import QCoreApplication, QPoint, QSize, QStandardPaths, Qt
 from PySide6.QtGui import QGuiApplication, QImage, QKeySequence
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QAbstractButton, QApplication, QDialog, QFileDialog
+from PySide6.QtWidgets import QAbstractButton, QApplication, QDialog, QFileDialog, QWidget
 
 from contexthelper import app as app_module
 from contexthelper.audio import write_wav
@@ -1442,7 +1442,7 @@ def test_what_should_i_ask_next_asks_the_assistant_for_the_next_question(tmp_pat
     window = make_window(tmp_path)
     window.begin(False)
     live = window.live
-    assert live.next_button.text() == "What should I ask next?"
+    assert live.next_button.text() == "What to ask next?" and "What should I ask next?" in live.next_button.toolTip()
     live.next_button.click()
     assert pump(lambda: live.say != "" or live.meeting.hints >= 1, timeout=10)
     assert "what should I ask next" in window.meeting.engine.forks[0].sent[-1]
@@ -1471,3 +1471,22 @@ def test_live_text_is_a_muted_preview_that_the_final_line_replaces_in_place(tmp_
     assert panel.lines == [line]
     live.handle(event(meeting, "preview", speaker="me", phrase="1:9", text="late", start=9.0))
     assert panel.lines == [line]
+
+
+def test_the_action_row_shows_icons_only_when_its_labels_do_not_fit(tmp_path):
+    meeting = make_meeting(tmp_path)
+    holder = QWidget()
+    live = LiveView(meeting, {"ask_now": "Ctrl+Alt+Q"})
+    live.setParent(holder)
+    holder.resize(1600, 700)
+    holder.show()
+    live.setGeometry(0, 0, 1600, 700)
+    assert pump(lambda: live.next_button.text() == "What to ask next?" and not live.compact_actions)
+    live.setGeometry(0, 0, 600, 700)
+    assert pump(lambda: live.compact_actions)
+    assert live.next_button.text() == live.hard.text() == live.not_me.text() == ""
+    assert "What should I ask next?" in live.next_button.toolTip() and "Not for me" in live.not_me.toolTip()
+    live.setGeometry(0, 0, 1600, 700)
+    assert pump(lambda: not live.compact_actions) and live.hard.text() == "Strong model"
+    holder.close()
+    meeting.discard()

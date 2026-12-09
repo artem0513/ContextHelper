@@ -102,8 +102,8 @@ Design: [docs/ui-design.md](docs/ui-design.md).
    - The assistant helps drive the call: it answers when you are asked, suggests a short comment when you can add
      something, gives the next point when you pause while explaining, and suggests the next question or step when
      a topic winds down. Every line it suggested is also kept in `hints.md` in the meeting folder.
-   - **What do I answer?** asks now, **What should I ask next?** asks for the one question to ask now (an open
-     agenda question if one fits), **Ask the strong model** asks the strong model once, **Not for me** clears the
+   - **What do I answer?** asks now, **What to ask next?** asks for the one question to ask now (an open
+     agenda question if one fits), **Strong model** asks the strong model once, **Not for me** clears the
      alert and notes a false alarm. The **Passive / Active** pill in the top bar switches the mode.
    - **Transcript** is a chat: the others on the left, you on the right. While someone speaks, their words appear
      right away in a muted bubble ending with "…" (live text); when the phrase ends, the exact line replaces it,

@@ -138,6 +138,7 @@ class LiveCaptions:
                 self.connecting = False
                 self.fail_locked(f"could not connect: {error}")
             return
+        log.info("live text: connected")
         with self.lock:
             self.connecting = False
             if self.failed or self.closed:
@@ -173,6 +174,7 @@ class LiveCaptions:
         self.failed = True
         self.current = None
         self.backlog = []
+        log.warning("live text is off: %s", reason)
         socket, self.socket = self.socket, None
         if socket is not None:
             threading.Thread(target=self.close_socket, args=(socket,), daemon=True).start()
