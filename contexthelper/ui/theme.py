@@ -1,10 +1,11 @@
 import re
 import sys
 import tempfile
+import uuid
 from pathlib import Path
 
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QColor, QFont, QFontDatabase, QGuiApplication, QPalette
+from PySide6.QtGui import QColor, QFont, QFontDatabase, QGuiApplication, QImage, QPalette
 from PySide6.QtWidgets import QApplication, QStyleFactory, QWidget
 
 from contexthelper.ui import icons
@@ -260,9 +261,14 @@ def icon(name: str, tone: str = "text"):
 
 def asset(name: str, tint: str, size: int) -> str:
     path = ICON_CACHE / f"{name}-{tint.lstrip('#').lower()}-{size}.png"
-    if not path.exists():
+    if QImage(str(path)).isNull():
         ICON_CACHE.mkdir(parents=True, exist_ok=True)
-        icons.save_png(name, QColor(tint), size, path)
+        part = path.with_name(f"{path.stem}-{uuid.uuid4().hex}.part")
+        try:
+            icons.save_png(name, QColor(tint), size, part)
+            part.replace(path)
+        finally:
+            part.unlink(missing_ok=True)
     return path.as_posix()
 
 

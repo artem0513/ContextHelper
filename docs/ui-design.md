@@ -64,7 +64,8 @@ References: live-suggestion overlays (Cluely, Final Round AI) for the floating p
 ### 4. Mini prompter
 - Frameless, always on top, about 440 × 130, rounded, slightly translucent, draggable; remembers its position.
 - Shows the state dot, the SAY line (18 px semibold, up to three lines) and the source chip. Red border when
-  you are asked. Click opens the main window; Esc or the × closes the mini window.
+  you are asked. Click opens the main window; the × closes the mini window, and so does Esc while the mini window
+  has focus.
 
 ### 5. Start over (a second Prepare)
 - From the "⋯" menu, or Prepare while a meeting runs: a confirmation "Start over? This deletes the current

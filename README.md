@@ -90,9 +90,10 @@ Design: [docs/ui-design.md](docs/ui-design.md).
    banner: you are being asked. Click the banner or the card when you have seen the line.
    - **What do I answer?** asks now, **Ask the strong model** asks the strong model once, **Not for me**
      clears the alert and notes a false alarm. The **Passive / Active** pill in the top bar switches the mode.
-   - **Translate** (English to Russian; `translate_to` in the settings, default `ru`): each English line of the
-     other side and the English SAY line get a tinted "RU" block under them ("Translating…" while it runs).
-     A separate cheap assistant session translates. The translation is only shown live: it is not saved, not
+   - **Translate** (English to Russian; `translate_to` in the settings, `ru` is the default and the only value):
+     each English line of the other side and the English SAY line get a tinted "RU" block under them
+     ("Translating…" while it runs). A separate cheap assistant session translates. When the other side talks
+     faster than it translates, only the newest 6 lines wait; older ones get no translation. The translation is only shown live: it is not saved, not
      in the copied transcript and not in the summary.
    - The note field at the bottom: type a note or a question and press Enter (Shift+Enter for a new line),
      for example "Andrey asks why I added this line". To show what is on a shared screen, attach a screenshot:
@@ -108,7 +109,8 @@ Design: [docs/ui-design.md](docs/ui-design.md).
      give it as plain text (`hh:mm:ss Them: ...`) in the original language; `transcript.md` is in the meeting
      folder.
    - **Mini** (Ctrl+Shift+M) opens a small window that stays on top of the call and shows only the line. Drag
-     it anywhere (the place is remembered); a click opens the main window; Esc or × closes it.
+     it anywhere (the place is remembered); a click opens the main window; × closes it, and so does Esc while the
+     mini window has focus.
    - The "⋯" menu: **Brief…**, **Start over…** (after a confirmation it stops listening and the running answer,
      closes the fork, deletes the meeting folder and starts a new meeting with the same choices), **Open
      meeting folder**, **Keep window on top**, **Settings…**.

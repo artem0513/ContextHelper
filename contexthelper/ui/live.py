@@ -258,6 +258,7 @@ class LiveView(QWidget):
         self.prepared = False
         self.finishing = False
         self.closed = False
+        self.locked = False
         self.summary_path = ""
         self.brief: dict | None = None
         self.usage: dict = {}
@@ -444,7 +445,7 @@ class LiveView(QWidget):
         return True
 
     def run(self, action: str) -> None:
-        if self.closed or self.finishing:
+        if self.closed or self.finishing or self.locked:
             return
         actions = {"ask_now": self.meeting.ask_now, "toggle_active": self.meeting.toggle_active,
                    "ask_hard": self.meeting.ask_hard, "not_for_me": self.not_for_me}
@@ -466,8 +467,12 @@ class LiveView(QWidget):
         speaker = data.get("speaker", "")
         text = data.get("text", "")
         clock = self.meeting.transcript.clock(float(data.get("start") or 0.0))[:5]
-        pending = self.meeting.translation_enabled and speaker == THEM and mostly_latin(text)
+        pending = self.translating(data, speaker == THEM and mostly_latin(text))
         self.transcript.add_line(data.get("index"), speaker, text, clock, pending)
+
+    def translating(self, data: dict, wanted: bool) -> bool:
+        queued = data.get("translating")
+        return self.meeting.translation_enabled and (wanted if queued is None else bool(queued))
 
     def hint_translated(self, data: dict) -> None:
         if data.get("id") != self.hint_id:
@@ -589,7 +594,7 @@ class LiveView(QWidget):
         self.source = data.get("source") or ""
         self.hint_id = data.get("id")
         self.say_translation = ""
-        self.say_pending = bool(self.say) and self.meeting.translation_enabled and mostly_latin(self.say, SAY_WORDS)
+        self.say_pending = self.translating(data, bool(self.say) and mostly_latin(self.say, SAY_WORDS))
         self.hero.reason.setVisible(data.get("reason") == "hard")
         self.end_turn()
         if self.state != NORMAL:
@@ -650,6 +655,8 @@ class LiveView(QWidget):
             self.end_turn()
 
     def notice_action(self) -> None:
+        if self.locked:
+            return
         if self.error_kind == AGENT_ERROR:
             self.notice.hide()
             self.run("ask_now")
@@ -728,6 +735,7 @@ class LiveView(QWidget):
         self.finished.emit(text, error)
 
     def set_controls(self, enabled: bool) -> None:
+        self.locked = not enabled
         for widget in (self.ask, self.hard, self.not_me, self.finish_button, self.mode_pill, self.translate):
             widget.setEnabled(enabled)
         self.start_over_action.setEnabled(enabled)

@@ -15,9 +15,14 @@ from `contexthelper/engine/base.py` and never names Claude, Codex, models or CLI
   still switch it to passive. Names and topics still raise alerts. `finish()` writes the summary from the full
   transcript, as for a fork.
 - **Translator** (`contexthelper/translation.py`): optional live translation of the other side's lines into
-  `translate_to` (settings, default `ru`). It runs on its own long-lived `new_session("filter")` session and its
-  own worker, one translation at a time, so it never blocks or counts as the meeting's hint turn. The session is
-  replaced after 40 translations to keep its history small, and after a fatal engine error.
+  `translate_to` (settings; `ru` is the default and the only value, since the window shows only Russian). It runs
+  on its own long-lived `new_session("filter")` session and its own worker, one translation at a time, so it never
+  blocks or counts as the meeting's hint turn. The session is replaced after 40 translations to keep its history
+  small, and after a fatal engine error. At most 6 lines wait for a translation (`MAX_PENDING_LINES`); when a new
+  line comes and the queue is full, the oldest waiting line is dropped and reported as failed. The SAY line goes
+  before the waiting lines and is never dropped. Turning translation off closes the session, so no assistant
+  process stays idle; turning it on again starts a new one. `close()` (finish, discard) closes the session first
+  and then waits for the worker, so a translation in flight ends at once instead of being waited for.
 - **Shared services**: recognizer (`contexthelper/stt/`), agent engine (`contexthelper/engine/`),
   event bus (`contexthelper/events.py`), window and notifications (`contexthelper/ui/`), settings
   (`contexthelper/config.py`).
@@ -58,13 +63,13 @@ can pin English (`"en"`; default `"auto"`; an old `"ru"` reads as `"auto"`).
 | kind | data |
 |---|---|
 | `status` | `text` |
-| `utterance` | `index` (position in the transcript), `speaker` (`me`/`them`/`me (typed)`), `text`, `start`, `end` |
+| `utterance` | `index` (position in the transcript), `speaker` (`me`/`them`/`me (typed)`), `text`, `start`, `end`, `translating` (`true` when the line was queued for translation; a `translation` event follows unless translation is turned off first, and the window shows "Translating…" only for these lines) |
 | `mode` | `mode` (`passive`/`active`), `reason` |
 | `alert` | `level` (`attention`/`asked`), `topic` |
 | `turn_started` | `chars` |
 | `hint_delta` | `text` |
-| `hint` | `id` (1, 2, ... per meeting), `say`, `why`, `source` (`log`/`code`/`general`/`none`), `raw` |
-| `translation` | `index` (of the `utterance`), `speaker`, `source` (original text), `text` (translation); on an error or an empty reply `text` is `""` and `failed` is `true`, so the window stops showing "Translating…" |
+| `hint` | `id` (1, 2, ... per meeting), `say`, `why`, `source` (`log`/`code`/`general`/`none`), `raw`, `translating` (`true` when the SAY line was queued for translation; a `hint_translation` event follows unless translation is turned off first) |
+| `translation` | `index` (of the `utterance`), `speaker`, `source` (original text), `text` (translation); on an error, an empty reply, or when the line was dropped from a full queue, `text` is `""` and `failed` is `true`, so the window stops showing "Translating…" |
 | `hint_translation` | `id` (of the `hint`), `source` (original SAY line), `text` (translation); `failed: true` with an empty `text` when it could not be translated |
 | `usage` | `turns`, `input_tokens`, `output_tokens`, `cache_read_tokens`, `cache_write_tokens`, `cost_usd`, `limit_kind`, `limit_utilization`, `limit_resets_at` |
 | `brief` | `path`, `text`, `glossary` |
@@ -74,6 +79,8 @@ can pin English (`"en"`; default `"auto"`; an old `"ru"` reads as `"auto"`).
 ## Meeting API for the window
 - `prepare()`, `start()`, `stop()`, `ask_now()`, `toggle_active()`, `ask_hard()`, `send_note(text, images)`,
   `not_for_me()`, `finish()` as before; `is_general`, `mode`, `folder`, `listening`.
+- `finish()`: when `summary.md` cannot be written, it publishes `error` (`finish: could not write the summary: ...`)
+  and returns None. It always closes the agent and translation sessions and publishes the usage.
 - `transcript_text()` → the whole transcript as plain text, one line per utterance in time order:
   `hh:mm:ss Them: ...`, `hh:mm:ss Me: ...`, `hh:mm:ss Me (typed): ... [screenshots/001.png]`. Always the original
   language. Works during and after the meeting.
@@ -82,12 +89,16 @@ can pin English (`"en"`; default `"auto"`; an old `"ru"` reads as `"auto"`).
   running turn the same way `finish()` does (waits `JOIN_S`, then closes the agent session and waits again),
   closes the agent and translation sessions, writes no summary and deletes this meeting's own folder. It refuses
   (returns False and publishes `error`) when the folder is not a direct child of `settings.meetings_dir`, or is a
-  link. Idempotent, safe after `finish()`; `finish()` after it returns None. The window then creates a new
-  `Meeting` (new folder, new fork).
+  link. Idempotent, safe after `finish()`; `finish()` after it returns None. After it, `not_for_me()` and
+  `send_note()` write nothing and return False. A fork that `prepare()` has not started yet is never started, and
+  one that is still starting is closed as soon as it is up. The window then creates a new `Meeting` (new folder,
+  new fork); if that fails, it goes back to the start screen with the error and discards the half-started meeting.
+  The live view ignores its actions and hotkeys while the start over runs.
 - `set_translation(enabled)` → bool (False after finish/discard), `translation_enabled`. When on, every new
   `them` line that is mostly Latin (at least 3 words, at least 80 % of the words Latin) is translated in order;
   a hint whose SAY line is mostly Latin is translated before the queued lines. Turning it off drops the queued
-  lines and the one in flight. Translation errors become `error` events; the meeting goes on.
+  lines and the one in flight and closes the translation session. Translation errors become `error` events; the
+  meeting goes on.
 - `translations` (utterance index → translation) and `say_translation` (the last `hint_translation` payload)
   keep the translations in memory so a redrawn window can show them again. They are never written to a file,
   never put into `transcript_text()` or `transcript.md`, and never sent to the summary.

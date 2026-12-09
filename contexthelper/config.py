@@ -2,6 +2,8 @@ import json
 from dataclasses import dataclass, field, fields
 from pathlib import Path
 
+from contexthelper.prompts import TRANSLATION_LANGUAGES
+
 HOME = Path.home() / ".contexthelper"
 SETTINGS_FILE = HOME / "settings.json"
 LANGUAGES = ("auto", "en")
@@ -64,6 +66,8 @@ class Settings:
         settings.language = LEGACY_LANGUAGES.get(settings.language, settings.language)
         if settings.language not in LANGUAGES:
             raise ValueError(f"{path}: language: expected one of {', '.join(LANGUAGES)}")
+        if settings.translate_to not in TRANSLATION_LANGUAGES:
+            raise ValueError(f"{path}: translate_to: expected one of {', '.join(TRANSLATION_LANGUAGES)}")
         return settings
 
     def models(self, engine: str) -> dict[str, str]:

@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 from PySide6.QtCore import QSize
-from PySide6.QtGui import QColor, QPalette
+from PySide6.QtGui import QColor, QImage, QPalette
 from PySide6.QtWidgets import QApplication
 
 from contexthelper.ui import icons, theme
@@ -101,3 +101,32 @@ def test_long_lines_wrap_and_end_with_an_ellipsis():
     assert len(lines) == 3 and lines[-1].endswith("…") and lines[0].startswith("We retry")
     assert wrapped_lines("Short line", font, 300, 3) == ["Short line"] and wrapped_lines("", font, 300, 3) == []
     assert wrapped_lines("Мы повторяем 😀 дважды", font, 2000, 3) == ["Мы повторяем 😀 дважды"]
+
+
+def test_the_icon_cache_writes_through_a_temporary_file_and_renders_a_broken_file_again(tmp_path, monkeypatch):
+    monkeypatch.setattr(theme, "ICON_CACHE", tmp_path / "cache")
+    path = Path(theme.asset("check", "#FFFFFF", 32))
+    assert path.parent == tmp_path / "cache" and [item.name for item in path.parent.iterdir()] == [path.name]
+    assert QImage(str(path)).size() == QSize(32, 32)
+    path.write_bytes(b"\x89PNG\r\n\x1a\nbroken")
+    assert theme.asset("check", "#FFFFFF", 32) == path.as_posix()
+    assert QImage(str(path)).size() == QSize(32, 32) and [item.name for item in path.parent.iterdir()] == [path.name]
+
+
+def test_a_failed_icon_write_leaves_no_partial_file_and_the_theme_still_applies(tmp_path, monkeypatch):
+    monkeypatch.setattr(theme, "ICON_CACHE", tmp_path / "cache")
+
+    def broken(name, tint, size, path):
+        path.write_bytes(b"\x89PNG\r\n\x1a\nhalf")
+        raise OSError(f"cannot write {path}")
+    monkeypatch.setattr(icons, "save_png", broken)
+    with pytest.raises(OSError):
+        theme.asset("check", "#FFFFFF", 32)
+    assert list((tmp_path / "cache").iterdir()) == []
+    monkeypatch.undo()
+    blocker = tmp_path / "read-only"
+    blocker.write_text("a file, not a folder", encoding="utf-8")
+    monkeypatch.setattr(theme, "ICON_CACHE", blocker / "cache")
+    theme.apply(APP, False)
+    sheet = APP.styleSheet()
+    assert "@" not in sheet and theme.LIGHT["accent"] in sheet and str(blocker) not in sheet

@@ -15,7 +15,7 @@ from contexthelper import meeting as meeting_module
 from contexthelper.events import EventBus
 from contexthelper.meeting import Meeting, folder_name
 from contexthelper.transcript import Utterance
-from contexthelper.translation import mostly_latin
+from contexthelper.translation import MAX_PENDING_LINES, mostly_latin
 from contexthelper.triggers import find
 from contexthelper.vad import Segmenter
 from fakes import (ME_LEVEL, SUMMARY, TRANSLATE, FakeClock, FakeEngine, NullSource, Recorder, ScaledClock,
@@ -83,7 +83,7 @@ def test_passive_mode_records_but_sends_nothing(tmp_path):
     assert events.of("mode") == [] and events.of("alert") == []
     assert len(events.of("utterance")) == 4
     assert events.of("utterance")[0] == {"index": 0, "speaker": "them", "text": LONG, "start": pytest.approx(0.0),
-                                         "end": pytest.approx(2.0)}
+                                         "end": pytest.approx(2.0), "translating": False}
     assert [u["index"] for u in events.of("utterance")] == [0, 1, 2, 3]
     lines = (meeting.folder / "transcript.md").read_text(encoding="utf-8").splitlines()
     assert sum(1 for line in lines if line.startswith("- [them ")) == 3
@@ -101,7 +101,7 @@ def test_name_and_question_alert_asked_and_one_turn_with_a_parsed_hint(tmp_path)
     assert events.of("alert") == [{"level": "asked", "topic": "Artem"}]
     assert events.of("hint") == [{"id": 1, "say": "We retry twice because the gateway times out.",
                                   "why": "decision log, PROJ-142", "source": "log", "raw": ANSWER,
-                                  "reason": "activated"}]
+                                  "reason": "activated", "translating": False}]
     assert "".join(d["text"] for d in events.of("hint_delta")) == ANSWER
     assert "Artem, why did you change the retry policy?" in sends(engine)[1]
     assert sends(engine)[1].startswith("You are now following the call live")
@@ -752,13 +752,15 @@ def test_turning_translation_off_drops_the_queue_and_stops_new_lines(tmp_path):
     say(meeting, clock, "them", LINES[2])
     time.sleep(TICKS)
     assert events.of("translation") == [] and translation_sends(engine) == [LINES[0]]
+    assert wait_for(lambda: engine.sessions[0].closed) and len(engine.sessions) == 1
+    assert events.of("error") == []
     assert meeting.set_translation(True)
     say(meeting, clock, "them", "Let us talk about the budget now")
     assert wait_for(lambda: events.of("translation"))
     assert [t["source"] for t in events.of("translation")] == ["Let us talk about the budget now"]
-    assert len(engine.sessions) == 1
+    assert len(engine.sessions) == 2 and not engine.sessions[1].closed
     meeting.finish()
-    assert engine.sessions[0].closed
+    assert engine.sessions[1].closed
 
 
 def test_translation_errors_are_reported_and_a_lost_session_is_replaced(tmp_path):
@@ -834,3 +836,163 @@ def test_an_empty_translation_is_reported_as_failed_so_the_window_can_stop_waiti
     assert meeting.translations == {}
     assert not events.of("error")
     meeting.finish()
+
+
+def test_a_summary_that_cannot_be_written_is_reported_and_the_sessions_are_still_closed(tmp_path):
+    meeting, engine, events, clock = build(tmp_path)
+    meeting.start()
+    meeting.set_translation(True)
+    say(meeting, clock, "them", LINES[0])
+    assert wait_for(lambda: events.of("translation"))
+    meeting.ask_now()
+    assert wait_for(lambda: events.of("hint"))
+    (meeting.folder / "summary.md").mkdir()
+    assert meeting.finish() is None
+    message = events.of("error")[-1]["message"]
+    assert message.startswith("finish: could not write the summary: ") and "summary.md" in message
+    assert engine.forks[0].closed and engine.sessions[0].closed
+    assert events.of("summary") == [] and events.of("status")[-1] == {"text": "finished"}
+    assert json.loads((meeting.folder / "usage.json").read_text(encoding="utf-8")) == events.of("usage")[-1]
+    assert meeting.finish() is None
+
+
+def test_only_the_newest_queued_lines_wait_for_a_translation_and_the_say_line_is_never_dropped(tmp_path):
+    meeting, engine, events, clock = build(tmp_path)
+    meeting.start()
+    meeting.set_translation(True)
+    engine.translation_hold.clear()
+    lines = [f"Queued line {number} about the release plan" for number in range(MAX_PENDING_LINES + 4)]
+    say(meeting, clock, "them", lines[0])
+    assert engine.translation_started.wait(5)
+    for line in lines[1:-1]:
+        say(meeting, clock, "them", line)
+    assert [t["source"] for t in events.of("translation")] == lines[1:3]
+    engine.replies = [ANSWER]
+    meeting.ask_now()
+    assert wait_for(lambda: events.of("hint"))
+    say(meeting, clock, "them", lines[-1])
+    failed = events.of("translation")
+    assert [t["source"] for t in failed] == lines[1:4]
+    assert all(t["failed"] and t["text"] == "" for t in failed) and events.of("hint_translation") == []
+    engine.translation_hold.set()
+    say_line = "We retry twice because the gateway times out."
+    assert wait_for(lambda: len(events.of("translation")) == len(lines) and events.of("hint_translation"))
+    assert translation_sends(engine) == [lines[0], say_line] + lines[4:]
+    assert events.of("hint_translation") == [{"id": 1, "source": say_line, "text": translated(say_line)}]
+    assert meeting.translations == {index: translated(lines[index]) for index in [0] + list(range(4, len(lines)))}
+    meeting.finish()
+
+
+def test_the_events_say_whether_a_line_was_queued_for_translation(tmp_path):
+    meeting, engine, events, clock = build(tmp_path)
+    meeting.start()
+    say(meeting, clock, "them", LINES[0])
+    assert meeting.set_translation(True)
+    say(meeting, clock, "them", LINES[1])
+    say(meeting, clock, "them", "Понятно, спасибо большое")
+    say(meeting, clock, "me", LINES[2])
+    assert meeting.send_note("which line?")
+    assert [u["translating"] for u in events.of("utterance")] == [False, True, False, False, False]
+    assert wait_for(lambda: events.of("translation"))
+    assert [t["index"] for t in events.of("translation")] == [1]
+    engine.replies = [ANSWER]
+    meeting.ask_now()
+    assert wait_for(lambda: events.of("hint") and events.of("hint_translation"))
+    assert events.of("hint")[0]["translating"] is True
+    meeting.translator.add = lambda text, done, first=False: False
+    say(meeting, clock, "them", "Let us talk about the budget now")
+    assert events.of("utterance")[-1]["translating"] is True
+    assert events.of("translation")[-1] == {"index": 5, "speaker": "them", "source": "Let us talk about the budget now",
+                                            "text": "", "failed": True}
+    meeting.finish()
+
+
+def test_turning_translation_off_closes_an_idle_translation_session(tmp_path):
+    meeting, engine, events, clock = build(tmp_path)
+    meeting.start()
+    meeting.set_translation(True)
+    say(meeting, clock, "them", LINES[0])
+    assert wait_for(lambda: events.of("translation"))
+    session = engine.sessions[0]
+    assert not session.closed
+    assert meeting.set_translation(False)
+    assert wait_for(lambda: session.closed) and meeting.translator.session is None
+    say(meeting, clock, "them", LINES[1])
+    time.sleep(TICKS)
+    assert len(engine.sessions) == 1 and events.of("error") == []
+    meeting.finish()
+
+
+def test_finish_does_not_wait_for_a_translation_in_flight(tmp_path):
+    meeting, engine, events, clock = build(tmp_path)
+    meeting.start()
+    meeting.set_translation(True)
+    engine.translation_hold.clear()
+    say(meeting, clock, "them", LINES[0])
+    assert engine.translation_started.wait(5)
+    session = engine.sessions[0]
+
+    def close():
+        session.closed = True
+        engine.translation_replies = [EngineError("claude exited (code 1)", fatal=True)]
+        engine.translation_hold.set()
+    session.close = close
+    started = time.monotonic()
+    assert meeting.finish() == SUMMARY
+    assert time.monotonic() - started < 5 and session.closed
+    assert events.of("translation") == [] and events.of("error") == []
+
+
+def test_discard_before_prepare_forks_makes_no_fork(tmp_path):
+    meeting, engine, events, clock = build(tmp_path)
+    result = []
+    meeting.turn_lock.acquire()
+    thread = threading.Thread(target=lambda: result.append(meeting.prepare()))
+    thread.start()
+    try:
+        assert wait_for(lambda: {"text": "preparing the brief"} in events.of("status"))
+        assert meeting.discard()
+    finally:
+        meeting.turn_lock.release()
+    thread.join(5)
+    assert result == [False] and engine.forks == [] and meeting.agent is None
+    assert events.of("error") == [] and not meeting.folder.exists()
+
+
+def test_a_fork_that_finishes_starting_after_discard_is_closed(tmp_path):
+    meeting, engine, events, clock = build(tmp_path)
+    fork = engine.fork
+    forking, release = threading.Event(), threading.Event()
+
+    def slow_fork(session, role):
+        forking.set()
+        release.wait(5)
+        return fork(session, role)
+    engine.fork = slow_fork
+    result = []
+    thread = threading.Thread(target=lambda: result.append(meeting.prepare()))
+    thread.start()
+    assert forking.wait(5)
+    assert meeting.discard()
+    release.set()
+    thread.join(5)
+    assert result == [False] and len(engine.forks) == 1 and engine.forks[0].closed and engine.forks[0].sent == []
+    assert meeting.agent is None and events.of("error") == [] and not meeting.folder.exists()
+
+
+def test_not_for_me_and_a_late_note_do_nothing_after_discard(tmp_path):
+    meeting, engine, events, clock = build(tmp_path)
+    meeting.start()
+    say(meeting, clock, "them", "Artem from the other team did it")
+    assert wait_for(lambda: events.of("alert"))
+    assert meeting.discard()
+    assert not meeting.not_for_me() and not meeting.folder.exists()
+    other, _, other_events, _ = build(tmp_path)
+    save = other.save_screenshots
+
+    def discard_first(images):
+        other.discard()
+        return save(images)
+    other.save_screenshots = discard_first
+    assert not other.send_note("which line?", [PNG])
+    assert not other.folder.exists() and other_events.of("utterance") == [] and other_events.of("error") == []

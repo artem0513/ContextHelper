@@ -13,7 +13,7 @@ from datetime import datetime
 from pathlib import Path
 
 import pytest
-from PySide6.QtCore import QCoreApplication, QPoint, QSize, Qt
+from PySide6.QtCore import QCoreApplication, QPoint, QSize, QStandardPaths, Qt
 from PySide6.QtGui import QGuiApplication, QImage, QKeySequence
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QAbstractButton, QApplication, QDialog, QFileDialog
@@ -599,6 +599,11 @@ def test_mini_prompter_follows_the_line_and_remembers_its_place(tmp_path):
     mini.open_main.connect(lambda: opened.append(True))
     QTest.mouseClick(mini, Qt.MouseButton.LeftButton, pos=QPoint(200, 90))
     assert opened and live.state == ASKED and live.acknowledged
+    assert pump(lambda: QApplication.activeWindow() is window)
+    QTest.keyClick(mini, Qt.Key.Key_Escape)
+    assert mini.isVisible()
+    mini.activateWindow()
+    assert pump(lambda: QApplication.activeWindow() is mini)
     QTest.keyClick(mini, Qt.Key.Key_Escape)
     assert not mini.isVisible() and not live.mini.isChecked()
     window.toggle_mini()
@@ -941,3 +946,121 @@ def test_a_failed_translation_removes_the_translating_block(tmp_path):
     window.on_event(event(meeting, "hint_translation", id=1, source=HINT["say"], text="", failed=True))
     assert not live.hero.translation.pending and not live.hero.translation.isVisibleTo(live)
     assert live.hero.line.text == HINT["say"]
+
+
+@pytest.mark.parametrize("broken", ["source", "translation", "prepare"])
+def test_a_start_over_that_cannot_start_the_new_meeting_goes_back_to_the_start_screen(tmp_path, monkeypatch, broken):
+    window = make_window(tmp_path)
+    window.start_view.secondary.click()
+    first = window.meeting
+    created = []
+    create = window.create_meeting
+
+    def tracking(choices):
+        created.append(create(choices))
+        return created[-1]
+
+    def fail(*args):
+        raise LookupError("no audio device 7")
+    window.create_meeting = tracking
+    if broken == "source":
+        window.make_source = fail
+    elif broken == "translation":
+        monkeypatch.setattr(Meeting, "set_translation", fail)
+    else:
+        monkeypatch.setattr(LiveView, "prepare", fail)
+    monkeypatch.setattr(window_module.ConfirmDialog, "exec", lambda dialog: QDialog.DialogCode.Accepted)
+    window.live.start_over_action.trigger()
+    assert pump(lambda: window.live is None and not window.restarting, timeout=10)
+    assert first.discarded and window.stack.currentWidget() is window.start_view
+    assert window.start_view.message.text.text() == "no audio device 7" and not window.start_view.message.isHidden()
+    assert len(created) == (0 if broken == "source" else 1)
+    assert pump(lambda: all(meeting.discarded for meeting in created) and not any((tmp_path / "meetings").iterdir()))
+    assert not any(meeting.listening for meeting in created)
+    monkeypatch.undo()
+    window.make_source = lambda wav: NullSource()
+    window.start_view.secondary.click()
+    assert window.live is not None and window.meeting.listening and window.live.ask.isEnabled()
+    end(window)
+
+
+def test_a_live_view_ignores_actions_while_a_start_over_runs(tmp_path):
+    meeting = make_meeting(tmp_path)
+    calls = []
+    for name in ("ask_now", "ask_hard", "toggle_active", "not_for_me", "prepare"):
+        setattr(meeting, name, lambda n=name: calls.append(n) or True)
+    live = LiveView(meeting)
+    live.set_controls(False)
+    for action in ("ask_now", "ask_hard", "toggle_active", "not_for_me"):
+        live.run(action)
+    for message in ("agent: boom", "prepare: boom"):
+        live.show_error(message)
+        live.notice_action()
+    assert calls == [] and not live.ask.isEnabled()
+    live.set_controls(True)
+    live.run("ask_now")
+    live.run("not_for_me")
+    assert calls == ["ask_now", "not_for_me"]
+
+
+def test_the_window_shows_translating_only_for_what_the_meeting_queued(tmp_path):
+    window = make_window(tmp_path)
+    window.start_view.secondary.click()
+    live, meeting = window.live, window.meeting
+    live.translate.click()
+    window.on_event(event(meeting, "utterance", index=0, speaker="them", text="Why do we retry twice here?",
+                          start=1.0, end=2.0, translating=False))
+    window.on_event(event(meeting, "utterance", index=1, speaker="them", text="And what about the timeout?",
+                          start=3.0, end=4.0, translating=True))
+    first, second = live.transcript.lines
+    assert not first.pending and not first.block.isVisibleTo(live)
+    assert second.pending and second.block.isVisibleTo(live)
+    window.on_event(event(meeting, "hint", **HINT, translating=False))
+    assert not live.say_pending and not live.hero.translation.isVisibleTo(live)
+    window.on_event(event(meeting, "hint", **{**HINT, "id": 2}, translating=True))
+    assert live.say_pending and live.hero.translation.isVisibleTo(live)
+    live.translate.click()
+    window.on_event(event(meeting, "utterance", index=2, speaker="them", text="Can we ship it on Friday?",
+                          start=5.0, end=6.0, translating=True))
+    assert not live.transcript.lines[2].pending
+    end(window)
+
+
+@pytest.mark.parametrize("saved", [5, ["D:/x"], {"dir": "D:/x"}])
+def test_a_remembered_save_folder_that_is_not_text_falls_back_to_documents(tmp_path, monkeypatch, saved):
+    window = make_window(tmp_path, ui_state={"save_dir": saved})
+    window.start_view.secondary.click()
+    asked = []
+    monkeypatch.setattr(QFileDialog, "getSaveFileName",
+                        lambda parent, title, start, filters: asked.append(start) or ("", ""))
+    window.save_transcript()
+    documents = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.DocumentsLocation) or str(Path.home())
+    assert asked == [str(Path(documents) / transcript_name(window.meeting.name))]
+    end(window)
+
+
+@pytest.mark.parametrize("relaunch_fails", [False, True])
+def test_a_start_over_that_cannot_delete_the_old_folder_says_so_on_the_screen_that_follows(tmp_path, monkeypatch,
+                                                                                         relaunch_fails):
+    window = make_window(tmp_path)
+    window.start_view.secondary.click()
+    first = window.meeting
+    window.settings.meetings_dir = tmp_path / "elsewhere"
+    if relaunch_fails:
+        def fail(wav):
+            raise LookupError("no audio device 7")
+        window.make_source = fail
+    monkeypatch.setattr(window_module.ConfirmDialog, "exec", lambda dialog: QDialog.DialogCode.Accepted)
+    window.live.start_over_action.trigger()
+    assert pump(lambda: window.meeting is not first and not window.restarting, timeout=10)
+    assert first.discarded and first.folder.is_dir()
+    problem = f"Could not delete the old meeting folder {first.folder}"
+    if relaunch_fails:
+        assert window.live is None and window.stack.currentWidget() is window.start_view
+        assert window.start_view.message.text.text() == f"{problem}. no audio device 7"
+        assert not window.start_view.message.isHidden()
+    else:
+        live = window.live
+        assert window.stack.currentWidget() is live and live.meeting.listening
+        assert live.notice.text.text() == problem and live.notice.isVisibleTo(live)
+        end(window)

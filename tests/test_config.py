@@ -84,6 +84,13 @@ def test_language_is_auto_or_english_and_the_old_ru_means_auto(tmp_path, value, 
     assert json.loads(path.read_text(encoding="utf-8"))["language"] == expected
 
 
+def test_translation_goes_to_russian_the_only_target_the_window_shows(tmp_path):
+    path = tmp_path / "settings.json"
+    assert Settings.load(path).translate_to == "ru"
+    path.write_text(json.dumps({"translate_to": "ru"}), encoding="utf-8")
+    assert Settings.load(path).translate_to == "ru"
+
+
 def test_defaults_are_not_shared_between_instances():
     first, second = Settings(), Settings()
     first.my_names.append("X")
@@ -95,7 +102,8 @@ def test_defaults_are_not_shared_between_instances():
     ("{not json", ""), ("[1, 2]", ""), ('{"pause_s": "slow"}', "pause_s"), ('{"min_words": 2.5}', "min_words"),
     ('{"sound": 1}', "sound"), ('{"my_names": ["a", 1]}', "my_names"), ('{"roles": []}', "roles"),
     ('{"pause_s": true}', "pause_s"), ('{"meetings_dir": ""}', "meetings_dir"), ('{"language": "de"}', "language"),
-    ('{"language": 1}', "language"),
+    ('{"language": 1}', "language"), ('{"translate_to": "de"}', "translate_to"),
+    ('{"translate_to": ""}', "translate_to"), ('{"translate_to": 1}', "translate_to"),
 ])
 def test_invalid_file_is_reported_with_the_path(tmp_path, content, key):
     path = tmp_path / "settings.json"

@@ -1,5 +1,5 @@
 from PySide6.QtCore import QPoint, QRectF, QSize, Qt, Signal
-from PySide6.QtGui import QPainter, QPen
+from PySide6.QtGui import QKeySequence, QPainter, QPen, QShortcut
 from PySide6.QtWidgets import QApplication, QVBoxLayout, QWidget
 
 from contexthelper.triggers import ASKED, ATTENTION
@@ -46,6 +46,8 @@ class MiniPrompter(QWidget):
         layout.addLayout(row(self.dot, self.say, None, self.source, self.close_button, spacing=8))
         layout.addWidget(self.line, 1)
         self.line.setContentsMargins(0, 0, 8, 0)
+        self.escape = QShortcut(QKeySequence(Qt.Key.Key_Escape), self)
+        self.escape.activated.connect(self.close)
         self.setToolTip("Click to open the main window; drag to move; Esc closes")
 
     def show_line(self, text: str, source: str, state: str, listening: bool, muted: bool) -> None:
@@ -97,12 +99,6 @@ class MiniPrompter(QWidget):
             else:
                 self.open_main.emit()
         super().mouseReleaseEvent(event)
-
-    def keyPressEvent(self, event) -> None:
-        if event.key() == Qt.Key.Key_Escape:
-            self.close()
-            return
-        super().keyPressEvent(event)
 
     def closeEvent(self, event) -> None:
         self.closed.emit()

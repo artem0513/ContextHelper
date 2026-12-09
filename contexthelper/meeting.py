@@ -210,10 +210,12 @@ class Meeting:
         names = self.save_screenshots(images)
         line = " ".join(part for part in (text, f"[{', '.join(names)}]" if names else "") if part)
         with self.append_lock:
+            if self.discarded:
+                return False
             at = self.now()
             index = self.transcript.append(Utterance(TYPED, line, at, at))
             self.post(("note", index, (text, list(images))))
-        self.publish("utterance", index=index, speaker=TYPED, text=line, start=at, end=at)
+        self.publish("utterance", index=index, speaker=TYPED, text=line, start=at, end=at, translating=False)
         return True
 
     def set_translation(self, enabled: bool) -> bool:
@@ -225,6 +227,8 @@ class Meeting:
     def save_screenshots(self, images: list[bytes] | tuple) -> list[str]:
         names = []
         with self.file_lock:
+            if self.discarded:
+                return names
             for image in images:
                 self.screenshots += 1
                 name = f"{SCREENSHOTS_DIR}/{self.screenshots:03d}.png"
@@ -240,8 +244,11 @@ class Meeting:
         record = {"at": datetime.now().isoformat(timespec="seconds"), "meeting": self.name, "level": alert.level,
                   "topic": alert.topic, "alert_at_s": round(at, 1), "mode": self.mode,
                   "context": self.transcript.block(self.transcript.last_seconds(NOT_FOR_ME_CONTEXT_S))}
-        with self.file_lock, (self.folder / "false_alarms.jsonl").open("a", encoding="utf-8") as out:
-            out.write(json.dumps(record, ensure_ascii=False) + "\n")
+        with self.file_lock:
+            if self.discarded:
+                return False
+            with (self.folder / "false_alarms.jsonl").open("a", encoding="utf-8") as out:
+                out.write(json.dumps(record, ensure_ascii=False) + "\n")
         self.status("recorded as not for me")
         return True
 
@@ -259,14 +266,18 @@ class Meeting:
             self.stop()
             if not self.listener.close(DRAIN_S):
                 self.publish("error", message="recognition did not finish in time; the summary may miss the last words")
-            if self.stop_threads():
-                text = self.write_summary()
-            else:
-                self.publish("error", message="agent: the running turn did not stop; no summary was written")
-                text = None
-            self.drop_agent(self.agent)
-            self.translator.close()
-            self.publish_usage()
+            text = None
+            try:
+                if self.stop_threads():
+                    text = self.write_summary()
+                else:
+                    self.publish("error", message="agent: the running turn did not stop; no summary was written")
+            except OSError as error:
+                self.publish("error", message=f"finish: could not write the summary: {error}")
+            finally:
+                self.drop_agent(self.agent)
+                self.translator.close()
+                self.publish_usage()
             self.status("finished")
             return text
 
@@ -309,10 +320,12 @@ class Meeting:
                 return
             index = self.transcript.append(utterance)
             self.inbox.put(("utterance", index, utterance))
+        translating = utterance.speaker == THEM and self.translation_enabled and mostly_latin(utterance.text)
         self.publish("utterance", index=index, speaker=utterance.speaker, text=utterance.text, start=utterance.start,
-                     end=utterance.end)
-        if utterance.speaker == THEM and mostly_latin(utterance.text):
-            self.translator.add(utterance.text, lambda text, i=index, u=utterance: self.line_translated(i, u, text))
+                     end=utterance.end, translating=translating)
+        if translating and not self.translator.add(
+                utterance.text, lambda text, i=index, u=utterance: self.line_translated(i, u, text)):
+            self.line_translated(index, utterance, "")
 
     def line_translated(self, index: int, utterance: Utterance, text: str) -> None:
         if text:
@@ -519,6 +532,8 @@ class Meeting:
             except Exception as error:
                 self.publish("error", message=f"agent: {error}")
                 return None
+            if agent is None:
+                return None
             with_rules = rules and (not self.rules_sent or (role is not None and self.is_general))
             if with_rules:
                 text = self.meeting_rules() + "\n\n" + text
@@ -549,15 +564,25 @@ class Meeting:
                 self.rules_sent = True
             return reply
 
-    def ensure_agent(self) -> AgentSession:
-        if self.agent is None:
-            if self.is_general:
-                self.status("starting the assistant")
-                self.agent = self.engine.new_session(self.role)
-            else:
-                self.status("forking the session")
-                self.agent = self.engine.fork(self.session_info, self.role)
-        return self.agent
+    def ensure_agent(self) -> AgentSession | None:
+        if self.agent is not None:
+            return self.agent
+        with self.append_lock:
+            if self.discarded:
+                return None
+        if self.is_general:
+            self.status("starting the assistant")
+            agent = self.engine.new_session(self.role)
+        else:
+            self.status("forking the session")
+            agent = self.engine.fork(self.session_info, self.role)
+        with self.append_lock:
+            kept = not self.discarded
+            if kept:
+                self.agent = agent
+        if not kept:
+            self.drop_agent(agent)
+        return agent if kept else None
 
     def meeting_rules(self) -> str:
         if self.is_general:
@@ -605,9 +630,13 @@ class Meeting:
     def publish_hint(self, reply: str, reason: str) -> None:
         say, why, source = prompts.parse_hint(reply)
         self.hints += 1
-        self.publish("hint", id=self.hints, say=say, why=why, source=source, raw=reply, reason=reason)
-        if say and mostly_latin(say, 1):
-            self.translator.add(say, lambda text, n=self.hints, s=say: self.say_translated(n, s, text), first=True)
+        hint = self.hints
+        translating = bool(say) and self.translation_enabled and mostly_latin(say, 1)
+        self.publish("hint", id=hint, say=say, why=why, source=source, raw=reply, reason=reason,
+                     translating=translating)
+        if translating and not self.translator.add(say, lambda text, n=hint, s=say: self.say_translated(n, s, text),
+                                                   first=True):
+            self.say_translated(hint, say, "")
 
     def write_summary(self) -> str | None:
         items = self.transcript.utterances()

@@ -266,14 +266,10 @@ class MainWindow(QMainWindow):
                 raise ValueError(f"WAV file not found: {path}")
         return FileAudioSource(me=me, them=them)
 
-    def create_meeting(self, choices: Choices) -> Meeting | None:
-        try:
-            source = self.make_source(choices.wav)
-            return Meeting(self.settings, self.bus, self.engine, self.recognizer, source, choices.session,
-                           choices.name, choices.role, self.settings.language)
-        except (OSError, ValueError, RuntimeError) as error:
-            self.say(str(error))
-            return None
+    def create_meeting(self, choices: Choices) -> Meeting:
+        source = self.make_source(choices.wav)
+        return Meeting(self.settings, self.bus, self.engine, self.recognizer, source, choices.session,
+                       choices.name, choices.role, self.settings.language)
 
     def begin(self, prepare: bool) -> None:
         if self.running():
@@ -286,19 +282,27 @@ class MainWindow(QMainWindow):
         if self.launch(choices):
             self.remember(**self.start_view.choices())
 
-    def launch(self, choices: Choices) -> bool:
-        meeting = self.create_meeting(choices)
-        if meeting is None:
+    def launch(self, choices: Choices, notice: str = "") -> bool:
+        meeting = None
+        try:
+            meeting = self.create_meeting(choices)
+            self.choices = choices
+            meeting.set_translation(bool(self.settings.ui_state.get("translate")))
+            self.show_live(meeting)
+            if self.recognizer is not None:
+                self.live.start()
+            else:
+                self.live.set_recognizer(self.problem)
+            if choices.prepare:
+                self.live.prepare()
+        except Exception as error:
+            self.new_meeting()
+            if meeting is not None:
+                Background(self, meeting.discard, lambda ok, failure: None)
+            self.start_view.say(". ".join(part for part in (notice, str(error)) if part))
             return False
-        self.choices = choices
-        meeting.set_translation(bool(self.settings.ui_state.get("translate")))
-        self.show_live(meeting)
-        if self.recognizer is not None:
-            self.live.start()
-        else:
-            self.live.set_recognizer(self.problem)
-        if choices.prepare:
-            self.live.prepare()
+        if notice:
+            self.live.show_error(notice)
         return True
 
     def show_live(self, meeting: Meeting) -> LiveView:
@@ -360,13 +364,11 @@ class MainWindow(QMainWindow):
         self.restarting = False
         if self.live is None or self.live.meeting is not meeting:
             return
-        if error is not None or not ok:
-            self.live.show_error(f"meeting: could not delete the old meeting folder"
-                                 f"{f' ({error})' if error else ''}; a new meeting starts anyway")
+        notice = "" if error is None and ok else (f"Could not delete the old meeting folder {meeting.folder}"
+                                                  f"{f' ({error})' if error else ''}")
         choices = self.choices
-        if not self.launch(Choices(choices.general, choices.session, choices.name, choices.role, choices.wav,
-                                   not choices.general)):
-            self.new_meeting()
+        self.launch(Choices(choices.general, choices.session, choices.name, choices.role, choices.wav,
+                            not choices.general), notice)
 
     def finish(self) -> None:
         if self.running():
@@ -427,7 +429,8 @@ class MainWindow(QMainWindow):
         if meeting is None:
             return
         folder = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.DocumentsLocation) or str(Path.home())
-        start = str(Path(self.settings.ui_state.get("save_dir") or folder) / transcript_name(meeting.name))
+        saved = self.settings.ui_state.get("save_dir")
+        start = str(Path(saved if isinstance(saved, str) and saved else folder) / transcript_name(meeting.name))
         path, _ = QFileDialog.getSaveFileName(self, "Save transcript", start, TRANSCRIPT_FILTER)
         if not path:
             return
