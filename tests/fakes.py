@@ -176,6 +176,8 @@ class FakeEngine:
         self.translation_started.set()
         self.translation_hold.wait(10)
         reply = self.translation_replies.pop(0) if self.translation_replies else "RU " + text.splitlines()[-1]
+        if isinstance(reply, BaseException):
+            raise reply
         if isinstance(reply, EngineError):
             yield reply
             return

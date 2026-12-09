@@ -1128,3 +1128,21 @@ def test_the_translation_target_can_switch_to_ukrainian_for_new_lines(tmp_path):
     assert not meeting.set_translation_target("de") and meeting.translation_target == "uk"
     meeting.finish()
     assert not meeting.set_translation_target("ru")
+
+
+def test_a_translation_send_that_raises_closes_that_session_and_the_next_line_uses_a_new_one(tmp_path):
+    meeting, engine, events, clock = build(tmp_path)
+    engine.translation_replies = [OSError("the pipe to the assistant broke")]
+    meeting.start()
+    meeting.set_translation(True)
+    say(meeting, clock, "them", LINES[0])
+    assert wait_for(lambda: events.of("translation"))
+    assert events.of("translation")[0].get("failed")
+    assert any("the pipe to the assistant broke" in e["message"] for e in events.of("error"))
+    first = [s for s in engine.sessions if s.role == "filter"][-1]
+    assert wait_for(lambda: first.closed)
+    say(meeting, clock, "them", LINES[1])
+    assert wait_for(lambda: any(not t.get("failed") for t in events.of("translation")))
+    latest = [s for s in engine.sessions if s.role == "filter"][-1]
+    assert latest is not first and not latest.closed
+    meeting.finish()

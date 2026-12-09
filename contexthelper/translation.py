@@ -103,6 +103,7 @@ class Translator:
             try:
                 result = self.translate(text, target, generation)
             except Exception as error:
+                self.drop_session()
                 if self.current(generation):
                     self.on_error(f"translation: {error}")
                 result = None
