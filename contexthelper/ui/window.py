@@ -85,6 +85,10 @@ def transcript_name(meeting_name: str) -> str:
     return (BAD_FILENAME.sub("_", meeting_name).strip(" ._") or "meeting") + TRANSCRIPT_SUFFIX
 
 
+def on_mac() -> bool:
+    return sys.platform == "darwin"
+
+
 class UpdateProgress(QObject):
     """Carries download progress from the download thread to the window."""
     changed = Signal(int, int)
@@ -217,7 +221,7 @@ class MainWindow(QMainWindow):
             self.start_view.update_banner.show_message("danger", f"Could not start the installer: {error}",
                                                        "Try again")
             return
-        if sys.platform == "darwin":
+        if on_mac():
             self.updating = False
             self.start_view.update_banner.show_message("info", UPDATE_MAC)
             return

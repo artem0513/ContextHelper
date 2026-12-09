@@ -1540,7 +1540,7 @@ def test_a_newer_version_shows_a_banner_and_update_installs_it_and_quits(tmp_pat
     updater = FakeUpdater(an_update())
     quits = []
     monkeypatch.setattr("contexthelper.ui.window.QApplication.quit", lambda: quits.append(True))
-    monkeypatch.setattr("contexthelper.ui.window.sys.platform", "win32")
+    monkeypatch.setattr("contexthelper.ui.window.on_mac", lambda: False)
     window = MainWindow(config(tmp_path), EventBus(), FakeEngine(), ScriptedRecognizer(), None, updater=updater)
     banner = window.start_view.update_banner
     assert pump(lambda: not banner.isHidden())
