@@ -1370,3 +1370,13 @@ def test_after_a_dead_fork_the_summary_is_written_on_a_fresh_fork(tmp_path):
     assert [call[0] for call in engine.calls if call[0] in ("fork", "resume")] == ["fork", "fork"]
     assert len(engine.forks[1].sent) == 1
     assert engine.forks[1].sent[-1].startswith("The call is over")
+
+
+def test_the_summary_file_and_text_have_no_lone_bullets(tmp_path):
+    meeting, engine, events, clock = build(tmp_path)
+    engine.replies = ["## Decisions\n- Ship on Friday.\n\n## What to change\n- -\n\n## What I promised\n-"]
+    meeting.start()
+    say(meeting, clock, "them", "We ship on Friday")
+    text = meeting.finish()
+    assert text == "## Decisions\n- Ship on Friday.\n\n## What to change\n—\n\n## What I promised\n—"
+    assert (meeting.folder / "summary.md").read_text(encoding="utf-8") == text + "\n"

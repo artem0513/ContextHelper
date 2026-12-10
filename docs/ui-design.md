@@ -106,8 +106,12 @@ References: live-suggestion overlays (Cluely, Final Round AI) for the floating p
 - When the meeting had an agenda, a card "Agenda" above the summary with the status strip, "1 of 4 covered" and
   one row per item: covered ✓, partly covered ◐, skipped, and not discussed ✗ (red dot with a white cross).
   Partly covered and not discussed rows are open and list the questions still to ask; rows are not clickable.
-- Actions: **Copy summary** (primary), **Copy transcript**, **Save transcript…**, **Open folder**,
-  **New meeting**.
+- **Open folder** (secondary, small) at the top right, beside the title.
+- Actions at the bottom: **Copy summary** (primary), **Copy transcript**, **Save transcript…** on the left and
+  **Back to start screen** (arrow-left icon) on the right.
+- An empty section shows "—" on its own line: the summary prompt asks for it, and a list item that holds only a
+  dash ("- -", which Markdown would show as a lone bullet and nest the next list under) is turned into it before
+  the summary is saved, copied and shown.
 
 ### 4. Mini prompter
 - Frameless, always on top, about 440 × 130, rounded, slightly translucent, draggable; remembers its position.

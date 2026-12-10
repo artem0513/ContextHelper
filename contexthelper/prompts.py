@@ -50,6 +50,8 @@ AGENDA_ITEM = re.compile(r"^[\s>*_#`-]*item[\s*_`#]*(\d+)", re.I)
 AGENDA_FIELD = re.compile(r"^[\s>*_#`-]*(?:\d+[.)]\s*)?(ask|questions|criteria)[\s*_`]*:[\s*_`]*(.*)$", re.I)
 COVERAGE_FIELD = re.compile(r"^[\s>*_#`-]*(status|answer|left)[\s*_`]*:[\s*_`]*(.*)$", re.I)
 POINT_MARK = re.compile(r"^\s*(?:[-*•]|\d+[.)])\s*")
+EMPTY_ITEM = re.compile(r"^[ \t]*[-*+•][ \t]*(?:[-–—][ \t]*)?$", re.M)  # an empty list item, with or without a dash
+EMPTY_SECTION = "—"
 MAX_QUESTIONS = 3
 COVERED, PARTIAL, NOT_DISCUSSED = "covered", "partial", "not_discussed"
 CHOICE_MARK = "|"
@@ -251,7 +253,7 @@ What the owner promised, to whom, and by when if it was said.
 ## Open questions
 ## Quotes on disputed points
 Verbatim quotes from the transcript, with speaker and time.
-{section}Use only what was said in the call and what you checked; write "-" under an empty section. Read only; change nothing.
+{section}Use only what was said in the call and what you checked; under an empty section write "—" alone on its line, not as a list item. Read only; change nothing.
 
 The full transcript of the call, verbatim:
 {transcript_block.strip() or "(no speech)"}"""
@@ -411,6 +413,12 @@ def parse_coverage(text: str, ids: list[int] | tuple) -> dict[int, tuple[str, st
         results[number] = (coverage_status(fields.get("status", "")), "" if answer.lower() in NOTHING else answer,
                            left[:MAX_QUESTIONS])
     return results or None
+
+
+def tidy_summary(text: str) -> str:
+    """A list item with nothing but a dash in it ("-" or "- -" under an empty section) shows as a lone bullet and makes
+    Markdown nest the next list; such a line becomes a plain "—"."""
+    return EMPTY_ITEM.sub(EMPTY_SECTION, text or "")
 
 
 def translate(text: str, target: str) -> str:

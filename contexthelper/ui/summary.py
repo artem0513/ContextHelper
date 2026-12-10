@@ -3,12 +3,14 @@ from datetime import datetime
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import QTextBrowser, QVBoxLayout, QWidget
 
+from contexthelper.ui import theme
 from contexthelper.ui.agenda_view import AgendaResults
 from contexthelper.ui.widgets import Banner, ElidedLabel, Stripe, bar, button, card, column, label, render_markdown, row
 
 WRITING = "Writing the summary… This can take up to a minute."
 COPIED = "The summary is on the clipboard."
 NO_SUMMARY = "No summary was written."
+BACK = "Back to start screen"
 WAITING_WIDTH = 220
 
 
@@ -48,16 +50,19 @@ class SummaryView(QWidget):
         self.transcript_copy = button("Copy transcript", "secondary", "copy",
                                       "Copy the transcript in the original language (Ctrl+Shift+C)")
         self.transcript_save = button("Save transcript…", "secondary", "download", "Save the transcript to a file")
-        self.folder = button("Open folder", "ghost", "folder-open", "Open the meeting folder")
-        self.new = button("New meeting", "secondary", "plus", "Back to the start screen")
+        self.folder = button("Open folder", "secondary", "folder-open", "Open the meeting folder: transcript, summary "
+                             "and hints", height=theme.SMALL_HEIGHT)
+        self.new = button(BACK, "secondary", "arrow-left", "Back to the start screen, to start a new meeting")
         for widget, signal in ((self.copy, self.copy_summary), (self.transcript_copy, self.copy_transcript),
                                (self.transcript_save, self.save_transcript), (self.folder, self.open_folder),
                                (self.new, self.new_meeting)):
             widget.clicked.connect(lambda checked=False, s=signal: s.emit())
         footer = bar("bottom")
-        footer.setLayout(row(self.copy, self.transcript_copy, self.transcript_save, self.folder, None, self.new,
+        footer.setLayout(row(self.copy, self.transcript_copy, self.transcript_save, None, self.new,
                              spacing=8, margins=(24, 14, 24, 14)))
-        body = column(column(self.title, self.subtitle, spacing=2), self.banner, self.agenda, sheet, spacing=14,
+        header = row(column(self.title, self.subtitle, spacing=2), None, self.folder, spacing=10)
+        header.setAlignment(self.folder, Qt.AlignmentFlag.AlignTop)
+        body = column(header, self.banner, self.agenda, sheet, spacing=14,
                       margins=(28, 22, 28, 18))
         body.setStretchFactor(sheet, 1)
         layout = QVBoxLayout(self)

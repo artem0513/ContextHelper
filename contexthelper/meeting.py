@@ -1006,6 +1006,7 @@ class Meeting:
                                  rules=False)
             if text is None:
                 return None
+            text = prompts.tidy_summary(text)
         else:
             text = NO_SPEECH + (f"\n\n## Agenda\n{prompts.agenda_lines(agenda)}" if agenda else "")
         path = self.folder / "summary.md"

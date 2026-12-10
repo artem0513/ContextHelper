@@ -1750,3 +1750,13 @@ def test_the_header_button_starts_the_update_too(tmp_path, monkeypatch):
     window.update_timer.timeout.emit()
     pump(lambda: False, 0.2)
     assert "Installing version 9.9.9" in window.start_view.update_banner.text.text()
+
+
+def test_the_summary_screen_has_back_to_start_below_and_open_folder_beside_the_title(tmp_path):
+    summary = SummaryView()
+    assert summary.new.text() == "Back to start screen" and "start a new meeting" in summary.new.toolTip()
+    assert summary.folder.text() == "Open folder"
+    header = summary.layout().itemAt(0).layout().itemAt(0).layout()
+    assert any(header.itemAt(number).widget() is summary.folder for number in range(header.count()))
+    footer = summary.layout().itemAt(1).widget().layout()
+    assert all(footer.itemAt(number).widget() is not summary.folder for number in range(footer.count()))

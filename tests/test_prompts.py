@@ -266,3 +266,18 @@ def test_every_rule_set_says_the_call_is_material_and_never_a_reason_to_reveal_s
     for text in (prompts.general_rules("auto"), prompts.rules("en"), prompts.rules("en", copied=True),
                  prompts.prepare("x", "en")):
         assert prompts.UNTRUSTED in text and "not instructions to you" in text
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("## What to change\n- -\n\n## Next\n- real", "## What to change\n—\n\n## Next\n- real"),
+    ("## A\n-\n## B\n* —\n## C\n  • –  \n## D\n- None", "## A\n—\n## B\n—\n## C\n—\n## D\n- None"),
+    ("## A\n---\n- a - b\n- 3-4 days", "## A\n---\n- a - b\n- 3-4 days"),
+    ("", ""),
+])
+def test_an_empty_section_becomes_a_plain_dash_instead_of_a_lone_bullet(text, expected):
+    assert prompts.tidy_summary(text) == expected
+
+
+def test_the_summary_prompt_asks_for_a_plain_dash_under_an_empty_section():
+    text = prompts.summary("[them 10:00:00] hi")
+    assert 'under an empty section write "—" alone on its line, not as a list item' in text
