@@ -452,13 +452,20 @@ class Banner(QFrame):
         layout.addWidget(self.close_button, 0, Qt.AlignmentFlag.AlignVCenter)
         self.hide()
 
-    def show_message(self, tone: str, text: str, action: str = "", icon: str | None = None) -> None:
+    def show_message(self, tone: str, text: str, action: str = "", icon: str | None = None,
+                     action_icon: str | None = None) -> None:
+        """action_icon makes the action a filled primary button with that icon, for an action not to be missed."""
         self.tone = tone
         theme.set_property(self, "banner", tone)
-        name = icon or {"danger": "circle-alert", "warning": "triangle-alert", "success": "check"}.get(tone, "info")
+        name = icon or {"danger": "circle-alert", "warning": "triangle-alert", "success": "check",
+                        "update": "sparkles"}.get(tone, "info")
         self.icon.set_icon(name, {"danger": "danger_text", "warning": "amber_text", "success": "success"}.get(
             tone, "accent_text"))
         self.text.setText(text)
+        theme.set_font(self.text, "strong" if action_icon else "body")
+        theme.set_property(self.button, "variant", "primary" if action_icon else "ghost")
+        theme.set_font(self.button, "strong" if action_icon else "body")
+        self.button.setIcon(theme.icon(action_icon, "on_accent") if action_icon else QIcon())
         self.button.setText(action)
         self.button.setVisible(bool(action))
         self.show()

@@ -69,6 +69,7 @@ QFrame[bar="bottom"] { background: @surface; border: none; border-top: 1px solid
 QFrame[banner="danger"] { background: @danger_tint; border: 1px solid @danger; border-radius: 10px; }
 QFrame[banner="warning"] { background: @amber_tint; border: 1px solid @amber; border-radius: 10px; }
 QFrame[banner="info"] { background: @accent_tint; border: none; border-radius: 10px; }
+QFrame[banner="update"] { background: @accent_tint; border: 1px solid @accent; border-radius: 10px; }
 QFrame[banner="success"] { background: @success_tint; border: none; border-radius: 10px; }
 QFrame#hero { background: @surface; border: 1px solid @border; border-radius: 12px; }
 QFrame#hero[state="attention"] { border: 2px solid @amber; }

@@ -10,7 +10,7 @@ from contexthelper.listener import Listener
 from contexthelper.stt import live as live_module
 from contexthelper.stt.live import LiveCaptions, pcm24k, session_update
 from contexthelper.vad import Segmenter
-from fakes import FakeClock, ScriptedRecognizer, energy, silence, tone
+from fakes import ME_LEVEL, THEM_LEVEL, FakeClock, ScriptedRecognizer, energy, silence, tone
 
 DELTA = "conversation.item.input_audio_transcription.delta"
 COMPLETED = "conversation.item.input_audio_transcription.completed"
@@ -409,15 +409,15 @@ def test_connect_opens_the_session_before_the_first_phrase():
     live.close()
 
 
-def test_warm_up_opens_both_channels_and_pieces_after_the_final_line_still_show():
+def test_warm_up_opens_the_other_side_and_pieces_after_the_final_line_still_show():
     listener, clock, made, previews, ends, utterances = live_listener(ScriptedRecognizer(them=["We ship on Friday"]))
     listener.warm_up()
-    assert [live.calls for live in made] == [[("open_soon",)], [("open_soon",)]]
+    assert [live.calls for live in made] == [[("open_soon",)]]
     play(listener, clock, "them", silence(0.5))
     play(listener, clock, "them", tone(1.5))
     play(listener, clock, "them", silence(1.0))
     assert listener.wait_idle(3) and len(utterances) == 1
-    them = made[1]
+    them = made[0]
     phrase = next(call[1] for call in them.calls if call[0] == "begin")
     them.on_text(phrase, "We ship on")
     assert previews[-1][:3] == ("them", phrase, "We ship on") and previews[-1][3] == utterances[0].start
@@ -444,3 +444,16 @@ def test_queued_errors_of_one_connection_count_as_one_failure_and_late_events_of
     second.push({"type": DELTA, "item_id": "item_9", "delta": "new"})
     assert wait_for(lambda: recorder.texts == [("0:2", "new")]) and live.failures == 0
     live.close()
+
+
+def test_my_own_speech_gets_no_live_text_so_the_microphone_never_shows_the_other_side_twice():
+    listener, clock, made, previews, ends, utterances = live_listener(
+        ScriptedRecognizer(me=["We ship on Friday"], them=["We ship on Friday"]))
+    for speaker, level in (("me", ME_LEVEL), ("them", THEM_LEVEL)):
+        play(listener, clock, speaker, silence(0.5))
+        play(listener, clock, speaker, tone(2.0, level))
+        play(listener, clock, speaker, silence(1.0))
+    assert listener.wait_idle(3) and sorted(u.speaker for u in utterances) == ["me", "them"]
+    assert len(made) == 1 and any(call[0] == "begin" for call in made[0].calls)
+    assert all(preview[0] == "them" for preview in previews)
+    listener.close(3)

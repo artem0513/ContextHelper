@@ -18,7 +18,10 @@ References: live-suggestion overlays (Cluely, Final Round AI) for the floating p
 ## Screens
 
 ### 1. Start
-- Header: app icon and name on the left; **Settings** (gear) on the right.
+- Header: app icon and name on the left; **Settings** (gear) on the right. While an update waits, a filled
+  **Update to X** button (download icon) sits before Settings.
+- Update banner: accent tint with a 1 px accent border, a sparkles icon, "New version X is ready to install." in
+  strong type and a filled **Update now** button; × closes it until a newer version comes.
 - "What is this meeting about?" as a segmented control: **My work** (fork a working session) or
   **General** (no session: the assistant answers from general knowledge and cannot see code).
 - My work: a search field and the session list grouped by project (project rows bold with a count; session

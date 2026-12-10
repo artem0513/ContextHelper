@@ -69,6 +69,8 @@ def turn(number: int, text: str) -> None:
     emit(result)
 
 
+if os.environ.get("FAKE_CLAUDE_PID"):  # where a test reads the pid of the CLI itself (under a .cmd wrapper)
+    Path(os.environ["FAKE_CLAUDE_PID"]).write_text(str(os.getpid()), encoding="utf-8")
 stdin = sys.stdin.read() if option("--output-format") == "json" else None
 record = json.dumps({"argv": argv, "cwd": os.getcwd(), "files": os.listdir("."), "stdin": stdin,
                      "env": {name: os.environ.get(name) for name in PROVIDER_ENV}}) + "\n"
@@ -87,6 +89,8 @@ if mode == "exit":
     sys.stderr.write("No conversation found with session ID\n")
     sys.exit(1)
 if stdin is not None:
+    if mode == "hang":
+        time.sleep(60)
     emit({"type": "result", "subtype": "success", "is_error": mode == "error",
           "result": f"summary of {len(stdin)} chars", "total_cost_usd": 0.01})
     sys.exit(0)

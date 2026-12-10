@@ -328,6 +328,10 @@ class StuckProcess:
         self.stdin = real.stdin
         self.killable = killable
         self.calls = []
+        self.pid = real.pid
+
+    def poll(self):
+        return None
 
     def wait(self, timeout=None):
         if self.killable and "kill" in self.calls:
@@ -636,3 +640,55 @@ def test_a_session_that_answers_before_it_says_how_it_started_is_stopped(fork, m
     assert len(errors) == 1 and errors[0].fatal and "it answered before it said how it started" in errors[0].message
     assert not any(isinstance(event, (TextDelta, TurnDone)) for event in events) and session.dead
     session.close()
+
+
+def alive(pid: int) -> bool:
+    listed = subprocess.run(["tasklist", "/FI", f"PID eq {pid}", "/NH"], capture_output=True, text=True).stdout
+    return str(pid) in listed.split()
+
+
+@pytest.fixture
+def cmd_wrapped(engine, tmp_path, monkeypatch):
+    """The CLI behind a claude.cmd wrapper, as an npm install has it on Windows."""
+    wrapper = tmp_path / "claude.cmd"
+    wrapper.write_text(f'@"{sys.executable}" "{FAKE}" %*\r\n', encoding="utf-8")
+    engine.command = [str(wrapper)]
+    pid_file = tmp_path / "cli.pid"
+    monkeypatch.setenv("FAKE_CLAUDE_PID", str(pid_file))
+    monkeypatch.setenv("FAKE_CLAUDE_MODE", "hang")
+
+    def cli_pid():
+        deadline = time.monotonic() + 10
+        while not pid_file.exists() or not pid_file.read_text(encoding="utf-8"):
+            assert time.monotonic() < deadline, "the CLI did not start"
+            time.sleep(0.05)
+        return int(pid_file.read_text(encoding="utf-8"))
+    return cli_pid
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="claude.cmd wrappers exist only on Windows")
+def test_stopping_a_session_behind_claude_cmd_ends_the_cli_too(engine, repo, cmd_wrapped):
+    session = engine.fork(SessionInfo("claude", "base-1", repo, "work", datetime.now()), "normal")
+    session.write("hello")
+    pid = cmd_wrapped()
+    assert alive(pid) and session.process.pid != pid
+    session.end_process()
+    deadline = time.monotonic() + 5
+    while alive(pid) and time.monotonic() < deadline:
+        time.sleep(0.1)
+    assert not alive(pid) and session.process.poll() is not None
+    session.close()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="claude.cmd wrappers exist only on Windows")
+def test_a_one_shot_that_times_out_behind_claude_cmd_ends_the_cli_too(engine, cmd_wrapped, monkeypatch):
+    monkeypatch.setattr(claude_code, "ONESHOT_TIMEOUT_S", 2)
+    started = time.monotonic()
+    with pytest.raises(RuntimeError, match="did not answer within 2 s"):
+        engine.oneshot("summarise this", "filter")
+    assert time.monotonic() - started < 20  # a CLI left running would hold the pipes open for its whole minute
+    pid = cmd_wrapped()
+    deadline = time.monotonic() + 5
+    while alive(pid) and time.monotonic() < deadline:
+        time.sleep(0.1)
+    assert not alive(pid)

@@ -1638,8 +1638,12 @@ def test_a_newer_version_shows_a_banner_and_update_installs_it_and_quits(tmp_pat
     window = MainWindow(config(tmp_path), EventBus(), FakeEngine(), ScriptedRecognizer(), None, updater=updater)
     banner = window.start_view.update_banner
     assert pump(lambda: not banner.isHidden())
-    assert banner.text.text() == "Version 9.9.9 is available." and banner.button.text() == "Update"
+    assert banner.text.text() == "New version 9.9.9 is ready to install." and banner.button.text() == "Update now"
+    assert banner.property("banner") == "update" and banner.button.property("variant") == "primary"
+    header = window.start_view.update_button
+    assert not header.isHidden() and header.text() == "Update to 9.9.9" and header.toolTip() == "New things"
     banner.button.click()
+    assert header.isHidden()
     assert pump(lambda: updater.started == ["C:/tmp/ContextHelper-Setup-9.9.9.exe"])
     assert "Installing version 9.9.9" in banner.text.text()
     assert pump(lambda: quits == [True])
@@ -1653,13 +1657,14 @@ def test_a_failed_download_says_why_and_can_be_tried_again(tmp_path):
     banner.button.click()
     assert pump(lambda: "Could not update" in banner.text.text())
     assert banner.button.text() == "Try again" and updater.started == [] and not window.updating
+    assert banner.button.property("variant") == "ghost" and not window.start_view.update_button.isHidden()
 
 
 def test_no_banner_without_an_update_or_when_checks_are_off(tmp_path):
     window = MainWindow(config(tmp_path), EventBus(), FakeEngine(), ScriptedRecognizer(), None,
                         updater=FakeUpdater(None))
     pump(lambda: False, 0.3)
-    assert window.start_view.update_banner.isHidden()
+    assert window.start_view.update_banner.isHidden() and window.start_view.update_button.isHidden()
     off = MainWindow(config(tmp_path / "off", check_updates=False), EventBus(), FakeEngine(), ScriptedRecognizer(),
                      None, updater=FakeUpdater(an_update()))
     pump(lambda: False, 0.3)
@@ -1709,3 +1714,39 @@ def test_start_over_keeps_the_fast_choice_made_during_the_call(tmp_path):
     assert pump(lambda: window.meeting is not None and window.meeting is not first)
     assert window.meeting.fast and window.live.fast.isChecked()
     end(window)
+
+
+def test_a_running_app_checks_again_and_a_closed_offer_comes_back_only_for_a_newer_version(tmp_path):
+    updater = FakeUpdater(None)
+    window = MainWindow(config(tmp_path), EventBus(), FakeEngine(), ScriptedRecognizer(), None, updater=updater)
+    banner, header = window.start_view.update_banner, window.start_view.update_button
+    assert window.update_timer.isActive() and window.update_timer.interval() == window_module.UPDATE_CHECK_MS
+    assert window_module.UPDATE_CHECK_MS == 2 * 60 * 60 * 1000
+    pump(lambda: False, 0.2)
+    assert banner.isHidden() and header.isHidden()
+    updater.update = an_update()
+    window.update_timer.timeout.emit()
+    assert pump(lambda: not banner.isHidden() and not header.isHidden())
+    banner.close_button.click()
+    window.update_timer.timeout.emit()
+    pump(lambda: False, 0.3)
+    assert banner.isHidden() and not header.isHidden() and window.dismissed_update == "9.9.9"
+    updater.update = types.SimpleNamespace(**{**vars(an_update()), "version": "9.9.10"})
+    window.update_timer.timeout.emit()
+    assert pump(lambda: not banner.isHidden() and "9.9.10" in banner.text.text())
+    assert header.text() == "Update to 9.9.10"
+
+
+def test_the_header_button_starts_the_update_too(tmp_path, monkeypatch):
+    updater = FakeUpdater(an_update())
+    monkeypatch.setattr("contexthelper.ui.window.QApplication.quit", lambda: None)
+    monkeypatch.setattr("contexthelper.ui.window.on_mac", lambda: False)
+    window = MainWindow(config(tmp_path), EventBus(), FakeEngine(), ScriptedRecognizer(), None, updater=updater)
+    header = window.start_view.update_button
+    assert pump(lambda: not header.isHidden())
+    window.start_view.update_banner.close_button.click()
+    header.click()
+    assert pump(lambda: updater.started == ["C:/tmp/ContextHelper-Setup-9.9.9.exe"])
+    window.update_timer.timeout.emit()
+    pump(lambda: False, 0.2)
+    assert "Installing version 9.9.9" in window.start_view.update_banner.text.text()

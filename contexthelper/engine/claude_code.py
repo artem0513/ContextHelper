@@ -1,6 +1,7 @@
 import base64
 import itertools
 import json
+import logging
 import os
 import queue
 import re
@@ -17,6 +18,7 @@ from typing import Iterator
 from contexthelper.engine.base import (AgentEvent, EngineError, LimitInfo, LimitUpdate, SessionInfo, TextDelta,
                                        TurnDone, Usage)
 
+log = logging.getLogger(__name__)
 DEFAULT_MODELS = {"review": "opus", "normal": "sonnet", "filter": "haiku", "hard": "opus"}
 STREAM_JSON = ["--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
                "--include-partial-messages"]
@@ -331,21 +333,43 @@ class ClaudeCodeEngine:
     def oneshot(self, prompt: str, role: str) -> str:
         args = self.args("-p", "--model", self.models[role], *NO_TOOLS_NOT_SAVED, *NO_HOOKS_NO_MCP,
                          "--output-format", "json")
+        process = subprocess.Popen(args, cwd=self.neutral_dir(), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                   stderr=subprocess.PIPE, encoding="utf-8", errors="replace", creationflags=NO_WINDOW,
+                                   env=subscription_env())
         try:
-            done = subprocess.run(args, cwd=self.neutral_dir(), input=prompt, capture_output=True, encoding="utf-8",
-                                  errors="replace", creationflags=NO_WINDOW, env=subscription_env(),
-                                  timeout=ONESHOT_TIMEOUT_S)
+            stdout, stderr = process.communicate(prompt, timeout=ONESHOT_TIMEOUT_S)
         except subprocess.TimeoutExpired:
+            stop_tree(process)
+            process.communicate()
             raise RuntimeError(f"claude did not answer within {ONESHOT_TIMEOUT_S} s") from None
-        lines = done.stdout.strip().splitlines()
+        lines = stdout.strip().splitlines()
         try:
             result = json.loads(lines[-1])
         except (IndexError, ValueError):
-            detail = done.stderr.strip()[-ERROR_CHARS:]
-            raise RuntimeError(f"claude exited (code {done.returncode}): {detail}") from None
+            detail = stderr.strip()[-ERROR_CHARS:]
+            raise RuntimeError(f"claude exited (code {process.returncode}): {detail}") from None
         if result.get("is_error") or result.get("subtype") != "success":
             raise RuntimeError(error_text(result))
         return result.get("result") or ""
+
+
+def stop_tree(process: subprocess.Popen) -> None:
+    """Stop a CLI process and everything it started. An npm install runs claude.cmd, so on Windows the process we
+    started is cmd.exe and the CLI is its child, which TerminateProcess would leave running: taskkill /T ends the
+    whole tree. Elsewhere the CLI is the process itself."""
+    if WINDOWS and process.poll() is None:
+        try:
+            subprocess.run(["taskkill", "/T", "/F", "/PID", str(process.pid)], capture_output=True,
+                           creationflags=NO_WINDOW, timeout=CLOSE_WAIT_S)
+        except (OSError, subprocess.TimeoutExpired) as error:
+            log.warning("taskkill failed: %s", error)
+    for stop in (process.terminate, process.kill):
+        try:
+            stop()
+            process.wait(CLOSE_WAIT_S)
+            return
+        except (OSError, subprocess.TimeoutExpired):
+            continue
 
 
 def unsafe_start(event: dict, tools: tuple[str, ...]) -> str:
@@ -534,13 +558,7 @@ class ClaudeCodeSession:
             child.close()
 
     def end_process(self) -> None:
-        for stop in (self.process.terminate, self.process.kill):
-            try:
-                stop()
-                self.process.wait(CLOSE_WAIT_S)
-                return
-            except (OSError, subprocess.TimeoutExpired):
-                continue
+        stop_tree(self.process)
 
     def close(self) -> None:
         try:

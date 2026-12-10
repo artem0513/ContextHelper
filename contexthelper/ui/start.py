@@ -203,6 +203,9 @@ class StartView(QWidget):
         title = label("ContextHelper", "subtitle")
         self.settings_button = button("Settings", "ghost", "settings", "OpenAI key, assistant and your names")
         self.settings_button.clicked.connect(lambda checked=False: self.settings_clicked.emit())
+        self.update_button = button("Update", "primary", "download", "Install the new version",
+                                    height=theme.BUTTON_HEIGHT)
+        self.update_button.hide()
         self.key_banner = Banner(closable=False)
         self.key_banner.action.connect(self.settings_clicked.emit)
         self.message = Banner()
@@ -331,7 +334,7 @@ class StartView(QWidget):
                              margins=(24, 14, 24, 14)))
         bottom.layout().setStretch(0, 1)
 
-        body = column(row(logo, title, None, self.settings_button, spacing=10), 4, self.key_banner, self.update_banner, self.message,
+        body = column(row(logo, title, None, self.update_button, self.settings_button, spacing=10), 4, self.key_banner, self.update_banner, self.message,
                       row(question, None, self.kind), self.pages, form, spacing=14, margins=(24, 18, 24, 18))
         self.filler = QWidget()
         self.filler.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Expanding)

@@ -14,7 +14,9 @@ from contexthelper.vad import FRAME, FRAME_SECONDS, Chunk, Segmenter
 MAX_KEYWORDS = 50
 JOIN_S = 2.0
 LIVE_LANGUAGES = {"en": ["en"], "auto": ["ru", "uk", "en"]}
-LIVE_SPEAKERS = ("me", "them")
+# Only the other side gets live text. The owner knows what they say, and when the microphone also hears the speakers
+# its live text would show the other side's words a second time, before the echo filter can drop that line.
+LIVE_SPEAKERS = ("them",)
 PREVIEW_PHRASES = 64  # phrase starts kept per channel, so pieces of text that come after the final line still match
 
 
@@ -144,7 +146,7 @@ class Listener:
     def stream(self, channel: Channel, chunks: list[Chunk], offset: float) -> None:
         """Send the audio of the phrase that is going on to the live captions; commit it when it closes. A phrase that
         starts and ends within one piece of audio gets no preview: its batch text comes about as fast."""
-        if self.live_factory is None:
+        if self.live_factory is None or channel.speaker not in LIVE_SPEAKERS:
             return
         for chunk in chunks:
             first = start_frame(chunk)

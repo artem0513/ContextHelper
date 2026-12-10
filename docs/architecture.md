@@ -98,8 +98,10 @@ trigger engine → at most one agent turn at a time per meeting → hint in the 
 time on the evaluator.
 
 Live text (`stt/live.py`, setting `live_text`, on by default): while a phrase goes on, the listener streams its
-audio to `gpt-live-transcribe` over the Realtime WebSocket (one session per channel, opened in the background on the
-first phrase, 24 kHz PCM, no server turn detection: the listener's own segmenter commits each phrase). The text pieces
+audio to `gpt-live-transcribe` over the Realtime WebSocket (one session, for the other side's channel only
+(`LIVE_SPEAKERS`): the owner knows what they said, and the microphone's live text would show the other side's words
+a second time whenever it hears the speakers, before the echo filter can drop that line; opened in the background
+when listening starts, 24 kHz PCM, no server turn detection: the listener's own segmenter commits each phrase). The text pieces
 go out as `preview` events (`speaker`, `phrase`, `text`, `start`) and the window shows them as a muted bubble. The
 batch recognizer still makes every final line; its `utterance` event carries the same `phrase`, and the window turns
 the preview into that line in place. A phrase with no final text, or one the echo filter drops, sends
@@ -135,7 +137,10 @@ written again at the end with them.
 Updates (`contexthelper/updates.py`, only in the installed app): at start the window asks the manifest (setting
 `update_url`; default the GitHub API `releases/latest` of this repository) for the latest release. A release whose
 `tag_name` is newer than `VERSION`, not a draft or prerelease, with this platform's installer among its assets and
-a `sha256:` digest, shows a banner on the start screen. **Update** downloads the installer to a temporary folder,
+a `sha256:` digest, shows a banner on the start screen ("New version X is ready to install", a filled **Update
+now** button) and an **Update to X** button in its header that stays after the banner is closed. The check runs at
+start and every 2 hours (`UPDATE_CHECK_MS`) while the app runs, never during a download; a closed banner comes back
+only for a newer version. **Update** downloads the installer to a temporary folder,
 checks the size and the SHA-256 (a mismatch deletes the file and runs nothing), starts it with
 `/SILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /RELAUNCH=1` and quits; the installer replaces the files
 and its `[Run]` entry with `Check: Relaunch` starts the new version. During a meeting the update waits until the
@@ -174,7 +179,9 @@ with Keep listening.
   beyond those asked for (a fork: Read, Grep, Glob, Bash; a new session: none), no MCP server, and for a fork the
   permission mode `dontAsk`. Otherwise the process is stopped and a fatal error says what was wrong, so a CLI that
   ignores a flag never gets a turn. A session that sends text or a successful result before its init event is
-  stopped the same way. The fork's deny list covers the app's own folder, `~/.ssh`, `~/.claude`, cloud
+  stopped the same way. Stopping a CLI process ends its whole process tree: an npm install runs `claude.cmd`, so on
+  Windows the process started is `cmd.exe` with the CLI as its child, and `taskkill /T /F` ends both (also when a
+  one-shot call times out). The fork's deny list covers the app's own folder, `~/.ssh`, `~/.claude`, cloud
   and registry credentials (`~/.aws`, `~/.azure`, `~/.gnupg`, `~/.kube`, `~/.docker`, `~/.config/gh`,
   `~/.config/gcloud` and their Windows folders, `~/.git-credentials`, `~/.netrc`, `~/.npmrc`, `~/.pypirc`, NuGet,
   Maven, Gradle, Cargo and Terraform credentials) and any

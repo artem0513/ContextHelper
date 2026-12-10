@@ -49,7 +49,10 @@ START_OVER_TITLE = "Start over?"
 START_OVER_TEXT = "This deletes the current transcript and starts a new assistant {what}. The same settings are used."
 START_OVER_FORK = {False: "fork", True: "session"}
 NO_MEETING = "No meeting is running"
-UPDATE_READY = "Version {version} is available."
+UPDATE_READY = "New version {version} is ready to install."
+UPDATE_ACTION = "Update now"
+UPDATE_BUTTON = "Update to {version}"
+UPDATE_CHECK_MS = 2 * 60 * 60 * 1000  # a running app checks again every 2 hours; GitHub allows 60 checks an hour
 UPDATE_AFTER_MEETING = "Finish the meeting first, then update."
 UPDATE_DOWNLOADING = "Downloading version {version}… {percent}%"
 UPDATE_INSTALLING = "Installing version {version}. ContextHelper closes and starts again by itself."
@@ -176,31 +179,58 @@ class MainWindow(QMainWindow):
         self.start_view.restore(settings.ui_state)
         self.start_view.load_sessions()
         self.start_view.update_banner.action.connect(self.update_now)
+        self.start_view.update_banner.closed.connect(self.update_banner_closed)
+        self.start_view.update_button.clicked.connect(lambda checked=False: self.update_now())
+        self.dismissed_update = ""
+        self.update_timer = QTimer(self)
+        self.update_timer.setInterval(UPDATE_CHECK_MS)
+        self.update_timer.timeout.connect(self.check_for_update)
+        self.update_timer.start()
         self.check_for_update()
         self.start_view.tree.setFocus()
 
     def check_for_update(self) -> None:
-        if self.updater is not None and self.settings.check_updates:
+        if self.updater is not None and self.settings.check_updates and not self.updating:
             Background(self, self.updater.check, self.update_checked)
 
     def update_checked(self, update, error) -> None:
         if error is not None:
             log.info("update check failed: %s", error)
             return
-        if update is None:
+        if update is None or self.updating:
             return
         self.pending_update = update
-        self.start_view.update_banner.show_message("info", UPDATE_READY.format(version=update.version), "Update")
+        self.show_update_button()
+        if update.version != self.dismissed_update:  # a closed banner comes back only for a newer version
+            self.show_update_banner()
+
+    def show_update_banner(self) -> None:
+        update = self.pending_update
+        self.start_view.update_banner.show_message("update", UPDATE_READY.format(version=update.version),
+                                                   UPDATE_ACTION, action_icon="download")
         self.start_view.update_banner.setToolTip(update.notes[:UPDATE_NOTES_CHARS])
+
+    def show_update_button(self) -> None:
+        update = self.pending_update
+        shown = update is not None and not self.updating
+        if shown:
+            self.start_view.update_button.setText(UPDATE_BUTTON.format(version=update.version))
+            self.start_view.update_button.setToolTip(update.notes[:UPDATE_NOTES_CHARS])
+        self.start_view.update_button.setVisible(shown)
+
+    def update_banner_closed(self) -> None:
+        if self.pending_update is not None and not self.updating:
+            self.dismissed_update = self.pending_update.version
 
     def update_now(self) -> None:
         update = self.pending_update
         if update is None or self.updating:
             return
         if self.running():
-            self.start_view.update_banner.show_message("warning", UPDATE_AFTER_MEETING, "Update")
+            self.start_view.update_banner.show_message("warning", UPDATE_AFTER_MEETING, UPDATE_ACTION)
             return
         self.updating = True
+        self.show_update_button()
         self.start_view.update_banner.show_message("info", UPDATE_DOWNLOADING.format(version=update.version, percent=0))
         Background(self, lambda: self.updater.download(update, progress=self.update_progress.report),
                    self.update_downloaded)
@@ -213,12 +243,14 @@ class MainWindow(QMainWindow):
     def update_downloaded(self, installer, error) -> None:
         if error is not None:
             self.updating = False
+            self.show_update_button()
             self.start_view.update_banner.show_message("danger", f"Could not update: {error}", "Try again")
             return
         try:
             self.updater.start_install(installer)
         except Exception as error:
             self.updating = False
+            self.show_update_button()
             self.start_view.update_banner.show_message("danger", f"Could not start the installer: {error}",
                                                        "Try again")
             return

@@ -120,19 +120,22 @@ Design: [docs/ui-design.md](docs/ui-design.md).
    - **What do I answer?** asks now, **What to ask next?** asks for the one question to ask now (an open
      agenda question if one fits), **Strong model** asks the strong model once, **Not for me** clears the
      alert and notes a false alarm. The **Passive / Active** pill in the top bar switches the mode.
-   - **Updates** (installed app): at start the app asks GitHub for the latest release. When there is a newer one,
-     the start screen shows "Version X is available" with **Update**: it downloads the installer, checks its
-     SHA-256 against the release, installs it quietly, closes and starts again (settings and the key are kept;
-     on macOS it opens the new disk image to drag the app over the old one). `check_updates` turns the check off;
-     `update_url` can point to another manifest of the same shape as a GitHub release.
+   - **Updates** (installed app): the app asks GitHub for the latest release at start and every 2 hours while it
+     runs. When there is a newer one, the start screen shows "New version X is ready to install" with **Update
+     now**, and an **Update to X** button at the top that stays when you close the banner. Either one downloads
+     the installer, checks its SHA-256 against the release, installs it quietly, closes and starts again
+     (settings and the key are kept; on macOS it opens the new disk image to drag the app over the old one). A
+     closed banner comes back only for a newer version. `check_updates` turns the check off; `update_url` can
+     point to another manifest of the same shape as a GitHub release.
    - **Voices**: each line of the other side gets a voice label ("Voice 1", "Voice 2", ...) from a small voice
      model that runs on your computer (no extra service, no cost). Click a label to name the person; give two labels
      the same name to join them. The names go into the transcript and to the assistant, so it sees who asks whom.
      When your microphone picks up the call from the speakers, those lines are recognized by their voice and not
      shown as yours.
-   - **Transcript** is a chat: the others on the left, you on the right. While someone speaks, their words appear
-     right away in a muted bubble ending with "…" (live text); when the phrase ends, the exact line replaces it,
-     and only that line goes to the assistant.
+   - **Transcript** is a chat: the others on the left, you on the right. While the other side speaks, their words
+     appear right away in a muted bubble ending with "…" (live text); when the phrase ends, the exact line replaces
+     it, and only that line goes to the assistant. Your own lines appear when they are final: you know what you
+     said, and live text from a microphone that hears the speakers would show their words twice.
    - **Finish meeting** asks first. When nobody has spoken for 1.5 minutes (counted from the first voice), a banner
      counts the last 15 seconds down with **Keep listening**, then the meeting finishes by itself and writes the
      summary (`auto_finish_silence_s` in the settings; 0 turns it off).
