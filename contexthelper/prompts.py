@@ -9,8 +9,8 @@ REASONS = {
     "pause": "the other side paused",
     "question": "a question was asked",
     "monologue": "a long monologue is still going on",
-    "hotkey": 'the owner pressed "what do I answer": give the best line for this moment, even if the question '
-              "came earlier",
+    "hotkey": 'the owner pressed "what do I answer": they want a line now, so SAY is never "-": give the best '
+              "line for this moment, even if the question came earlier or seemed to be for someone else",
     "next": 'the owner pressed "what should I ask next": SAY is the one question the owner should ask now to move the '
             "call forward: an open question from the owner's list if one fits, otherwise the most useful follow-up on "
             "what was just said; WHY says what it clears up",

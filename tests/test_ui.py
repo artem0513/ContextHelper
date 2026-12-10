@@ -114,8 +114,30 @@ def test_hint_is_the_hero_with_why_and_source(tmp_path):
     assert live.hero.source.text() == "From the code"
     live.handle(event(meeting, "hint", **{**HINT, "source": "general", "reason": "hard"}))
     assert live.hero.source.text() == "General knowledge" and not live.hero.reason.isHidden()
-    live.handle(event(meeting, "hint", **{**HINT, "say": "", "why": "small talk", "source": "none"}))
-    assert live.hero.line.text == NOTHING and live.hero.source_box.isHidden() and live.hero.why.full_text == "small talk"
+    live.handle(event(meeting, "turn_started", chars=100, reason="question"))
+    live.handle(event(meeting, "hint", **{**HINT, "id": 5, "say": "", "why": "for Maria", "source": "none"}))
+    assert not live.busy and live.hero.stripe.isHidden() and live.hint_id == 1
+    assert live.hero.line.text == HINT["say"] and live.hero.why.full_text == HINT["why"]
+    assert live.hero.source.text() == "General knowledge"
+    for reason in ("hotkey", "next", "manual", "hard"):
+        live.handle(event(meeting, "hint", **{**HINT, "id": 6, "say": "", "why": "small talk", "source": "none",
+                                              "reason": reason}))
+        assert live.hero.line.text == NOTHING and live.hero.source_box.isHidden()
+        assert live.hero.why.full_text == "small talk" and live.hint_id == 6
+
+
+def test_a_line_that_is_not_for_me_shows_nothing_and_keeps_the_screen_as_it_was(tmp_path):
+    meeting = make_meeting(tmp_path)
+    live = LiveView(meeting)
+    live.handle(event(meeting, "hint", **{**HINT, "say": "", "why": "Felipe asked Maria"}))
+    assert live.hero.line.text == "Not listening. Notes and screenshots still work." and live.hint_id is None
+    assert live.hero.why.full_text == "" and live.hero.footer.isHidden()
+    live.alert(ASKED, "Artem")
+    live.acknowledge()
+    live.handle(event(meeting, "hint", **{**HINT, "id": 2, "say": ""}))
+    assert live.state == ASKED
+    live.handle(event(meeting, "hint", **{**HINT, "id": 3}))
+    assert live.state == NORMAL and live.hero.line.text == HINT["say"]
 
 
 def test_streaming_shows_thinking_and_the_line_as_it_comes(tmp_path):
@@ -1267,6 +1289,8 @@ def test_the_agenda_turn_shows_progress_and_the_mini_shows_the_ask_line(tmp_path
     window.on_event(event(meeting, "hint", **HINT))
     assert window.mini.say.text() == "SAY" and window.mini.line.text == HINT["say"]
     window.on_event(event(meeting, "hint", **{**HINT, "id": 2, "say": ""}))
+    assert window.mini.say.text() == "SAY" and window.mini.line.text == HINT["say"]
+    window.on_event(event(meeting, "hint", **{**HINT, "id": 3, "say": "", "reason": "hotkey"}))
     assert window.mini.say.text() == "ASK"
     window.mini.close()
     meeting.discard()

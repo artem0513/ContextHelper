@@ -56,7 +56,9 @@ Claude Code CLI **2.1.329**, Windows 11. Tested on a throwaway git repo and a th
   session with the app's own prompts. Before the change: 10 of 14 group situations right (it commented on a talk,
   on the others' discussion, on a reply the owner waited for, and answered "Does that make sense?"). With the
   owner's names in the rules, the group-call rule and the group note in the turn: 18 of 18 right, and the
-  one-to-one calls still get comments and answers.
+  one-to-one calls still get comments and answers. With "what do I answer" pressed in each of the 9 situations
+  where it stays quiet, it gave a line every time (naming who was really asked when that was someone else):
+  27 of 27 right (2026-12-10).
 - Speech recognition after a phrase ends (three 3–4 s English clips streamed in real time): the batch
   `gpt-transcribe` text came 0.9–1.5 s later, the live `gpt-live-transcribe` final text about 0.7 s later, with the
   same words. The phrase itself closes 0.6 s after the voice stops. Starting the answer from the live text would

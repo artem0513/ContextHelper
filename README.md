@@ -108,7 +108,9 @@ Design: [docs/ui-design.md](docs/ui-design.md).
    - **Group calls**: the assistant knows your names (`my_names` in the settings) and, from the voice labels, how
      many people are on the other side. With two or more it stays quiet unless you are called by name, someone
      replies to what you just said, or you ask it; it does not answer questions the others put to each other,
-     comment on their discussion or a talk, or answer a presenter's "Does that make sense?". A pause in the
+     comment on their discussion or a talk, or answer a presenter's "Does that make sense?". When it decides a
+     line is not for you, nothing changes on screen; if it got that wrong, **What do I answer?** (or its hotkey)
+     always gives a line. A pause in the
      others' talk gets a turn only within a minute after you spoke or were named, so nothing waits behind turns
      about other people's talk.
    - **Fast** (the pill in the top bar, also on the start screen): for a quick run of questions, such as an

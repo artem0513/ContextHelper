@@ -52,7 +52,10 @@ References: live-suggestion overlays (Cluely, Final Round AI) for the floating p
     source chip: "From the decision log", "From the code" or "General knowledge";
   - states: idle ("Listening… I'll suggest what to say as the call goes"), thinking (a subtle progress bar and
     "Thinking…" with the streamed text), attention (amber border), asked (red border, a short pulse and a
-    banner "You are being asked — <topic>" above the card), error (an inline banner with one action).
+    banner "You are being asked — <topic>" above the card), error (an inline banner with one action);
+  - an answer "nothing to say" (SAY "-") to a turn the owner did not ask for changes nothing on screen: the last
+    line stays, and the alert stays until acknowledged. Only when the owner asked (What do I answer?, What to ask
+    next?, Strong model, a note) does it show "Nothing to say right now." with the reason.
 - Action row: **What do I answer?** (tonal primary, shows the hotkey), **What to ask next?**, **Strong model**,
   **Not for me**. When the row does not fit the window, the last three show only their icons (tooltips name them).
 - **Translate** toggle and a language pill right after it (in the top bar, next to the Passive/Active pill): the
@@ -106,7 +109,7 @@ References: live-suggestion overlays (Cluely, Final Round AI) for the floating p
 ### 4. Mini prompter
 - Frameless, always on top, about 440 × 130, rounded, slightly translucent, draggable; remembers its position.
 - Shows the state dot, the SAY line (18 px semibold, up to three lines) and the source chip. When there is no SAY
-  line (none yet, or the last answer was "nothing to say") and no answer is being written, it shows the agenda's
+  line (none yet, or the owner asked and the answer was "nothing to say") and no answer is being written, it shows the agenda's
   line to ask with an "ASK" label instead. Red border when you are asked. Click opens the main window; the × closes the mini window, and so does Esc while the mini window
   has focus.
 

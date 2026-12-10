@@ -236,7 +236,9 @@ WHY: <one short sentence>
 SOURCE: log | code | none          (a fork)
 SOURCE: general                    (a general meeting)
 ```
-`SAY: -` means nothing to say; that is a normal answer. In every mode the rules ask for a SAY line a calm
+`SAY: -` means nothing to say; that is a normal answer. The window shows nothing for it unless the owner asked
+for the answer (What do I answer?, What to ask next?, Strong model, a note); "what do I answer" itself is told that
+SAY is never "-", even when the question seemed to be for someone else. In every mode the rules ask for a SAY line a calm
 colleague would say out loud: one or two short sentences (about 25 words at most), the main point first, plain
 everyday words, active voice, one idea per sentence; no filler openers, no "it is not X, it is Y" contrasts, no
 lists, no decorative dashes, no stacked hedges, no jargon the others did not use; numbers and names exact.

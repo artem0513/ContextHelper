@@ -253,3 +253,10 @@ def test_fast_answers_ask_for_a_short_answer_to_the_question_only():
     assert prompts.FAST_ANSWER in prompts.activated("[them] a", "", fast=True)
     assert prompts.FAST_ANSWER in prompts.activated("[them] a", "", request="hotkey", fast=True)
     assert prompts.FAST_ANSWER not in prompts.activated("[them] a", "", request="hotkey")
+
+
+def test_what_do_i_answer_always_asks_for_a_line_even_for_a_question_to_someone_else():
+    for text in (prompts.turn("[them] Maria, can you check?", "hotkey", group=3),
+                 prompts.activated("[them] Maria, can you check?", "", request="hotkey")):
+        assert 'SAY is never "-"' in text and "seemed to be for someone else" in text
+    assert 'SAY is never "-"' not in prompts.turn("[them] Maria, can you check?", "question", group=3)

@@ -7,7 +7,7 @@ from PySide6.QtWidgets import (QDialog, QFrame, QHBoxLayout, QInputDialog, QMenu
 
 from contexthelper.events import Event
 from contexthelper.meeting import Meeting
-from contexthelper.prompts import GENERAL_SOURCE, TRANSLATION_LANGUAGES, parse_hint
+from contexthelper.prompts import GENERAL_SOURCE, REQUESTS, TRANSLATION_LANGUAGES, parse_hint
 from contexthelper.transcript import THEM
 from contexthelper.translation import mostly_latin
 from contexthelper.triggers import ACTIVE, ASKED, ATTENTION, PASSIVE
@@ -47,6 +47,7 @@ IDLE_LISTENING = "Listening… I'll suggest what to say as the call goes."
 IDLE_QUIET = "Not listening. Notes and screenshots still work."
 IDLE_PREPARING = "Getting ready… I'll suggest what to say as the call goes."
 NOTHING = "Nothing to say right now."
+ASKED_FOR = (*REQUESTS, "manual", "hard")  # turns the owner asked for: an empty answer to one of them is shown
 ASKED_TITLE = "You are being asked"
 ERROR_PREFIXES = {"agent": "The assistant had a problem", "audio": "Audio problem", "translation": "Translation failed",
                   "prepare": "Could not prepare the brief", "finish": "Could not finish", "image": "Image",
@@ -771,6 +772,9 @@ class LiveView(QWidget):
         self.update_hero()
 
     def show_hint(self, data: dict) -> None:
+        if not (data.get("say") or "").strip() and data.get("reason") not in ASKED_FOR:
+            self.end_turn()  # nothing for the owner on a turn they did not ask for: the screen stays as it was
+            return
         self.say = (data.get("say") or "").strip()
         self.why = (data.get("why") or "").strip()
         self.source = data.get("source") or ""
