@@ -154,7 +154,9 @@ Updates (`contexthelper/updates.py`, only in the installed app): at start the wi
 `tag_name` is newer than `VERSION`, not a draft or prerelease, with this platform's installer among its assets and
 a `sha256:` digest, shows a banner on the start screen ("New version X is ready to install", a filled **Update
 now** button) and an **Update to X** button in its header that stays after the banner is closed. The check runs at
-start and every 2 hours (`UPDATE_CHECK_MS`) while the app runs, never during a download; a closed banner comes back
+start, every hour (`UPDATE_CHECK_MS`) while the app runs, and on the way back to the start screen (after a meeting or
+from History) when the last check is at least 10 minutes old (`UPDATE_RECHECK_S`); never during a download. A
+closed banner comes back
 only for a newer version. **Update** downloads the installer to a temporary folder,
 checks the size and the SHA-256 (a mismatch deletes the file and runs nothing), starts it with
 `/SILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /RELAUNCH=1` and quits; the installer replaces the files

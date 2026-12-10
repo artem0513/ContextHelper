@@ -120,8 +120,8 @@ Design: [docs/ui-design.md](docs/ui-design.md).
    - **What do I answer?** asks now, **What to ask next?** asks for the one question to ask now (an open
      agenda question if one fits), **Strong model** asks the strong model once, **Not for me** clears the
      alert and notes a false alarm. The **Passive / Active** pill in the top bar switches the mode.
-   - **Updates** (installed app): the app asks GitHub for the latest release at start and every 2 hours while it
-     runs. When there is a newer one, the start screen shows "New version X is ready to install" with **Update
+   - **Updates** (installed app): the app asks GitHub for the latest release at start, every hour while it runs,
+     and when you come back to the start screen if the last check is 10 minutes old or more. When there is a newer one, the start screen shows "New version X is ready to install" with **Update
      now**, and an **Update to X** button at the top that stays when you close the banner. Either one downloads
      the installer, checks its SHA-256 against the release, installs it quietly, closes and starts again
      (settings and the key are kept; on macOS it opens the new disk image to drag the app over the old one). A

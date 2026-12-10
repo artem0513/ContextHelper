@@ -1735,7 +1735,7 @@ def test_a_running_app_checks_again_and_a_closed_offer_comes_back_only_for_a_new
     window = MainWindow(config(tmp_path), EventBus(), FakeEngine(), ScriptedRecognizer(), None, updater=updater)
     banner, header = window.start_view.update_banner, window.start_view.update_button
     assert window.update_timer.isActive() and window.update_timer.interval() == window_module.UPDATE_CHECK_MS
-    assert window_module.UPDATE_CHECK_MS == 2 * 60 * 60 * 1000
+    assert window_module.UPDATE_CHECK_MS == 60 * 60 * 1000
     pump(lambda: False, 0.2)
     assert banner.isHidden() and header.isHidden()
     updater.update = an_update()
@@ -1930,3 +1930,26 @@ def test_no_offer_in_a_general_meeting_or_with_an_agenda_and_none_while_locked(t
     live.set_controls(True)
     assert live.suggest_button.isEnabled()
     meeting.discard()
+
+
+def test_back_on_the_start_screen_the_app_checks_again_unless_it_just_did(tmp_path, monkeypatch):
+    updater = FakeUpdater(None)
+    checks = []
+    original = updater.check
+    updater.check = lambda: checks.append(True) or original()
+    clock = [1000.0]
+    monkeypatch.setattr(window_module, "monotonic", lambda: clock[0])
+    window = MainWindow(config(tmp_path), EventBus(), FakeEngine(), ScriptedRecognizer(), None, updater=updater)
+    assert pump(lambda: checks == [True])
+    window.show_history()
+    window.history_view.back_button.click()
+    pump(lambda: False, 0.2)
+    assert checks == [True]
+    clock[0] += window_module.UPDATE_RECHECK_S
+    updater.update = an_update()
+    window.show_history()
+    window.history_view.back_button.click()
+    assert pump(lambda: len(checks) == 2 and not window.start_view.update_banner.isHidden())
+    clock[0] += window_module.UPDATE_RECHECK_S
+    window.new_meeting()
+    assert pump(lambda: len(checks) == 3)

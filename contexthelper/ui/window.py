@@ -1,5 +1,6 @@
 import logging
 import sys
+from time import monotonic
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Callable
@@ -53,7 +54,8 @@ NO_MEETING = "No meeting is running"
 UPDATE_READY = "New version {version} is ready to install."
 UPDATE_ACTION = "Update now"
 UPDATE_BUTTON = "Update to {version}"
-UPDATE_CHECK_MS = 2 * 60 * 60 * 1000  # a running app checks again every 2 hours; GitHub allows 60 checks an hour
+UPDATE_CHECK_MS = 60 * 60 * 1000  # a running app checks again every hour; GitHub allows 60 checks an hour
+UPDATE_RECHECK_S = 10 * 60  # back on the start screen, it checks again when the last check is this old
 UPDATE_AFTER_MEETING = "Finish the meeting first, then update."
 UPDATE_DOWNLOADING = "Downloading version {version}… {percent}%"
 UPDATE_INSTALLING = "Installing version {version}. ContextHelper closes and starts again by itself."
@@ -189,6 +191,7 @@ class MainWindow(QMainWindow):
         self.start_view.update_banner.link_clicked.connect(self.show_notes)
         self.start_view.update_button.clicked.connect(lambda checked=False: self.update_now())
         self.dismissed_update = ""
+        self.update_checked_at: float | None = None
         self.update_timer = QTimer(self)
         self.update_timer.setInterval(UPDATE_CHECK_MS)
         self.update_timer.timeout.connect(self.check_for_update)
@@ -198,7 +201,14 @@ class MainWindow(QMainWindow):
 
     def check_for_update(self) -> None:
         if self.updater is not None and self.settings.check_updates and not self.updating:
+            self.update_checked_at = monotonic()
             Background(self, self.updater.check, self.update_checked)
+
+    def check_again_soon(self) -> None:
+        """Back on the start screen, where the offer shows: check again unless the last check was just now."""
+        last = self.update_checked_at
+        if last is None or monotonic() - last >= UPDATE_RECHECK_S:
+            self.check_for_update()
 
     def update_checked(self, update, error) -> None:
         if error is not None:
@@ -553,6 +563,7 @@ class MainWindow(QMainWindow):
         self.summary_meeting = None
         self.stack.setCurrentWidget(self.start_view)
         self.start_view.tree.setFocus()
+        self.check_again_soon()
 
     def current_meeting(self) -> Meeting | None:
         return self.meeting or self.summary_meeting
@@ -604,6 +615,7 @@ class MainWindow(QMainWindow):
     def back_to_start(self) -> None:
         self.stack.setCurrentWidget(self.start_view)
         self.start_view.tree.setFocus()
+        self.check_again_soon()
 
     def open_folder(self) -> None:
         meeting = self.current_meeting()
