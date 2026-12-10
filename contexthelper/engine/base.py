@@ -72,6 +72,7 @@ class AgentSession(Protocol):
 
 class AgentEngine(Protocol):
     name: str
+    label: str  # how the start screen names it when there is a choice
 
     def list_sessions(self, include_headless: bool = False) -> list[SessionInfo]: ...
 

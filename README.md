@@ -1,8 +1,8 @@
 # ContextHelper
 
 A desktop prompter for live calls (Windows 11 and macOS 14+, Python). It listens to a meeting and shows a
-ready line to say. The line comes from a **read-only fork of your own Claude Code working session**, so it
-can check its answer against the code.
+ready line to say. The line comes from a **read-only fork of your own Claude Code or Codex working session**,
+so it can check its answer against the code.
 
 ## Status
 - Step 1, fact check of the Claude Code CLI: [docs/verified-facts.md](docs/verified-facts.md)
@@ -52,9 +52,10 @@ On the first start a setup window opens before the main window. It asks for thre
 1. The OpenAI key. It is used only for speech recognition (`gpt-transcribe`). **Check** asks OpenAI if it
    accepts the key. The key is saved to `~/.contexthelper/secrets.env`. You can go on without a key: then
    the call is not heard and the window says why.
-2. The assistant: Claude Code (Codex comes later). It uses your own Claude subscription, not an API key. The
-   window checks that the `claude` CLI is installed and signed in, and links to the install guide if it is
-   not.
+2. The assistant: Claude Code or Codex. Each uses your own subscription (Claude, or ChatGPT for Codex), not an
+   API key. The window checks that the CLI is installed and signed in with the subscription, and links to the
+   install guide if it is not. Codex is found on the PATH, or inside the Codex app (also the one from the
+   Microsoft Store).
 3. Your names, as people say them on calls (for example `Alex, Алекс, Саша`). The "you are being asked"
    alert uses them.
 
@@ -80,6 +81,28 @@ Design: [docs/ui-design.md](docs/ui-design.md).
      meeting starts on such a session, the app takes the newest copy first. The assistant knows that
      conversation (decisions, diffs and code it showed) but cannot read the code, which stays on the other
      computer. The file holds the whole conversation, so copy or share it only where you are allowed to.
+   - **Claude | Codex** (only when both are installed): which assistant forks the session. The list shows that
+     assistant's sessions; the choice is the same as the assistant in Settings and is kept for the next start.
+     With Codex:
+     - The list is the Codex app's own thread list (threads you started in the app or in `codex`).
+     - Each answer is one `codex exec` run, so it takes about 5–7 s, and about 20 s when it reads files; the
+       first fork of a meeting can take longer. Claude streams its answer and is faster.
+     - The fork is read-only: your Codex config, MCP servers, plugins, connectors, browser, computer use,
+       image generation, subagents and web search are off; it writes nothing and has no network. On Windows
+       its commands run as Codex's own sandbox users, so they read the project and folders every user may
+       read, not your home folder. The places with keys are blocked (the Claude fork's list: `~/.ssh`,
+       `~/.codex`, `~/.claude` and the like), and so are `.env`, key and certificate files in the project and
+       in the folder it sits in, so in the projects next to it too. Unlike the Claude fork, a `.env` further
+       away in a folder every user may read (for example another project elsewhere on `D:`) is not blocked:
+       Codex cannot apply such patterns to a whole drive, and scanning the home folder made each answer
+       14–24 s slower.
+     - A general meeting, translation and the agenda checks get no tool at all: what people say in the call
+       cannot make them read a file.
+     - After its first answer the app checks the policy Codex recorded for it. If it is not as asked, the
+       answer is not shown and Codex is not run again until the app restarts.
+     - Codex cannot be shown screenshots here: a screenshot is mentioned in the text, and the answer says it
+       was not seen.
+     - The meeting's threads are archived when the meeting ends, so they stay out of your Codex thread list.
    - **General**: no working session. The assistant answers from general knowledge and cannot read your code
      (source `general`). There is no brief.
 
@@ -234,6 +257,8 @@ window writes the OpenAI key there and keeps the other lines. Nothing is stored 
 | `OPENAI_API_KEY` | speech recognition (`gpt-transcribe`), and live text while people speak (`gpt-live-transcribe`; `"live_text": false` in the settings turns it off) |
 
 Claude runs only through the Claude Code CLI on the personal subscription; there is no Anthropic API key.
+Codex runs only through the Codex CLI signed in with ChatGPT: the app removes `OPENAI_API_KEY` (and the other
+OpenAI API variables) from what Codex sees, so the speech key is never billed for answers.
 
 ## License
 MIT, see [LICENSE](LICENSE). The installers also contain third-party components under their own licenses:

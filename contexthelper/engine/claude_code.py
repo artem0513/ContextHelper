@@ -25,7 +25,7 @@ STREAM_JSON = ["--input-format", "stream-json", "--output-format", "stream-json"
 FORK_TOOLS = ("Read", "Grep", "Glob", "Bash")
 FORK_PERMISSION_MODE = "dontAsk"  # anything not allowed is refused without asking
 # Places with keys, tokens and passwords that the read-only fork must never read, even when someone in the call asks.
-SECRET_PATHS = ("~/.contexthelper/**", "~/.ssh/**", "~/.claude/**", "~/.aws/**", "~/.azure/**", "~/.gnupg/**",
+SECRET_PATHS = ("~/.contexthelper/**", "~/.ssh/**", "~/.claude/**", "~/.codex/**", "~/.aws/**", "~/.azure/**", "~/.gnupg/**",
                 "~/.kube/**", "~/.docker/**", "~/.config/gh/**", "~/.config/gcloud/**",
                 "~/AppData/Roaming/GitHub CLI/**", "~/AppData/Roaming/gcloud/**", "~/.git-credentials", "~/.netrc",
                 "~/.npmrc", "~/.pypirc", "~/.nuget/**", "~/AppData/Roaming/NuGet/**", "~/.m2/settings*.xml",
@@ -250,6 +250,7 @@ def copy_lines(source: Path, target: Path, mtime_ns: int) -> bool:
 
 class ClaudeCodeEngine:
     name = "claude"
+    label = "Claude"
 
     def __init__(self, models: dict[str, str] | None = None, executable: str | None = None,
                  projects_dir: Path | None = None, forks_file: Path | None = None,
@@ -469,6 +470,7 @@ class ClaudeCodeSession:
         self.neutral = None
         self.tools = FORK_TOOLS if source_id else ()
         self.started = False  # its init event was seen and checked
+        self.children: list[ClaudeCodeSession] = []  # one-off questions still running: they end with this session
         if source_id:
             if not fork:
                 self.id = source_id
@@ -612,15 +614,19 @@ class ClaudeCodeSession:
         else:
             source = self.id if self.turns else self.source_id
             child = ClaudeCodeSession(self.engine, source, self.project_dir, role, persist=False)
+        self.children.append(child)
         try:
             yield from child.send(text, images)
         finally:
+            self.children.remove(child)
             child.close()
 
     def end_process(self) -> None:
         stop_tree(self.process)
 
     def close(self) -> None:
+        for child in list(self.children):
+            child.end_process()
         try:
             self.process.stdin.close()
         except (OSError, ValueError):

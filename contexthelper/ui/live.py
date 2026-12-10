@@ -409,7 +409,8 @@ class LiveView(QWidget):
         self.ask = KeyButton("What do I answer?", "tonal", "message-circle-question", self.keys.get("ask_now", ""),
                              self.tip("Ask the assistant for a line now", "ask_now"))
         self.ask.clicked.connect(lambda checked=False: self.run("ask_now"))
-        model = self.meeting.settings.models(self.meeting.engine.name).get("hard", "")
+        models = getattr(self.meeting.engine, "models", None) or self.meeting.settings.models(self.meeting.engine.name)
+        model = models.get("hard", "")
         hard_tip = f"One careful answer from the strong model ({model})" if model else \
             "One careful answer from the strong model"
         self.hard = button(ACTION_LABELS["hard"], "secondary", "sparkles", self.tip(hard_tip, "ask_hard"))

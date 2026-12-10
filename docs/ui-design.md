@@ -25,7 +25,9 @@ References: live-suggestion overlays (Cluely, Final Round AI) for the floating p
   comes. The link (only when the release has notes) opens "What's new in X": the notes as Markdown, **Close** and
   **Update now**. Tooltips stay short ("Download and install version X"); the notes are never a tooltip.
 - "What is this meeting about?" as a segmented control: **My work** (fork a working session) or
-  **General** (no session: the assistant answers from general knowledge and cannot see code).
+  **General** (no session: the assistant answers from general knowledge and cannot see code). Before it, only
+  when more than one assistant is installed, a second segmented control names them (**Claude | Codex**); the
+  list and the meeting use the chosen one, and the choice is saved as the assistant in Settings.
 - My work: a search field and the session list grouped by project (project rows bold with a count; session
   rows with the title, a muted project chip and a friendly time; the selected row has an accent tint and an
   accent bar on the left). "Show headless sessions" stays as a small option under the list. Sessions from another

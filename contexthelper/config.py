@@ -17,7 +17,8 @@ def default_names() -> list[str]:
 
 
 def default_roles() -> dict[str, dict[str, str]]:
-    return {"claude": {"review": "opus", "normal": "sonnet", "filter": "haiku", "hard": "opus"}}
+    # Codex: empty, so each role uses the model chosen in the owner's Codex config
+    return {"claude": {"review": "opus", "normal": "sonnet", "filter": "haiku", "hard": "opus"}, "codex": {}}
 
 
 def default_import_folders() -> list[str]:

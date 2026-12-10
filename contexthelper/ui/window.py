@@ -112,7 +112,7 @@ class MainWindow(QMainWindow):
     def __init__(self, settings: Settings, bus: EventBus, engine: AgentEngine, recognizer: Recognizer | None,
                  recognizer_error: str | None = None,
                  open_settings: Callable[[QWidget], tuple[Recognizer | None, str | None] | None] | None = None,
-                 updater=None):
+                 updater=None, engines: dict | None = None):
         super().__init__()
         self.updater = updater
         self.updating = False
@@ -122,7 +122,6 @@ class MainWindow(QMainWindow):
         theme.ensure()
         self.settings = settings
         self.bus = bus
-        self.engine = engine
         self.open_settings = open_settings
         self.recognizer: Recognizer | None = None
         self.problem = ""
@@ -138,7 +137,7 @@ class MainWindow(QMainWindow):
         self.setWindowIcon(app_icon())
         self.resize(*WINDOW_SIZE)
 
-        self.start_view = StartView(settings, engine)
+        self.start_view = StartView(settings, engine, engines=engines)
         self.start_view.begin.connect(self.begin)
         self.start_view.begin_general.connect(lambda: self.begin(False, general=True))
         self.start_view.settings_clicked.connect(self.edit_settings)
@@ -327,6 +326,11 @@ class MainWindow(QMainWindow):
             return
         self.start_view.update_banner.show_message("info", UPDATE_INSTALLING.format(version=self.pending_update.version))
         QTimer.singleShot(UPDATE_QUIT_MS, QApplication.quit)
+
+    @property
+    def engine(self) -> AgentEngine:
+        """The assistant chosen on the start screen."""
+        return self.start_view.engine
 
     @property
     def meeting(self) -> Meeting | None:

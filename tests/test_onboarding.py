@@ -20,7 +20,7 @@ from contexthelper import secrets
 from contexthelper.config import Settings
 from contexthelper.engine import checks
 from contexthelper.engine.checks import (CLAUDE_INSTALL_URL, CLAUDE_MISSING, CLAUDE_SIGN_IN, CLAUDE_SIGNED_OUT,
-                                         Availability, EngineChoice, check_claude)
+                                         Availability, EngineChoice, check_claude, check_codex)
 from contexthelper.events import EventBus
 from contexthelper.stt import openai_api
 from contexthelper.ui.onboarding import CHECKING, OnboardingWizard, parse_names
@@ -340,10 +340,10 @@ def test_claude_check_runs_the_cli_with_the_subscription_environment(monkeypatch
     assert seen["timeout"] == checks.CHECK_TIMEOUT_S and seen["stdin"] == subprocess.DEVNULL
 
 
-def test_the_registry_offers_claude_now_and_codex_later():
+def test_the_registry_offers_claude_and_codex():
     assert [(choice.name, choice.label) for choice in app_module.ENGINE_CHOICES] == [("claude", "Claude Code"),
                                                                                       ("codex", "Codex")]
-    assert app_module.ENGINE_CHOICES[0].check is check_claude and app_module.ENGINE_CHOICES[1].check is None
+    assert app_module.ENGINE_CHOICES[0].check is check_claude and app_module.ENGINE_CHOICES[1].check is check_codex
     assert set(app_module.ENGINES) == {choice.name for choice in app_module.ENGINE_CHOICES if choice.check}
 
 
@@ -380,9 +380,9 @@ def run_main(monkeypatch, path, accept=True):
     built = {"setup": []}
 
     class FakeWindow:
-        def __init__(self, settings, bus, engine, recognizer, problem, open_settings=None, updater=None):
+        def __init__(self, settings, bus, engine, recognizer, problem, open_settings=None, updater=None, engines=None):
             built.update(settings=settings, engine=engine, recognizer=recognizer, problem=problem,
-                         open_settings=open_settings)
+                         open_settings=open_settings, engines=engines)
 
         def show(self):
             built["shown"] = True
@@ -485,3 +485,14 @@ def test_the_app_log_is_set_up_once_and_lines_are_not_written_twice(tmp_path):
     assert text.count("one line") == 1
     assert sum(getattr(handler, "baseFilename", "") == str((tmp_path / "logs" / "contexthelper.log").absolute())
                for handler in logging.getLogger().handlers) == 1
+
+
+def test_only_assistants_found_on_this_computer_are_offered_and_the_chosen_one_always(tmp_path, monkeypatch):
+    settings = Settings(path=tmp_path / "settings.json")
+    monkeypatch.setattr("contexthelper.engine.codex.CODEX_HOME", tmp_path / "codex")  # not the owner's config
+    monkeypatch.setattr(app_module, "FINDERS", {"claude": lambda: None, "codex": lambda: "codex.exe"})
+    built = app_module.build_engines(settings, "claude")
+    assert sorted(built) == ["claude", "codex"] and built["claude"].import_from
+    assert built["codex"].home == tmp_path / "codex"
+    monkeypatch.setattr(app_module, "FINDERS", {"claude": lambda: "claude.exe", "codex": lambda: None})
+    assert sorted(app_module.build_engines(settings, "claude")) == ["claude"]

@@ -78,7 +78,7 @@ Claude Code CLI **2.1.329**, Windows 11. Tested on a throwaway git repo and a th
 - **Concurrent turns on the subscription**: not tested (costs limits; the tool runs one turn per meeting anyway).
 - **API-key fallback**: dropped by the owner (2026-12-05): subscription only.
 - **Thinking blocks Opus → Sonnet**: only Haiku → Sonnet was tested.
-- **Codex CLI**: not installed on this machine; all Codex questions are open (resume/fork, `codex exec` streaming, sandbox read-only, usage).
+- **Codex CLI**: answered on 2026-12-10, see "Codex CLI" below.
 - Whether the fork shows up in the desktop app's session list: the file is in the same project folder; not checked in the app UI.
 
 ## Recommended fork command
@@ -172,3 +172,56 @@ roles mapped to `haiku`) with a general meeting: one typed note, then two Englis
 | Session file | no `<session_id>.jsonl` anywhere under `~/.claude/projects` | glob by the init session ids |
 | Side effect | the CLI still creates `~/.claude/projects/<slug of the temp folder>/` with an empty `memory/` folder, one per process; `oneshot` already does the same (`contexthelper-oneshot-*`) | listed the folder before and after |
 | Answer | a Russian note got a Russian SAY of 17 words, `SOURCE: general`, about 6 s after the note | live turn |
+
+## Codex CLI (2026-12-10, codex-cli 0.174.0-alpha, the Codex app from the Microsoft Store, Windows 11)
+- The CLI ships inside the app package (`<package>\app\resources\codex.exe`); `C:\Program Files\WindowsApps` cannot
+  be listed, and the registry key `HKCU\Software\Classes\Local Settings\...\AppModel\Repository\Packages\OpenAI.Codex_*`
+  names the package folder (`PackageRootFolder`). `codex login status` prints "Logged in using ChatGPT".
+- `codex exec --json` prints `thread.started {thread_id}`, `turn.started`, `item.started`/`item.completed` (types
+  `agent_message`, `command_execution`, `error` for config warnings) and `turn.completed {usage}` or `turn.failed`.
+  There are no text deltas: each message comes whole. A turn often has a first message saying what it will do,
+  then commands, then the answer as the last message.
+- `exec fork <id> -` makes a new thread with the history (it remembered a codeword); `exec resume <id> -`
+  continues it. Exec options (`-s`, `-c`, `--json`) go before `fork`/`resume`. Forking a thread whose session
+  file Codex compressed (`.jsonl.zst`) works.
+- Timing with `gpt-6.2-sol`, effort low: about 3.3–3.5 s until `thread.started` (process and sandbox), 5–7 s for
+  a short answer, about 20 s when it reads files; the first run after the permission profile changes took 22–76 s.
+  Effort low and medium took the same time for a short question.
+- After `turn.completed` the CLI once stayed alive for about two minutes; the answer is complete by then.
+- `-s read-only` alone blocks writes but lets commands read `.env` and `~/.codex/config.toml`, and loads the
+  owner's plugins (a plugin skill was read). With `--ignore-user-config`, `--ignore-rules`, the `--disable` list,
+  `approval_policy="never"`, `web_search="disabled"` and a permission profile (`:root` read, home secrets and
+  workspace secret globs deny, `network={enabled=false}`): `.env` and `~/.codex/config.toml` were refused by the
+  policy, a write was refused, `curl` to the internet failed. The elevated Windows sandbox refuses a profile
+  without `:root` read ("requires effective `:root` read access"). Deny globs must sit under
+  `":workspace_roots"`. The tools left: shell commands (sandboxed), `apply_patch` (refused read-only), view
+  image, subagent tools, MCP resource reads (no servers configured), clock.
+- Each turn's `turn_context` in the session file records `approval_policy`, `sandbox_policy`,
+  `active_permission_profile` and `permission_profile` (network, filesystem entries).
+- `-i <FILE>...` is variadic (it swallowed `resume <id> -`); `--image=<file>` attaches, but the model never saw
+  the image (new thread or resumed, hardened or not), and `view_image` with an absolute path outside the folder
+  was resolved against the working folder. Screenshots are therefore described in text for Codex.
+- `codex archive <id>` hides a thread; `exec resume` of an archived thread fails until `codex unarchive <id>`.
+- The thread list the app shows is `~/.codex/state_5.sqlite`, table `threads` (`id`, `cwd` with a `\\?\` prefix,
+  `name`, `title`, `first_user_message`, `updated_at` in seconds, `source`: `vscode` for the app, `exec` for
+  scripts, JSON for subagents; `archived`). Most of the owner's session files were compressed, so the files alone
+  listed 4 of 26 threads.
+- Review fixes, measured the same day:
+  - With `shell_tool`, `unified_exec`, `code_mode_host` and `view_image` off, a request to print a file got "NO
+    TOOLS" ("code-mode host is disabled"); `agents.enabled=false` removes the `collaboration.*` (subagent) tools.
+  - With `code_mode_host` off in a fork, commands stop working ("the command runner is disabled"): the model runs
+    commands through it. With it on, the earlier refusals (`.env`, `~/.codex`, writes, network) all held.
+  - A path entry for a drive (`"D:/"`) is refused ("'file:///D:' is invalid on 'windows'"). A pattern from a drive
+    root (`C:/**/.env`) needs `glob_scan_max_depth`, and with it the sandbox failed to apply its deny entries
+    (`helper_unknown_error: apply deny-read ACLs`). Patterns from the project's folder (`<folder>/**/.env`, depth 4)
+    cost about nothing and blocked a `.env` next to the project; the same patterns from the home folder made
+    every run start in 14-24 s instead of 5-6 s.
+  - The elevated sandbox runs commands as `CodexSandboxUsers`: a file in the owner's private temp folder outside
+    the project was refused without any deny entry, the project files carry an `(RX)` grant for that group, and a
+    denied `.env` carries `CodexSandboxUsers:(DENY)(R)` afterwards.
+  - The final engine, live: the fork read `db.py` and was refused the `.env` next to the project, remembered its
+    codeword, answered a short question in 6 s; a general session asked to print a file answered "CANNOT";
+    `oneshot` took 5.6 s.
+  - A project's own `.codex/config.toml` (an MCP server and `features.shell_tool = false`) was not loaded: with the
+    owner's config ignored, the project counts as untrusted ("Untrusted project-local configuration is disabled"),
+    and the tool list had neither the server nor the change.

@@ -18,7 +18,7 @@ FAKE = Path(__file__).resolve().parent / "fixtures" / "fake_claude.py"
 GIT_READ = ["Bash(git diff:*)", "Bash(git log:*)", "Bash(git show:*)", "Bash(git blame:*)"]
 DENIED_TOOLS = ["Write", "Edit", "NotebookEdit", "Bash(git *--output*)", "Bash(git *--ext-diff*)",
                 "Bash(git *--no-index*)", "Bash(git *--contents*)"]
-SECRETS = ["~/.contexthelper/**", "~/.ssh/**", "~/.claude/**", "~/.aws/**", "~/.azure/**", "~/.gnupg/**", "~/.kube/**",
+SECRETS = ["~/.contexthelper/**", "~/.ssh/**", "~/.claude/**", "~/.codex/**", "~/.aws/**", "~/.azure/**", "~/.gnupg/**", "~/.kube/**",
            "~/.docker/**", "~/.config/gh/**", "~/.config/gcloud/**", "~/AppData/Roaming/GitHub CLI/**",
            "~/AppData/Roaming/gcloud/**", "~/.git-credentials", "~/.netrc", "~/.npmrc", "~/.pypirc", "~/.nuget/**",
            "~/AppData/Roaming/NuGet/**", "~/.m2/settings*.xml", "~/.gradle/gradle.properties", "~/.cargo/credentials*",
@@ -765,3 +765,20 @@ def test_a_one_shot_that_times_out_behind_claude_cmd_ends_the_cli_too(engine, cm
     while alive(pid) and time.monotonic() < deadline:
         time.sleep(0.1)
     assert not alive(pid)
+
+
+def test_closing_a_fork_stops_its_one_off_question(fork, monkeypatch):
+    import threading
+    session = fork()
+    list(session.send("hello"))
+    monkeypatch.setenv("FAKE_CLAUDE_MODE", "hang")
+    results = []
+    asking = threading.Thread(target=lambda: results.extend(session.ask_once("hard question", "hard")))
+    asking.start()
+    deadline = time.monotonic() + 10
+    while not session.children and time.monotonic() < deadline:
+        time.sleep(0.05)
+    time.sleep(0.5)  # the child has the question
+    session.close()
+    asking.join(15)
+    assert not asking.is_alive() and isinstance(results[-1], EngineError)

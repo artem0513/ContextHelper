@@ -11,8 +11,9 @@ import numpy as np
 from PySide6.QtWidgets import QApplication, QDialog, QMessageBox, QWidget
 
 from contexthelper.config import HOME, Settings
-from contexthelper.engine.checks import EngineChoice, check_claude
-from contexthelper.engine.claude_code import ClaudeCodeEngine
+from contexthelper.engine.checks import EngineChoice, check_claude, check_codex
+from contexthelper.engine.claude_code import ClaudeCodeEngine, find_claude
+from contexthelper.engine.codex import CodexEngine, find_codex
 from contexthelper.events import EventBus
 from contexthelper.secrets import SECRETS_FILE, get_secret
 from contexthelper.stt.openai_api import KEY_NAME, OpenAIRecognizer, check_key
@@ -23,9 +24,10 @@ from contexthelper.ui.window import APP_NAME, MainWindow
 from contexthelper.vad import FRAME, SileroVad
 from contexthelper.version import VERSION
 
-ENGINES = {"claude": ClaudeCodeEngine}
+ENGINES = {"claude": ClaudeCodeEngine, "codex": CodexEngine}
+FINDERS = {"claude": find_claude, "codex": find_codex}
 ENGINE_CHOICES = [EngineChoice("claude", "Claude Code", "Claude", check_claude),
-                  EngineChoice("codex", "Codex", "Codex")]
+                  EngineChoice("codex", "Codex", "Codex", check_codex)]
 DEFAULT_ENGINE = "claude"
 SELF_TEST_FRAMES = 4
 SELF_TEST_WAIT_S = 10.0
@@ -51,6 +53,16 @@ def build_recognizer() -> tuple[OpenAIRecognizer | None, str | None]:
 
 def chosen_engine(settings: Settings) -> str:
     return settings.engine if settings.engine in ENGINES else DEFAULT_ENGINE
+
+
+def build_engines(settings: Settings, chosen: str) -> dict:
+    """The assistants whose CLI is on this computer, and the chosen one in any case (it then says what is missing)."""
+    engines = {}
+    for name, engine_class in ENGINES.items():
+        if name == chosen or FINDERS[name]():
+            options = {"import_from": settings.import_folders} if name == "claude" else {}
+            engines[name] = engine_class(models=settings.models(name), **options)
+    return engines
 
 
 def needs_setup(settings: Settings) -> bool:
@@ -178,11 +190,11 @@ def main(argv: list[str] | None = None) -> int:
     if needs_setup(settings):
         run_setup(settings)
     engine_name = args.engine or chosen_engine(settings)
-    engine = ENGINES[engine_name](models=settings.models(engine_name), import_from=settings.import_folders)
+    engines = build_engines(settings, engine_name)
     recognizer, problem = build_recognizer()
     updater = Updater(settings.update_url) if getattr(sys, "frozen", False) else None
-    window = MainWindow(settings, EventBus(), engine, recognizer, problem,
+    window = MainWindow(settings, EventBus(), engines[engine_name], recognizer, problem,
                         open_settings=lambda parent: build_recognizer() if run_setup(settings, parent) else None,
-                        updater=updater)
+                        updater=updater, engines=engines)
     window.show()
     return app.exec()

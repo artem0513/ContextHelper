@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from typing import Callable
 
 from contexthelper.engine.claude_code import NO_WINDOW, find_claude, subscription_env
+from contexthelper.engine.codex import codex_env, find_codex
 
 CHECK_TIMEOUT_S = 20
 ERROR_CHARS = 300
@@ -13,6 +14,13 @@ CLAUDE_MISSING = ("Claude Code CLI (claude) was not found. Install it, then run 
                   "in with your Claude subscription.")
 CLAUDE_SIGN_IN = "Sign in with claude in a terminal if you have not yet."
 CLAUDE_SIGNED_OUT = "Not signed in. Run claude in a terminal and sign in with your Claude subscription."
+CODEX_INSTALL_URL = "https://developers.openai.com/codex"
+CODEX_MISSING = ("Codex was not found. Install the Codex app (or the codex CLI) and sign in with your ChatGPT "
+                 "account.")
+CODEX_SIGNED_IN = "Signed in to Codex with your ChatGPT account."
+CODEX_API_KEY = ("Codex is signed in with an API key, not with ChatGPT. ContextHelper uses only the subscription: "
+                 "sign in to Codex with your ChatGPT account.")
+CODEX_SIGNED_OUT = "Not signed in. Open Codex and sign in with your ChatGPT account."
 
 
 @dataclass
@@ -66,3 +74,25 @@ def check_claude(find: Callable[[], str | None] = find_claude,
         return Availability(False, f"Found {path}, but claude --version failed: {detail}", CLAUDE_INSTALL_URL)
     signed_in, account = claude_sign_in(path, run)
     return Availability(signed_in, f"Claude Code CLI: {path}\nVersion: {version.stdout.strip()}\n{account}")
+
+
+def run_codex_cli(args: list[str]) -> subprocess.CompletedProcess:
+    return subprocess.run(args, capture_output=True, encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL,
+                          env=codex_env(), creationflags=NO_WINDOW, timeout=CHECK_TIMEOUT_S)
+
+
+def check_codex(find: Callable[[], str | None] = find_codex,
+                run: Callable[[list[str]], subprocess.CompletedProcess] = run_codex_cli) -> Availability:
+    path = find()
+    if not path:
+        return Availability(False, CODEX_MISSING, CODEX_INSTALL_URL)
+    try:
+        result = run([path, "login", "status"])
+    except (OSError, subprocess.TimeoutExpired) as error:
+        return Availability(False, f"Found {path}, but it does not start: {error}", CODEX_INSTALL_URL)
+    status = f"{result.stdout or ''} {result.stderr or ''}"
+    if "ChatGPT" in status:
+        return Availability(True, CODEX_SIGNED_IN)
+    if "API key" in status:
+        return Availability(False, CODEX_API_KEY)
+    return Availability(False, CODEX_SIGNED_OUT)

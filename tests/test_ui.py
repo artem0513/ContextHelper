@@ -926,8 +926,9 @@ def test_main_builds_the_window_from_settings_and_reports_a_missing_key(tmp_path
     built = {}
 
     class FakeWindow:
-        def __init__(self, settings, bus, engine, recognizer, problem, open_settings=None, updater=None):
-            built.update(engine=engine, recognizer=recognizer, problem=problem, open_settings=open_settings)
+        def __init__(self, settings, bus, engine, recognizer, problem, open_settings=None, updater=None, engines=None):
+            built.update(engine=engine, recognizer=recognizer, problem=problem, open_settings=open_settings,
+                         engines=engines)
 
         def show(self):
             built["shown"] = True
@@ -2067,3 +2068,55 @@ def test_a_download_that_ends_during_a_meeting_installs_after_it(tmp_path, monke
     assert pump(lambda: window.summary_view.new.isEnabled(), timeout=30)
     window.summary_view.new.click()
     assert pump(lambda: updater.started == ["C:/tmp/ContextHelper-Setup-9.9.9.exe"] and quits == [True])
+
+
+class OtherEngine(FakeEngine):
+    name = "other"
+    label = "Other"
+    models = {"review": "other-strong", "hard": "other-hard"}
+
+    def list_sessions(self, include_headless=False):
+        self.calls.append(("list_sessions",))
+        return [SessionInfo("other", "other-session", Path("other"), "Other task", datetime(2026, 12, 6, 9, 0))]
+
+
+def two_assistants(tmp_path, **overrides):
+    first, second = FakeEngine(), OtherEngine()
+    engines = {"fake": first, "other": second}
+    settings = config(tmp_path, **overrides)
+    window = MainWindow(settings, EventBus(), engines.get(settings.engine, first), ScriptedRecognizer(), None,
+                        engines=engines)
+    window.make_source = lambda wav: NullSource()
+    assert pump(lambda: not window.start_view.loading)
+    return window, first, second
+
+
+def test_one_assistant_shows_no_choice(tmp_path):
+    assert make_window(tmp_path).start_view.assistant.isHidden()
+
+
+def test_the_start_screen_switches_assistants_and_the_meeting_forks_with_the_chosen_one(tmp_path):
+    window, first, second = two_assistants(tmp_path)
+    view = window.start_view
+    assert not view.assistant.isHidden()
+    assert [button.text() for button in view.assistant.buttons.values()] == ["Fake", "Other"]
+    assert view.selected_session().id == "work-session" and window.engine is first
+    view.assistant.buttons["other"].click()
+    assert pump(lambda: not view.loading and view.selected_session() is not None
+                and view.selected_session().id == "other-session")
+    assert window.engine is second
+    view.sessions_loaded([session_info()], None, first)  # a list the first assistant sent late
+    assert view.selected_session().id == "other-session"
+    view.imports_synced([session_info()], None, first)  # sessions the first assistant found late
+    assert view.message.isHidden()
+    window.begin(True)  # with the brief, so the session is forked at once
+    assert window.meeting.engine is second and window.meeting.session_info.id == "other-session"
+    assert pump(lambda: ("fork", "other-session", "review") in second.calls)
+    assert not any(call[0] == "fork" for call in first.calls)
+    assert "(other-hard)" in window.live.hard.toolTip()  # the chosen assistant's own model
+    saved = json.loads(window.settings.path.read_text(encoding="utf-8"))
+    assert saved["engine"] == "other" and "engine" not in saved["ui_state"]  # one choice, as in Settings
+    end(window)
+    again, _, other = two_assistants(tmp_path / "again", engine="other")
+    assert again.engine is other and again.start_view.assistant.value() == "other"
+    assert again.start_view.selected_session().id == "other-session"

@@ -26,6 +26,7 @@ REVIEW, NORMAL = "review", "normal"  # the model roles: the strong model for my 
 FULL, FAST = "full", "fast"
 SYSTEM, FILES = "system", "files"
 KINDS = [(WORK, "My work", "code-xml"), (GENERAL, "General", "globe")]
+ENGINE_TIP = "The assistant that forks your session and answers: each runs on its own subscription"
 ANSWERS = [(FULL, "Full", None), (FAST, "Fast", "zap")]
 ANSWER_TIPS = {FULL: "The assistant answers questions, adds comments and suggests the next step",
                FAST: "For quick questions, like an interview: only questions get an answer, a short one, sent sooner"}
@@ -189,12 +190,13 @@ class StartView(QWidget):
     settings_clicked = Signal()
     history_clicked = Signal()
 
-    def __init__(self, settings: Settings, engine: AgentEngine, parent=None,
+    def __init__(self, settings: Settings, engine: AgentEngine, parent=None, engines: dict | None = None,
                  now: Callable[[], datetime] = datetime.now):
         super().__init__(parent)
         self.setObjectName("screen")
         self.settings = settings
         self.engine = engine
+        self.engines = engines or {engine.name: engine}
         self.now = now
         self.sessions: list[SessionInfo] = []
         self.wanted_session = ""
@@ -205,7 +207,7 @@ class StartView(QWidget):
         self.import_timer.setInterval(IMPORT_SYNC_MS)
         self.import_timer.timeout.connect(self.sync_imports)
         self.import_timer.start()
-        self.models = settings.models(engine.name)
+        self.models = self.engine_models()
 
         logo = IconLabel(app_icon(), size=QSize(28, 28))
         title = label("ContextHelper", "subtitle")
@@ -222,6 +224,12 @@ class StartView(QWidget):
         self.update_banner = Banner()
 
         question = label("What is this meeting about?", "strong")
+        self.assistant = Segmented([(name, getattr(item, "label", name.title()), None)
+                                    for name, item in self.engines.items()])
+        self.assistant.set_value(engine.name)
+        self.assistant.setToolTip(ENGINE_TIP)
+        self.assistant.setVisible(len(self.engines) > 1)
+        self.assistant.changed.connect(self.engine_changed)
         self.kind = Segmented(KINDS)
         self.kind.buttons[WORK].setToolTip("Fork one of your working sessions (read-only) so the assistant can check "
                                            "its answers against your code")
@@ -337,7 +345,8 @@ class StartView(QWidget):
         bottom.layout().setStretch(0, 1)
 
         body = column(row(logo, title, None, self.update_button, self.history_button, self.settings_button, spacing=10), 4, self.key_banner, self.update_banner, self.message,
-                      row(question, None, self.kind), self.pages, form, spacing=14, margins=(24, 18, 24, 18))
+                      row(question, None, self.assistant, self.kind), self.pages, form, spacing=14,
+                      margins=(24, 18, 24, 18))
         self.filler = QWidget()
         self.filler.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Expanding)
         body.addWidget(self.filler, 1)
@@ -347,6 +356,9 @@ class StartView(QWidget):
         layout.setSpacing(0)
         layout.addLayout(body, 1)
         layout.addWidget(bottom)
+        buttons = list(self.assistant.buttons.values())
+        for first, second in zip(buttons, buttons[1:] + [self.kind.buttons[WORK]]):
+            self.setTabOrder(first, second)
         self.setTabOrder(self.kind.buttons[WORK], self.kind.buttons[GENERAL])
         for first, second in ((self.kind.buttons[GENERAL], self.filter), (self.filter, self.refresh),
                               (self.refresh, self.tree), (self.tree, self.headless),
@@ -418,14 +430,41 @@ class StartView(QWidget):
         parts = [f"Model: {model}" if model else "", self.limit_text]
         self.model_line.setText(" · ".join(part for part in parts if part))
 
+    def engine_models(self) -> dict[str, str]:
+        return dict(getattr(self.engine, "models", None) or self.settings.models(self.engine.name))
+
+    def engine_changed(self, name: str) -> None:
+        if self.select_engine(name):
+            self.settings.engine = name  # the same choice as the assistant in Settings: the next start opens with it
+            try:
+                self.settings.save_fields("engine")
+            except (OSError, ValueError) as error:
+                log.warning("could not save the assistant: %s", error)
+            self.tree.clear()
+            self.sessions = []
+            self.load_sessions()
+
+    def select_engine(self, name: str) -> bool:
+        if name not in self.engines or name == self.engine.name:
+            return False
+        self.engine = self.engines[name]
+        self.assistant.set_value(name)
+        self.models = self.engine_models()
+        self.update_model_line()
+        return True
+
     def load_sessions(self) -> None:
         self.loading = True
         self.refresh.setEnabled(False)
         self.count.setText(LOADING)
         include = self.headless.isChecked()
-        Background(self, lambda: self.engine.list_sessions(include_headless=include), self.sessions_loaded)
+        engine = self.engine
+        Background(self, lambda: engine.list_sessions(include_headless=include),
+                   lambda sessions, error: self.sessions_loaded(sessions, error, engine))
 
-    def sessions_loaded(self, sessions, error) -> None:
+    def sessions_loaded(self, sessions, error, engine=None) -> None:
+        if engine is not None and engine is not self.engine:
+            return  # the list of the assistant that was chosen before
         self.loading = False
         self.refresh.setEnabled(self.tree.isEnabled())
         if error is not None:
@@ -442,10 +481,13 @@ class StartView(QWidget):
         if self.syncing or self.isHidden():
             return
         self.syncing = True
-        Background(self, self.engine.sync_imports, self.imports_synced)
+        engine = self.engine
+        Background(self, engine.sync_imports, lambda copied, error: self.imports_synced(copied, error, engine))
 
-    def imports_synced(self, copied, error) -> None:
+    def imports_synced(self, copied, error, engine=None) -> None:
         self.syncing = False
+        if engine is not None and engine is not self.engine:
+            return  # found for the assistant that was chosen before
         if error is not None:
             log.info("could not look for sessions from another computer: %s", error)
             return

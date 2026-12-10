@@ -184,7 +184,9 @@ with Keep listening.
 - `list_sessions()` → `SessionInfo(engine, id, project_dir, title, updated)` for the picker.
 - `fork(session, role)` → `AgentSession`: a read-only fork of the working session. Roles are engine-neutral:
   `review` (defend code; Claude: opus), `normal` (Claude: sonnet), `filter` (cheap; Claude: haiku),
-  `hard` (single hard question; Claude: opus). Role → model mapping lives in settings per engine.
+  `hard` (single hard question; Claude: opus). Role → model mapping lives in settings per engine. Codex: every
+  role uses the model of the owner's Codex config unless the settings name one, with reasoning effort medium
+  (`review`), low (`normal`, `filter`) or high (`hard`).
 - `AgentSession.send(text, images=())` → stream of `TextDelta`, then `TurnDone(text, usage)`; `LimitUpdate`
   whenever the engine reports subscription limits; `EngineError` on failure. One turn at a time. `images` are
   PNG bytes; the engine puts them into the user message (Claude: image blocks first, then the text).
@@ -232,6 +234,42 @@ with Keep listening.
   `fork()` calls it first, so a meeting starts from the newest copy. The meeting then sends rules without code
   steps (`prompts.COPY_NOTE`: answer from the conversation, source `log` or `none`), and notes and "Ask the strong
   model" use the no-code wording.
+- Codex (`engine/codex.py`, `label` "Codex"; Claude's is "Claude", for the start screen's switch): each turn is one
+  `codex exec --json` process. The first forks the working session (`exec fork <id> -`), the next ones continue
+  it (`exec resume <id> -`); `new_session` starts a thread in the empty assistant folder, `ask_once` and `oneshot`
+  are `--ephemeral`. Every thread the app saves is kept in `~/.contexthelper/codex-threads.txt` and never listed.
+  Every run gets: `--ignore-user-config` and `--ignore-rules` (none of the owner's MCP servers, plugins, hooks or
+  rules), `--disable` for connectors, plugins, browser, computer use, image generation, multi-agent, hooks, goals,
+  memories and tool suggestions, `agents.enabled=false` (no subagent tools), `approval_policy="never"`,
+  `web_search="disabled"`, the Windows sandbox `elevated` (the only mode the profile was measured in, whatever the
+  owner's config says), and the permission profile `contexthelper`: read `:root`; deny the home folders and files
+  with keys (`claude_code.SECRET_PATHS`, so both engines keep one list; a pattern in the last part of a home path
+  is spelled out as its files); deny `.env`, key and certificate files (the list's `//**/` patterns) under
+  `:workspace_roots` and in the folder the project sits in (`<folder>/**/...`, with `glob_scan_max_depth` 4; not
+  when that folder is a drive, the home folder or above it); `network={enabled=false}`. A session without a working
+  session (general, translation, checks, `oneshot`) also has `shell_tool`, `unified_exec`, `code_mode_host` and
+  `view_image` off, so it has no tool that runs anything; a fork keeps them (Codex runs commands through the code
+  mode host). On Windows the commands run as the `CodexSandboxUsers` group: they read what that group may read (the
+  project it is granted, folders open to every user), not the owner's home folder; a deny entry leaves a
+  `DENY (R)` entry for that group on each matched file. The owner's `model` and `service_tier` are read from their
+  config and passed on. The API variables (`OPENAI_API_KEY`, `CODEX_API_KEY`, ...) are removed from its
+  environment, also for the setup check: subscription only. The CLI is found on the PATH, in the Store package
+  (the newest version the registry names) or in the macOS app, and found again when the one used before is gone.
+  The answer is the turn's last `agent_message` (earlier ones say what it is about to do), sent as one `TextDelta`
+  and `TurnDone` with the usage. After the first turn of a saved thread, its session file's last `turn_context`
+  must say approvals never, sandbox read-only, the `contexthelper` profile, network restricted and no write entry;
+  otherwise the answer is not shown and the engine refuses every later run until the app restarts. A CLI still
+  running 2 s after `turn.completed` is stopped. A failed turn is fatal only when no thread was made. Screenshots
+  cannot be shown to Codex here, so the text says how many were attached. `close()` stops a running one-off
+  question and archives the thread (`codex archive`), so the meeting's threads stay out of the owner's Codex list;
+  `resume` waits for that archive and unarchives first. `list_sessions` reads the thread list the Codex app shows
+  (`~/.codex/state_*.sqlite`, read-only, the newest schema): threads from the app (`vscode`) or the terminal
+  (`cli`), `exec` ones only with headless, not archived, not the app's own; when that cannot be read, the session
+  files (`~/.codex/sessions/*/*/*/rollout-*.jsonl`, titles from `session_index.jsonl`). `sync_imports` returns
+  nothing: sessions from another computer are Claude transcripts.
+- The app builds the engines whose CLI is found (`claude`, `codex`), and the chosen one in any case, so its
+  absence is reported where it is used. The start screen's switch picks one and saves it as `settings.engine`, the
+  same choice as the assistant in Settings; the window's `engine` is the chosen one.
 - The fork may only read: Read, Grep, Glob and `git diff|log|show|blame`. No MCP servers, no writes,
   no commits, no messages to external systems. Secrets (`~/.contexthelper`, `~/.ssh`, `~/.claude`, `.env`,
   `*.env`, `secrets.*`) and git options that write files, run an external diff or read outside the repo are denied.
