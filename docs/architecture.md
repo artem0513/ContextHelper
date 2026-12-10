@@ -216,14 +216,22 @@ with Keep listening.
   folder of its own, `~/.contexthelper/assistant`, which holds no files. Used by general meetings and by the
   translator.
 - `oneshot(prompt, role)` → text, with no session and no tools (passive-part summary, optional filter).
-- `import_session(file)` → `SessionInfo(..., imported=True)`: a session from another computer, so its project
-  folder is not here. Claude: `claude --resume <id>` looks only in `~/.claude/projects/<key of the current
-  folder>` (the key is the path with every character but A–Z, a–z, 0–9 turned into "-"), so the transcript is
-  copied to the folder of `~/.contexthelper/imported` and its forks run there. The id is the file name, or the
-  `sessionId` inside when the file was renamed; a newer copy replaces the old one; a session that is already on
-  this computer is returned as it is. The meeting then sends rules without code steps (`prompts.COPY_NOTE`: answer
-  from the conversation, source `log` or `none`), and notes and "Ask the strong model" use the no-code wording.
-  `import_hint` and `import_filter` give the UI the engine's own words for the file.
+- `sync_imports()` → the `SessionInfo(..., imported=True)` it copied: sessions from another computer, whose
+  project folder is not here, picked up from the watched folders (`import_folders`: Downloads and Desktop by
+  default; each folder and one level down, the layout of `~/.claude/projects`, so a subagent's transcript one
+  more level down is never taken for its parent). Claude: `claude --resume <id>` looks only in
+  `~/.claude/projects/<key of the current folder>` (the key is the path with every character but A–Z, a–z, 0–9
+  turned into "-"), so the transcript is copied to the folder of `~/.contexthelper/imported` and its forks run
+  there. The id is the file name, or the `sessionId` inside when the file was renamed. A new session is taken
+  when it changed in the last 7 days (`NEW_IMPORT_DAYS`), has a first message and is not one started without a
+  window and without a title; one that is on this computer already is left alone. A transcript only grows, so a
+  copy with more bytes replaces the old one, whatever the two computers' clocks say. The copy keeps whole lines
+  only (the other computer may be writing), appears at once through a `.part` file, and keeps the source's time.
+  Each file is read once until its size or time changes; a copy that fails is tried again next time. The start
+  screen calls it after the list loads and every minute while it is shown (never during a meeting), and
+  `fork()` calls it first, so a meeting starts from the newest copy. The meeting then sends rules without code
+  steps (`prompts.COPY_NOTE`: answer from the conversation, source `log` or `none`), and notes and "Ask the strong
+  model" use the no-code wording.
 - The fork may only read: Read, Grep, Glob and `git diff|log|show|blame`. No MCP servers, no writes,
   no commits, no messages to external systems. Secrets (`~/.contexthelper`, `~/.ssh`, `~/.claude`, `.env`,
   `*.env`, `secrets.*`) and git options that write files, run an external diff or read outside the repo are denied.

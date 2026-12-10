@@ -28,9 +28,9 @@ References: live-suggestion overlays (Cluely, Final Round AI) for the floating p
   **General** (no session: the assistant answers from general knowledge and cannot see code).
 - My work: a search field and the session list grouped by project (project rows bold with a count; session
   rows with the title, a muted project chip and a friendly time; the selected row has an accent tint and an
-  accent bar on the left). "Show headless sessions" stays as a small option under the list, next to a small
-  ghost button "Import from another computer…" (a file dialog for a session transcript; the session is then
-  selected, under the group "From another computer", and a success banner names it).
+  accent bar on the left). "Show headless sessions" stays as a small option under the list. Sessions from another
+  computer have no button: they appear by themselves under the group "From another computer" (its tooltip names
+  the folders watched), a success banner names a new one, and what the owner selected stays selected.
 - No meeting name field: a meeting is "Meeting N" while it runs (the meetings of the day are numbered from 1, and
   the next day starts again from 1; a number already taken today is skipped), and its summary names it at the end.
 - Header: **History** (ghost, clock icon) before Settings opens the History screen.

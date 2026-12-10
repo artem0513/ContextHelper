@@ -11,7 +11,7 @@ import sys
 import threading
 import uuid
 from collections import deque
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Iterator
 
@@ -66,9 +66,11 @@ IMPORT_DIR = Path.home() / ".contexthelper" / "imported"
 # the current directory, so an imported transcript goes to the folder of IMPORT_DIR and its fork runs there.
 PROJECT_KEY_CHARS = re.compile(r"[^A-Za-z0-9]")
 SESSION_ID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
-NOT_A_SESSION = "This file is not a Claude Code session: pick the .jsonl file of a session"
-IMPORT_HINT = "pick its transcript, the <session id>.jsonl file in ~/.claude/projects/<project folder> on that computer"
-IMPORT_FILTER = "Claude Code session (*.jsonl);;All files (*)"
+# Sessions from another computer are picked up from watched folders: each folder and one level down, the layout of
+# ~/.claude/projects/<project folder>/<session id>.jsonl (a subagent's transcript, one more level down, is not one).
+IMPORT_PATTERNS = ("*.jsonl", "*/*.jsonl")
+NEW_IMPORT_DAYS = 7  # a session that changed within a week is today's work; an older one there is not picked up
+PART_SUFFIX = ".part"  # a copy being written: not a *.jsonl, so nobody lists or resumes half of it
 CLOSE_WAIT_S = 5
 IDLE_TIMEOUT_S = 180
 ONESHOT_TIMEOUT_S = 600
@@ -229,15 +231,30 @@ def error_text(result: dict) -> str:
     return str(result.get("result") or errors or result.get("subtype") or "claude reported an error")
 
 
+def copy_lines(source: Path, target: Path, mtime_ns: int) -> bool:
+    """Copy a transcript that the other computer may still be writing: whole lines only, and the copy appears at
+    once, so a reader here never sees half of it. It keeps the source's time: when the session last changed."""
+    data = source.read_bytes()
+    data = data[:data.rfind(b"\n") + 1]
+    if not data:
+        return False
+    part = target.with_name(f"{target.name}.{os.getpid()}{PART_SUFFIX}")
+    try:
+        part.write_bytes(data)
+        os.utime(part, ns=(mtime_ns, mtime_ns))
+        os.replace(part, target)
+    finally:
+        part.unlink(missing_ok=True)
+    return True
+
+
 class ClaudeCodeEngine:
     name = "claude"
-    import_hint = IMPORT_HINT
-    import_filter = IMPORT_FILTER
 
     def __init__(self, models: dict[str, str] | None = None, executable: str | None = None,
                  projects_dir: Path | None = None, forks_file: Path | None = None,
                  idle_timeout_s: float = IDLE_TIMEOUT_S, neutral_dir: Path | None = None,
-                 import_dir: Path | None = None):
+                 import_dir: Path | None = None, import_from: list | tuple = ()):
         self.models = {**DEFAULT_MODELS, **(models or {})}
         self.command = [executable or find_claude() or CLAUDE]
         self.projects_dir = Path(projects_dir) if projects_dir else Path.home() / ".claude" / "projects"
@@ -245,6 +262,9 @@ class ClaudeCodeEngine:
         self.idle_timeout_s = idle_timeout_s
         self.neutral_folder = Path(neutral_dir) if neutral_dir else NEUTRAL_DIR
         self.import_folder = Path(import_dir) if import_dir else IMPORT_DIR
+        self.import_from = [Path(folder).expanduser() for folder in import_from]
+        self.import_lock = threading.Lock()
+        self.import_seen: dict[Path, tuple[int, int]] = {}  # size and time of each file looked at: read once
 
     def args(self, *options: str) -> list[str]:
         if not shutil.which(self.command[0]):
@@ -293,30 +313,70 @@ class ClaudeCodeEngine:
     def imports_folder(self) -> Path:
         return self.projects_dir / project_key(self.import_folder)
 
-    def import_session(self, file: Path) -> SessionInfo:
-        """Copy a session transcript from another computer so it can be forked here; a newer copy replaces the old.
-        A session that is already on this computer is returned as it is, without a copy."""
-        file = Path(file)
-        found = session_start(file)
-        session_id = file.stem if SESSION_ID.match(file.stem) else recorded_id(file)
-        if not found or not session_id:
-            raise ValueError(NOT_A_SESSION)
+    def sync_imports(self) -> list[SessionInfo]:
+        """Pick up sessions from another computer in the watched folders: a new one that changed in the last week,
+        and a longer copy of one picked up before. A transcript only grows, so the copy with more bytes is the
+        newer one, whatever the clocks of the two computers say. A session that is on this computer already, or
+        that was started without a window and has no title, is left alone. Returns the sessions copied."""
+        with self.import_lock:
+            changed = []
+            for folder in self.import_from:
+                for pattern in IMPORT_PATTERNS:
+                    try:
+                        paths = list(folder.glob(pattern))
+                    except OSError:  # a share that is not there now
+                        continue
+                    for path in paths:
+                        try:
+                            stat = path.stat()
+                        except OSError:
+                            continue
+                        if self.import_seen.get(path) != (stat.st_size, stat.st_mtime_ns):
+                            changed.append((path, stat))
+            copied = []
+            oldest = (datetime.now() - timedelta(days=NEW_IMPORT_DAYS)).timestamp()
+            for path, stat in sorted(changed, key=lambda item: item[1].st_size, reverse=True):
+                try:
+                    info = self.pick_up(path, stat, oldest)
+                except OSError as error:
+                    log.info("could not copy %s: %s", path, error)
+                    continue  # not marked as seen: tried again next time
+                self.import_seen[path] = (stat.st_size, stat.st_mtime_ns)
+                if info is not None:
+                    copied.append(info)
+            return copied
+
+    def pick_up(self, path: Path, stat: os.stat_result, oldest: float) -> SessionInfo | None:
+        session_id = path.stem if SESSION_ID.match(path.stem) else recorded_id(path)
+        if not session_id:
+            return None
         imports = self.imports_folder()
-        existing = self.session_file(session_id)
-        if existing is not None and existing.parent != imports:
-            return SessionInfo(self.name, session_id, Path((session_start(existing) or found)[0]),
-                               custom_title(existing) or found[1], datetime.fromtimestamp(existing.stat().st_mtime))
+        target = imports / f"{session_id}.jsonl"
+        try:
+            known = target.stat().st_size
+        except OSError:
+            known = None
+        if known is None:
+            if stat.st_mtime < oldest or self.session_file(session_id) is not None:
+                return None
+            found = session_start(path)
+            if not found or (found[2] and not custom_title(path)):
+                return None
+        elif stat.st_size <= known:
+            return None
         imports.mkdir(parents=True, exist_ok=True)
         self.import_folder.mkdir(parents=True, exist_ok=True)
-        target = imports / f"{session_id}.jsonl"
-        if existing is None or not existing.samefile(file):
-            shutil.copyfile(file, target)
-        return SessionInfo(self.name, session_id, self.import_folder, custom_title(target) or found[1],
+        if not copy_lines(path, target, stat.st_mtime_ns):
+            return None
+        found = session_start(target)
+        return SessionInfo(self.name, session_id, self.import_folder,
+                           custom_title(target) or (found[1] if found else session_id),
                            datetime.fromtimestamp(target.stat().st_mtime), True)
 
     def fork(self, session: SessionInfo, role: str) -> "ClaudeCodeSession":
         if session.imported:
             self.import_folder.mkdir(parents=True, exist_ok=True)
+            self.sync_imports()  # the newest copy: the fork knows the last minutes on the other computer too
         return ClaudeCodeSession(self, session.id, Path(session.project_dir), role)
 
     def resume(self, session: SessionInfo, session_id: str, role: str) -> "ClaudeCodeSession":

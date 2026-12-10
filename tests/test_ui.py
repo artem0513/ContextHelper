@@ -17,7 +17,7 @@ import pytest
 from PySide6.QtCore import QCoreApplication, QPoint, QSize, QStandardPaths, Qt
 from PySide6.QtGui import QGuiApplication, QImage, QKeySequence
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QAbstractButton, QApplication, QDialog, QFileDialog, QWidget
+from PySide6.QtWidgets import QAbstractButton, QApplication, QDialog, QFileDialog, QPushButton, QWidget
 
 from contexthelper import app as app_module
 from contexthelper.audio import write_wav
@@ -1475,27 +1475,59 @@ def test_the_live_bar_shows_which_context_the_assistant_uses(tmp_path):
     end(window)
 
 
-def test_a_session_from_another_computer_is_imported_selected_and_named_in_the_live_bar(tmp_path):
-    window = make_window(tmp_path)
+def other_computer(session_id="7aaecc", title="Task on the other computer"):
+    return SessionInfo("fake", session_id, Path("imported"), title, datetime(2026, 12, 9, 15, 0), True)
+
+
+def test_a_session_from_another_computer_shows_up_by_itself_and_is_named_in_the_live_bar(tmp_path):
+    engine = FakeEngine()
+    window = make_window(tmp_path, engine=engine)
     view = window.start_view
-    assert not view.import_button.isHidden() and "pick the session file" in view.import_button.toolTip()
-    view.import_file(tmp_path / "7aaecc.jsonl")
-    assert pump(lambda: view.selected_session() is not None and view.selected_session().imported)
-    assert view.tree.currentItem().parent().text(0) == "From another computer"
-    assert view.message.text.text() == "Imported “Task on the other computer”. It is selected in the list."
+    assert not hasattr(view, "import_button") and ("sync_imports",) in engine.calls
+    assert not [b for b in view.findChildren(QPushButton) if "Import" in b.text()]
+    assert pump(lambda: not view.syncing)  # the look after the list loaded is over
+    engine.to_import = [other_computer()]
+    view.import_timer.timeout.emit()
+    assert pump(lambda: view.tree.topLevelItemCount() == 2 and not view.message.isHidden())
+    assert view.message.text.text() == "“Task on the other computer” from another computer is in the list now."
+    assert view.selected_session().id == "work-session"  # what the owner picked stays picked
+    group = next(view.tree.topLevelItem(i) for i in range(2) if view.tree.topLevelItem(i).text(0) == "From another computer")
+    assert "Downloads" in group.toolTip(0) and "Desktop" in group.toolTip(0)
+    view.tree.setCurrentItem(group.child(0))
     window.begin(False)
     assert window.live.context.text() == "Context: Task on the other computer"
     assert "copied from another computer" in window.live.context.toolTip()
     end(window)
 
 
-def test_a_failed_import_says_why_and_keeps_the_selection(tmp_path):
-    window = make_window(tmp_path)
+def test_a_newer_copy_refreshes_the_list_without_a_message_and_two_new_ones_are_counted(tmp_path):
+    engine = FakeEngine()
+    window = make_window(tmp_path, engine=engine)
     view = window.start_view
-    view.import_file(tmp_path / "notes.txt")
-    assert pump(lambda: view.import_button.isEnabled() and not view.message.isHidden())
-    assert view.message.text.text() == "Could not import the session: not a session file"
-    assert view.selected_session().id == "work-session"
+    engine.imported = [other_computer()]
+    view.load_sessions()
+    assert pump(lambda: view.tree.topLevelItemCount() == 2 and not view.syncing)
+    loads = engine.calls.count(("list_sessions",))
+    engine.to_import = [other_computer()]
+    view.import_timer.timeout.emit()
+    assert pump(lambda: engine.calls.count(("list_sessions",)) == loads + 1 and not view.loading and not view.syncing)
+    assert view.message.isHidden()
+    engine.to_import = [other_computer("a1"), other_computer("b2", "Second task")]
+    view.import_timer.timeout.emit()
+    assert pump(lambda: not view.message.isHidden())
+    assert view.message.text.text() == "2 sessions from another computer are in the list now."
+
+
+def test_no_look_for_sessions_from_another_computer_while_a_meeting_runs(tmp_path):
+    engine = FakeEngine()
+    window = make_window(tmp_path, engine=engine)
+    assert pump(lambda: not window.start_view.syncing)
+    window.begin(False)
+    looks = engine.calls.count(("sync_imports",))
+    window.start_view.import_timer.timeout.emit()
+    pump(lambda: False, 0.2)
+    assert engine.calls.count(("sync_imports",)) == looks
+    end(window)
 
 
 def test_finish_meeting_asks_first_and_cancel_keeps_the_meeting_running(tmp_path):

@@ -1,9 +1,10 @@
+import logging
 import os
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Callable
 
-from PySide6.QtCore import QItemSelectionModel, QRect, QRectF, QSize, Qt, Signal
+from PySide6.QtCore import QItemSelectionModel, QRect, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QFontMetrics, QPainter
 from PySide6.QtWidgets import (QCheckBox, QFileDialog, QGridLayout, QLineEdit, QPlainTextEdit, QSizePolicy,
                                QStackedWidget, QStyle, QStyledItemDelegate, QTreeWidget, QTreeWidgetItem, QVBoxLayout,
@@ -17,6 +18,8 @@ from contexthelper.ui.background import Background
 from contexthelper.ui.icon import app_icon
 from contexthelper.ui.widgets import (Banner, ComboBox, IconLabel, Segmented, bar, button, card, column,
                                       icon_button, label, row)
+
+log = logging.getLogger(__name__)
 
 WORK, GENERAL = "work", "general"
 REVIEW, NORMAL = "review", "normal"  # the model roles: the strong model for my work, the normal one otherwise
@@ -38,13 +41,12 @@ GENERAL_START_TIP = "Start listening; the assistant answers from general knowled
 GENERAL_NOTE = ("The assistant answers from general knowledge. It does not see your code, files or working "
                 "sessions. Typed notes and screenshots still work.")
 NO_SESSION = "Pick a working session first."
-IMPORT_TEXT = "Import from another computer…"
-IMPORT_TIP = ("Use a session that runs on another computer: {hint}. The assistant knows that conversation but cannot "
-              "read the code, which stays there")
 IMPORTED_GROUP = "From another computer"
-IMPORTED_GROUP_TIP = "Sessions copied from another computer: the assistant knows their conversation, not their code"
-IMPORTED = "Imported “{title}”. It is selected in the list."
-ALREADY_HERE = "“{title}” is already on this computer. It is selected in the list."
+IMPORTED_GROUP_TIP = ("Sessions copied from another computer, picked up by themselves from {folders}, and a newer copy "
+                      "too. The assistant knows their conversation, not their code")
+FOUND_ONE = "“{title}” from another computer is in the list now."
+FOUND_MANY = "{count} sessions from another computer are in the list now."
+IMPORT_SYNC_MS = 60_000  # a session copied to, or changed in, a watched folder shows up within a minute
 AGENDA_PLACEHOLDER = "What to go through: questions or topics, one per line (optional)"
 AGENDA_TIP = ("Your agenda for this call, one item per line. During the call the assistant shows what to ask next and "
               "marks each item covered, partly covered with the questions still open, or not discussed.")
@@ -198,6 +200,11 @@ class StartView(QWidget):
         self.wanted_session = ""
         self.limit_text = ""
         self.loading = False
+        self.syncing = False
+        self.import_timer = QTimer(self)
+        self.import_timer.setInterval(IMPORT_SYNC_MS)
+        self.import_timer.timeout.connect(self.sync_imports)
+        self.import_timer.start()
         self.models = settings.models(engine.name)
 
         logo = IconLabel(app_icon(), size=QSize(28, 28))
@@ -254,14 +261,9 @@ class StartView(QWidget):
         theme.set_font(self.headless, "caption")
         self.headless.setToolTip("Also list sessions started without a window, for example by scripts or reviews")
         self.headless.toggled.connect(self.load_sessions)
-        self.import_button = button(IMPORT_TEXT, "ghost", "download", IMPORT_TIP.format(hint=engine.import_hint),
-                                    height=theme.SMALL_HEIGHT,
-                                    tone="muted")
-        theme.set_font(self.import_button, "caption")
-        self.import_button.clicked.connect(self.choose_import)
         work = QWidget()
         work.setLayout(column(row(self.filter, self.refresh), tree_card,
-                              row(self.count, None, self.import_button, self.headless), spacing=10))
+                              row(self.count, None, self.headless), spacing=10))
         general = card()
         general.setLayout(row(IconLabel("globe", "accent_text", QSize(20, 20)), label(GENERAL_NOTE, wrap=True),
                               spacing=14, margins=(18, 16, 18, 16)))
@@ -347,8 +349,8 @@ class StartView(QWidget):
         layout.addWidget(bottom)
         self.setTabOrder(self.kind.buttons[WORK], self.kind.buttons[GENERAL])
         for first, second in ((self.kind.buttons[GENERAL], self.filter), (self.filter, self.refresh),
-                              (self.refresh, self.tree), (self.tree, self.import_button),
-                              (self.import_button, self.headless), (self.headless, self.agenda_edit),
+                              (self.refresh, self.tree), (self.tree, self.headless),
+                              (self.headless, self.agenda_edit),
                               (self.agenda_edit, self.answers.buttons[FULL]),
                               (self.answers.buttons[FULL], self.answers.buttons[FAST]),
                               (self.answers.buttons[FAST], self.audio), (self.audio, self.me_file),
@@ -433,6 +435,29 @@ class StartView(QWidget):
         selected = self.selected_session()
         self.sessions = list(sessions or [])
         self.fill(selected.id if selected else self.wanted_session)
+        self.sync_imports()
+
+    def sync_imports(self) -> None:
+        """Look for sessions from another computer while this screen is shown; fill the list again if one came."""
+        if self.syncing or self.isHidden():
+            return
+        self.syncing = True
+        Background(self, self.engine.sync_imports, self.imports_synced)
+
+    def imports_synced(self, copied, error) -> None:
+        self.syncing = False
+        if error is not None:
+            log.info("could not look for sessions from another computer: %s", error)
+            return
+        if not copied:
+            return
+        known = {session.id for session in self.sessions}
+        new = [session for session in copied if session.id not in known]
+        if len(new) == 1:
+            self.message.show_message("success", FOUND_ONE.format(title=new[0].title))
+        elif new:
+            self.message.show_message("success", FOUND_MANY.format(count=len(new)))
+        self.load_sessions()
 
     def fill(self, selected_id: str | None) -> None:
         now = self.now()
@@ -446,7 +471,7 @@ class StartView(QWidget):
             project.setData(0, COUNT_ROLE, plural(len(sessions), "session"))
             project.setData(0, PATH_ROLE, "" if imported else str(folder))
             project.setData(0, RECENT_ROLE, now - sessions[0].updated <= RECENT)
-            project.setToolTip(0, IMPORTED_GROUP_TIP if imported else str(folder))
+            project.setToolTip(0, self.imported_tip() if imported else str(folder))
             for session in sessions:
                 item = QTreeWidgetItem([session.title])
                 item.setData(0, SESSION_ROLE, session)
@@ -529,27 +554,9 @@ class StartView(QWidget):
         return tuple(Path(edit.text().strip().strip('"')) if edit.text().strip() else None
                      for edit in (self.me_file, self.them_file))
 
-    def choose_import(self) -> None:
-        path, _ = QFileDialog.getOpenFileName(self, IMPORT_TEXT.rstrip("…"), str(Path.home()),
-                                              self.engine.import_filter)
-        if path:
-            self.import_file(Path(path))
-
-    def import_file(self, path: Path) -> None:
-        self.import_button.setEnabled(False)
-        Background(self, lambda: self.engine.import_session(path), self.session_imported)
-
-    def session_imported(self, session, error) -> None:
-        self.import_button.setEnabled(True)
-        if error is not None:
-            self.say(f"Could not import the session: {error}")
-            return
-        self.filter.clear()
-        self.tree.clearSelection()
-        self.wanted_session = session.id
-        self.load_sessions()
-        self.message.show_message("success", (IMPORTED if session.imported else ALREADY_HERE).format(
-            title=session.title))
+    def imported_tip(self) -> str:
+        folders = [str(Path(folder).expanduser()) for folder in self.settings.import_folders]
+        return IMPORTED_GROUP_TIP.format(folders=", ".join(folders) or "no folder (import_folders is empty)")
 
     def browse(self, edit: QLineEdit) -> None:
         path, _ = QFileDialog.getOpenFileName(self, "WAV file", edit.text(), "WAV files (*.wav);;All files (*)")

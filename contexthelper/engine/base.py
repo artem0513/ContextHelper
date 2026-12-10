@@ -72,8 +72,6 @@ class AgentSession(Protocol):
 
 class AgentEngine(Protocol):
     name: str
-    import_hint: str  # where the user finds a session's file on another computer, for the import tooltip
-    import_filter: str  # the file dialog filter for that file
 
     def list_sessions(self, include_headless: bool = False) -> list[SessionInfo]: ...
 
@@ -83,7 +81,9 @@ class AgentEngine(Protocol):
         """A meeting's own fork (session_id) again, with its history, after its process ended."""
         ...
 
-    def import_session(self, file: Path) -> SessionInfo: ...
+    def sync_imports(self) -> list[SessionInfo]:
+        """Copy sessions from another computer found in the watched folders; returns the ones copied."""
+        ...
 
     def new_session(self, role: str) -> AgentSession: ...
 

@@ -71,11 +71,15 @@ Design: [docs/ui-design.md](docs/ui-design.md).
      project with the latest session first; projects with a session from the last 7 days are open. The search
      box filters by title, folder or id; a double-click picks a session and moves to the meeting name.
      **Show headless sessions** also lists sessions started without a window.
-     **Import from another computer…** uses a session that runs on another computer (for example a virtual
-     machine): copy its transcript, `~/.claude/projects/<project folder>/<session id>.jsonl` on that computer, to
-     this one and pick it. It appears under "From another computer". The assistant knows that conversation
-     (decisions, diffs and code it showed) but cannot read the code, which stays on the other computer. Import
-     again to bring a newer copy. The file holds the whole conversation, so move it only where you are allowed to.
+     **Sessions from another computer** (for example a virtual machine) are picked up by themselves. The app
+     looks in your Downloads and Desktop folders, and in the folders you add to `import_folders` in the settings,
+     when the start screen opens and then every minute while it is shown. It looks in each folder and one level
+     down, so a share of that computer's `~/.claude/projects` works, and so does one project folder in it. A
+     session there (`<session id>.jsonl`, or a renamed copy of it) that changed in the last 7 days appears under
+     "From another computer", and a banner names it. A longer copy of it replaces the old one by itself. When a
+     meeting starts on such a session, the app takes the newest copy first. The assistant knows that
+     conversation (decisions, diffs and code it showed) but cannot read the code, which stays on the other
+     computer. The file holds the whole conversation, so copy or share it only where you are allowed to.
    - **General**: no working session. The assistant answers from general knowledge and cannot read your code
      (source `general`). There is no brief.
 

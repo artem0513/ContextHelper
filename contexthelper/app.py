@@ -178,7 +178,7 @@ def main(argv: list[str] | None = None) -> int:
     if needs_setup(settings):
         run_setup(settings)
     engine_name = args.engine or chosen_engine(settings)
-    engine = ENGINES[engine_name](models=settings.models(engine_name))
+    engine = ENGINES[engine_name](models=settings.models(engine_name), import_from=settings.import_folders)
     recognizer, problem = build_recognizer()
     updater = Updater(settings.update_url) if getattr(sys, "frozen", False) else None
     window = MainWindow(settings, EventBus(), engine, recognizer, problem,

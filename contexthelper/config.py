@@ -20,6 +20,11 @@ def default_roles() -> dict[str, dict[str, str]]:
     return {"claude": {"review": "opus", "normal": "sonnet", "filter": "haiku", "hard": "opus"}}
 
 
+def default_import_folders() -> list[str]:
+    """Where a session copied from another computer usually lands."""
+    return ["~/Downloads", "~/Desktop"]
+
+
 def default_hotkeys() -> dict[str, str]:
     return {"ask_now": "ctrl+alt+q", "toggle_active": "ctrl+alt+a"}
 
@@ -39,6 +44,9 @@ class Settings:
     live_text: bool = True
     voices: bool = True
     remember_voices: bool = True  # keep the voices the owner names, to show those people by name in later calls
+    # where sessions from another computer are picked up by themselves: a folder, a share of that computer's
+    # ~/.claude/projects, or one project folder in it
+    import_folders: list[str] = field(default_factory=default_import_folders)
     check_updates: bool = True
     auto_update: bool = True  # at start, install a new version without asking (Windows; never during a meeting)
     update_url: str = ""  # where the release manifest is; empty: this project's GitHub releases

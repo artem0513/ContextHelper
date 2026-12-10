@@ -4,7 +4,7 @@ import os
 import subprocess
 import sys
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -519,7 +519,16 @@ def remote_transcript(folder: Path, name: str = f"{REMOTE_ID}.jsonl", text: str 
 
 def importer(tmp_path) -> ClaudeCodeEngine:
     return ClaudeCodeEngine(projects_dir=tmp_path / "projects", forks_file=tmp_path / "forks.txt",
-                            import_dir=tmp_path / "imported")
+                            import_dir=tmp_path / "imported", import_from=[tmp_path / "downloads", tmp_path / "share"])
+
+
+def imported_copy(tmp_path) -> Path:
+    return tmp_path / "projects" / claude_code.project_key(tmp_path / "imported") / f"{REMOTE_ID}.jsonl"
+
+
+def grow(path: Path, text: str) -> None:
+    with path.open("a", encoding="utf-8") as transcript:
+        transcript.write(json.dumps({"type": "assistant", "sessionId": REMOTE_ID, "message": {"content": text}}) + "\n")
 
 
 def test_project_key_follows_the_claude_folder_naming():
@@ -531,59 +540,123 @@ def test_project_key_follows_the_claude_folder_naming():
         "D--CodexProjects-Tools-ContextHelper"
 
 
-def test_an_imported_session_is_copied_where_resume_finds_it_and_listed_as_from_another_computer(tmp_path):
+def test_a_session_copied_from_another_computer_is_picked_up_where_resume_finds_it(tmp_path):
     engine = importer(tmp_path)
     source = remote_transcript(tmp_path / "downloads")
-    info = engine.import_session(source)
-    target = tmp_path / "projects" / claude_code.project_key(tmp_path / "imported") / f"{REMOTE_ID}.jsonl"
+    [info] = engine.sync_imports()
+    target = imported_copy(tmp_path)
     assert target.read_bytes() == source.read_bytes() and (tmp_path / "imported").is_dir()
+    assert target.stat().st_mtime_ns == source.stat().st_mtime_ns  # when the session last changed, not the copy
     assert (info.id, info.project_dir, info.title, info.imported) == (REMOTE_ID, tmp_path / "imported",
                                                                       "fix the VM clipboard", True)
     [listed] = engine.list_sessions()
     assert (listed.id, listed.project_dir, listed.imported) == (REMOTE_ID, tmp_path / "imported", True)
+    assert engine.sync_imports() == []
 
 
-def test_a_renamed_transcript_keeps_its_session_id_and_a_newer_copy_replaces_the_old(tmp_path):
+def test_a_share_of_the_projects_folder_of_another_computer_is_read_one_level_down(tmp_path):
     engine = importer(tmp_path)
-    engine.import_session(remote_transcript(tmp_path / "downloads", "session (1).jsonl"))
-    engine.import_session(remote_transcript(tmp_path / "downloads", "session (2).jsonl", "newer first line"))
-    [listed] = engine.list_sessions()
-    assert (listed.id, listed.title) == (REMOTE_ID, "newer first line")
+    source = remote_transcript(tmp_path / "share" / "E--other-pc-repo")
+    # a subagent's transcript, one level further down, carries its parent's session id and is longer
+    subagent = write_jsonl(tmp_path / "share" / "E--other-pc-repo" / REMOTE_ID / "subagents" / "agent-1.jsonl",
+                           [{"type": "user", "cwd": "E:\\other-pc\\repo", "sessionId": REMOTE_ID,
+                             "isSidechain": True, "message": {"content": "subagent task " * 20}}])
+    assert [info.id for info in engine.sync_imports()] == [REMOTE_ID]
+    grow(subagent, "the subagent goes on")
+    assert engine.sync_imports() == [] and imported_copy(tmp_path).read_bytes() == source.read_bytes()
 
 
-def test_a_file_that_is_not_a_session_is_refused_and_nothing_is_copied(tmp_path):
+def test_a_longer_copy_replaces_the_old_one_and_a_shorter_one_does_not(tmp_path):
     engine = importer(tmp_path)
-    notes = tmp_path / "notes.jsonl"
-    notes.write_text('{"note": "hello"}\n', encoding="utf-8")
-    with pytest.raises(ValueError, match="not a Claude Code session"):
-        engine.import_session(notes)
-    assert not (tmp_path / "projects").exists()
+    source = remote_transcript(tmp_path / "share")
+    engine.sync_imports()
+    grow(source, "the answer on the other computer")
+    [info] = engine.sync_imports()
+    assert imported_copy(tmp_path).read_bytes() == source.read_bytes() and info.id == REMOTE_ID
+    remote_transcript(tmp_path / "downloads", "session (1).jsonl")  # an older copy, renamed when it was saved
+    assert engine.sync_imports() == [] and imported_copy(tmp_path).read_bytes() == source.read_bytes()
 
 
-def test_a_session_already_on_this_computer_is_returned_without_a_copy(tmp_path):
+def test_only_whole_lines_are_copied_while_the_other_computer_still_writes(tmp_path):
     engine = importer(tmp_path)
-    local = remote_transcript(tmp_path / "projects" / "E--other-pc-repo")
-    info = engine.import_session(local)
-    assert (info.id, info.project_dir, info.imported) == (REMOTE_ID, Path("E:\\other-pc\\repo"), False)
-    assert [path.parent.name for path in (tmp_path / "projects").glob("*/*.jsonl")] == ["E--other-pc-repo"]
+    source = remote_transcript(tmp_path / "share")
+    whole = source.read_bytes()
+    with source.open("ab") as transcript:
+        transcript.write(b'{"type":"assistant","message":{"content":"half a li')
+    engine.sync_imports()
+    assert imported_copy(tmp_path).read_bytes() == whole
+    assert not list(imported_copy(tmp_path).parent.glob("*.part"))
+    with source.open("ab") as transcript:
+        transcript.write(b'ne"}}\n')
+    engine.sync_imports()
+    assert imported_copy(tmp_path).read_bytes() == source.read_bytes()
 
 
-def test_an_imported_session_is_listed_even_if_it_was_started_without_a_window(tmp_path):
+def test_a_session_that_changed_long_ago_is_not_picked_up_but_one_picked_up_before_still_follows(tmp_path):
     engine = importer(tmp_path)
-    source = write_jsonl(tmp_path / "downloads" / f"{REMOTE_ID}.jsonl", [
+    old = remote_transcript(tmp_path / "share")
+    week_ago = (datetime.now() - timedelta(days=claude_code.NEW_IMPORT_DAYS + 1)).timestamp()
+    os.utime(old, (week_ago, week_ago))
+    assert engine.sync_imports() == [] and not imported_copy(tmp_path).exists()
+    os.utime(old, None)
+    engine.sync_imports()
+    grow(old, "more")
+    os.utime(old, (week_ago, week_ago))
+    assert [info.id for info in engine.sync_imports()] == [REMOTE_ID]
+
+
+def test_files_that_are_not_sessions_of_another_computer_are_left_alone(tmp_path):
+    engine = importer(tmp_path)
+    (tmp_path / "downloads").mkdir()
+    (tmp_path / "downloads" / "notes.jsonl").write_text('{"note": "hello"}\n', encoding="utf-8")
+    write_jsonl(tmp_path / "downloads" / f"{REMOTE_ID.replace('7', '9')}.jsonl", [
         {"type": "user", "cwd": "E:\\other-pc\\repo", "turnOrigin": "sdk", "message": {"content": "from -p"}}])
-    engine.import_session(source)
-    assert [s.id for s in engine.list_sessions()] == [REMOTE_ID]
+    local = remote_transcript(tmp_path / "projects" / "E--other-pc-repo")
+    remote_transcript(tmp_path / "downloads", text="a copy of a session that is here")
+    assert engine.sync_imports() == []
+    assert [path for path in (tmp_path / "projects").glob("*/*.jsonl")] == [local]
 
 
-def test_the_fork_of_an_imported_session_runs_in_the_import_folder(engine, calls, tmp_path):
+def test_a_titled_session_started_by_the_app_on_the_other_computer_is_picked_up(tmp_path):
+    engine = importer(tmp_path)
+    write_jsonl(tmp_path / "share" / f"{REMOTE_ID}.jsonl", [
+        {"type": "user", "cwd": "E:\\other-pc\\repo", "turnOrigin": "sdk", "message": {"content": "hello"}},
+        {"type": "custom-title", "customTitle": "VM clipboard", "sessionId": REMOTE_ID}])
+    [info] = engine.sync_imports()
+    assert info.title == "VM clipboard" and [s.id for s in engine.list_sessions()] == [REMOTE_ID]
+
+
+def test_a_folder_that_is_not_there_is_skipped(tmp_path):
+    engine = ClaudeCodeEngine(projects_dir=tmp_path / "projects", import_dir=tmp_path / "imported",
+                              import_from=[tmp_path / "missing", "~/" + "no-such-folder-for-contexthelper"])
+    assert engine.sync_imports() == [] and not (tmp_path / "projects").exists()
+
+
+def test_a_copy_that_fails_is_tried_again_next_time(tmp_path, monkeypatch):
+    engine = importer(tmp_path)
+    remote_transcript(tmp_path / "share")
+    real = claude_code.copy_lines
+
+    def busy(*args):
+        raise PermissionError("the file is in use")
+    monkeypatch.setattr(claude_code, "copy_lines", busy)
+    assert engine.sync_imports() == []
+    monkeypatch.setattr(claude_code, "copy_lines", real)
+    assert [info.id for info in engine.sync_imports()] == [REMOTE_ID]
+
+
+def test_the_fork_of_an_imported_session_takes_the_newest_copy_and_runs_in_the_import_folder(engine, calls, tmp_path):
     engine.import_folder = tmp_path / "imported"
-    info = engine.import_session(remote_transcript(tmp_path / "downloads"))
+    engine.import_from = [tmp_path / "share"]
+    source = remote_transcript(tmp_path / "share")
+    [info] = engine.sync_imports()
+    grow(source, "said a minute before the meeting")
     session = engine.fork(info, "normal")
     try:
         list(session.send("hello"))
     finally:
         session.close()
+    assert imported_copy(tmp_path).read_bytes() == source.read_bytes()
     call = calls()[0]
     assert call["argv"][:3] == ["-p", "--resume", REMOTE_ID] and Path(call["cwd"]) == tmp_path / "imported"
 
