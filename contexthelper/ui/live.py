@@ -292,7 +292,6 @@ class LiveView(QWidget):
         self.finishing = False
         self.closed = False
         self.locked = False
-        self.summary_path = ""
         self.brief: dict | None = None
         self.usage: dict = {}
         self.recognizer_problem = ""
@@ -569,7 +568,6 @@ class LiveView(QWidget):
             self.brief_action.setEnabled(True)
             self.end_turn()
         elif kind == "summary":
-            self.summary_path = data.get("path", "")
             self.end_turn()
         elif kind == "agenda":
             self.agenda.set_state(data)

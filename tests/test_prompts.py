@@ -281,3 +281,23 @@ def test_an_empty_section_becomes_a_plain_dash_instead_of_a_lone_bullet(text, ex
 def test_the_summary_prompt_asks_for_a_plain_dash_under_an_empty_section():
     text = prompts.summary("[them 10:00:00] hi")
     assert 'under an empty section write "—" alone on its line, not as a list item' in text
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("TITLE: Алерты и доступ\n## Decisions\n- x", ("Алерты и доступ", "## Decisions\n- x")),
+    ('**Title:** "Retry plan review"\n\n## Decisions\n- y', ("Retry plan review", "## Decisions\n- y")),
+    ("## Decisions\n- no title", ("", "## Decisions\n- no title")),
+    ("## Decisions\n- y\nTITLE: late", ("", "## Decisions\n- y\nTITLE: late")),
+    ("TITLE: -\n## D", ("", "## D")),
+    ("TITLE:\n## Decisions\n- shipped", ("", "## Decisions\n- shipped")),
+    ("TITLE:   \n\n## Decisions", ("", "## Decisions")),
+    ("TITLE: " + "x" * 80, ("x" * 60, "")),
+])
+def test_the_title_comes_off_the_first_line_of_the_summary(text, expected):
+    assert prompts.split_title(text) == expected
+
+
+def test_the_summary_prompt_asks_for_a_short_title_first():
+    text = prompts.summary("[them 10:00:00] hi")
+    assert "Start with one line in exactly this form:\nTITLE: <2 to 6 words" in text
+    assert text.index("TITLE:") < text.index("## Decisions")

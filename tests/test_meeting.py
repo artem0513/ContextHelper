@@ -1380,3 +1380,123 @@ def test_the_summary_file_and_text_have_no_lone_bullets(tmp_path):
     text = meeting.finish()
     assert text == "## Decisions\n- Ship on Friday.\n\n## What to change\n—\n\n## What I promised\n—"
     assert (meeting.folder / "summary.md").read_text(encoding="utf-8") == text + "\n"
+
+
+def test_a_voice_named_in_one_meeting_is_recognised_by_name_in_the_next(tmp_path):
+    first, _, events, _ = build(tmp_path)
+    first.commit(Utterance("them", "We moved the release", 0.0, 3.0, vector=voice(1, 0.1)))
+    first.commit(Utterance("them", "I can take the migration", 4.0, 7.0, vector=voice(0, 1)))
+    first.rename_voice("v1", "Felipe")
+    first.rename_voice("v1", "Santiago")
+    first.commit(Utterance("them", "And the tests too", 8.0, 10.0, vector=voice(1, 0.2)))
+    first.finish()
+    saved = json.loads((tmp_path / "people.json").read_text(encoding="utf-8"))["people"]
+    assert list(saved) == ["Santiago"] and saved["Santiago"][first.id]["count"] == 2
+    second, _, later, _ = build(tmp_path / "later", people_file=tmp_path / "people.json")
+    second.commit(Utterance("them", "Hi all, quick update", 0.0, 3.0, vector=voice(1, 0.15)))
+    assert [u["who"] for u in later.of("utterance")] == ["Voice 1"]
+    second.commit(Utterance("them", "The release moved to Friday", 4.0, 7.0, vector=voice(1, 0.12)))
+    assert later.of("voices")[-1] == {"labels": {"v1": "Santiago"}}
+    assert [u["who"] for u in later.of("utterance")] == ["Voice 1", "Santiago"]
+    second.finish()
+    text = (second.folder / "transcript.md").read_text(encoding="utf-8")
+    assert text.count("[them Santiago ") == 2
+    saved = json.loads((tmp_path / "people.json").read_text(encoding="utf-8"))["people"]
+    assert list(saved["Santiago"]) == [first.id]
+
+
+def test_without_remembering_voices_nothing_is_saved_or_recognised(tmp_path):
+    meeting, _, events, _ = build(tmp_path, remember_voices=False)
+    meeting.commit(Utterance("them", "We moved the release", 0.0, 3.0, vector=voice(1, 0.1)))
+    meeting.rename_voice("v1", "Santiago")
+    meeting.finish()
+    assert not (tmp_path / "people.json").exists() and meeting.people is None
+
+
+def test_the_summary_names_the_meeting_and_its_folder(tmp_path):
+    meeting, engine, events, clock = build(tmp_path)
+    engine.replies = ["TITLE: Алерты и доступ к логам\n## Decisions\n- Добавить в группы."]
+    meeting.start()
+    say(meeting, clock, "them", "Добавим тебя в группы алертов")
+    old = meeting.folder
+    assert meeting.finish() == "## Decisions\n- Добавить в группы."
+    assert meeting.name == "Алерты и доступ к логам" and not old.exists()
+    assert meeting.folder == old.parent / f"{old.name.rsplit('_', 1)[0]}_Алерты и доступ к логам"
+    assert (meeting.folder / "summary.md").read_text(encoding="utf-8") == "## Decisions\n- Добавить в группы.\n"
+    transcript = (meeting.folder / "transcript.md").read_text(encoding="utf-8")
+    assert transcript.startswith("# Алерты и доступ к логам (") and "Добавим тебя в группы алертов" in transcript
+    assert events.of("renamed") == [{"name": "Алерты и доступ к логам", "folder": str(meeting.folder)}]
+    assert meeting.transcript_path == meeting.folder / "transcript.md"
+
+
+def test_a_taken_name_gets_a_number_and_no_title_keeps_the_day_name(tmp_path):
+    meeting, engine, events, clock = build(tmp_path)
+    engine.replies = ["TITLE: Retro\n## Decisions\n- x"]
+    meeting.start()
+    say(meeting, clock, "them", "Let us start the retro")
+    (meeting.folder.parent / meeting_module.folder_name("Retro", meeting.started)).mkdir()
+    meeting.finish()
+    assert meeting.folder.name.endswith("_Retro-2") and meeting.name == "Retro"
+    plain, plain_engine, plain_events, plain_clock = build(tmp_path / "plain")
+    plain.start()
+    say(plain, plain_clock, "them", "Let us start")
+    folder = plain.folder
+    plain.finish()
+    assert plain.folder == folder and plain.name == "Sprint review" and plain_events.of("renamed") == []
+
+
+def test_a_folder_that_cannot_be_renamed_keeps_its_name(tmp_path, monkeypatch):
+    meeting, engine, events, clock = build(tmp_path)
+    engine.replies = ["TITLE: Retro\n## Decisions\n- x"]
+    meeting.start()
+    say(meeting, clock, "them", "Let us start the retro")
+    folder = meeting.folder
+
+    def locked(self, target):
+        raise PermissionError("the folder is in use")
+    monkeypatch.setattr(type(folder), "rename", locked)
+    assert meeting.finish() == "## Decisions\n- x"
+    assert meeting.folder == folder and meeting.name == "Sprint review" and events.of("renamed") == []
+
+
+def test_a_discarded_meeting_takes_back_the_voices_it_saved(tmp_path):
+    kept, _, _, _ = build(tmp_path)
+    kept.commit(Utterance("them", "We moved the release", 0.0, 3.0, vector=voice(1, 0.1)))
+    kept.rename_voice("v1", "Santiago")
+    kept.finish()
+    meeting, _, _, _ = build(tmp_path / "second", people_file=tmp_path / "people.json")
+    meeting.commit(Utterance("them", "I can take the migration", 0.0, 3.0, vector=voice(0, 1)))
+    meeting.rename_voice("v1", "Maria")
+    meeting.commit(Utterance("them", "Me too", 4.0, 7.0, vector=voice(1, 0.1)))
+    meeting.rename_voice("v2", "Santiago")
+    assert sorted(json.loads((tmp_path / "people.json").read_text(encoding="utf-8"))["people"]) == ["Maria",
+                                                                                                    "Santiago"]
+    assert meeting.discard()
+    saved = json.loads((tmp_path / "people.json").read_text(encoding="utf-8"))["people"]
+    assert list(saved) == ["Santiago"] and list(saved["Santiago"]) == [kept.id]
+
+
+def test_the_folder_rename_tries_again_when_a_file_is_briefly_in_use(tmp_path, monkeypatch):
+    monkeypatch.setattr(meeting_module, "RENAME_WAIT_S", 0.01)
+    meeting, engine, events, clock = build(tmp_path)
+    engine.replies = ["TITLE: Retro\n## Decisions\n- x"]
+    meeting.start()
+    say(meeting, clock, "them", "Let us start the retro")
+    rename = type(meeting.folder).rename
+    tries = []
+
+    def busy_once(self, target):
+        tries.append(target)
+        if len(tries) == 1:
+            raise PermissionError("in use by another process")
+        return rename(self, target)
+    monkeypatch.setattr(type(meeting.folder), "rename", busy_once)
+    meeting.finish()
+    assert len(tries) == 2 and meeting.name == "Retro" and meeting.folder.name.endswith("_Retro")
+
+
+def test_a_folder_name_is_read_back_the_way_it_was_written(tmp_path):
+    when = datetime(2026, 12, 10, 10, 40)
+    assert meeting_module.folder_parts(folder_name("Алерты: доступ", when)) == (when, "Алерты_ доступ")
+    assert meeting_module.folder_parts("notes") is None
+    assert meeting_module.folder_parts("2026-13-40_9999_bad") is None

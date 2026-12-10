@@ -83,8 +83,8 @@ Design: [docs/ui-design.md](docs/ui-design.md).
    the blockers you want to clear in an interview. The window keeps the agenda of each working session (and one
    for General).
 
-   Then name the meeting (the placeholder numbers the meetings of the day, "Meeting 1", "Meeting 2", and starts
-   again from 1 the next day), choose the answers (**Full**: answers, comments and next steps; **Fast**: for
+   There is no name to type: a meeting is "Meeting 1", "Meeting 2" (numbered per day) while it runs, and the
+   summary at the end names it by what it was about; its folder gets that name too. Choose the answers (**Full**: answers, comments and next steps; **Fast**: for
    quick questions such as an interview, see below) and the audio (system sound + microphone; on macOS the
    system sound comes from BlackHole, see [docs/install.md](docs/install.md)). The window remembers these
    choices. There is no model to choose: My work always uses the strong model, a general meeting the normal one
@@ -131,8 +131,14 @@ Design: [docs/ui-design.md](docs/ui-design.md).
    - **Voices**: each line of the other side gets a voice label ("Voice 1", "Voice 2", ...) from a small voice
      model that runs on your computer (no extra service, no cost). Click a label to name the person; give two labels
      the same name to join them. The names go into the transcript and to the assistant, so it sees who asks whom.
+     A voice you name is saved on this computer (`people.json`), and in later calls that person's lines get their
+     name by themselves after they have said a couple of longer phrases; if one is wrong, click the label and
+     correct it. **History → Saved voices** lists them with **Forget**; `remember_voices: false` in the settings
+     turns saving and recognising off.
      When your microphone picks up the call from the speakers, those lines are recognized by their voice and not
      shown as yours.
+   - **History** (start screen, top right): every meeting on this computer, newest first, with its summary,
+     transcript and suggestions, **Copy** and **Open folder**.
    - **Transcript** is a chat: the others on the left, you on the right. While the other side speaks, their words
      appear right away in a muted bubble ending with "…" (live text); when the phrase ends, the exact line replaces
      it, and only that line goes to the assistant. Your own lines appear when they are final: you know what you

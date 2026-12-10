@@ -20,6 +20,7 @@ from contexthelper.triggers import ASKED
 from contexthelper.ui import theme
 from contexthelper.ui.background import Background
 from contexthelper.ui.dialogs import BriefDialog, ConfirmDialog, NotesDialog
+from contexthelper.ui.history import HistoryView
 from contexthelper.ui.hotkeys import GlobalHotkeys, key_sequence
 from contexthelper.ui.icon import app_icon
 from contexthelper.ui.live import HOTKEY_ACTIONS, NORMAL, SOURCE_LABELS, LiveView, limit_text
@@ -145,10 +146,14 @@ class MainWindow(QMainWindow):
         self.summary_view.save_transcript.connect(self.save_transcript)
         self.summary_view.open_folder.connect(self.open_folder)
         self.summary_view.new_meeting.connect(self.new_meeting)
+        self.history_view = HistoryView(settings)
+        self.history_view.back.connect(self.back_to_start)
+        self.start_view.history_clicked.connect(self.show_history)
         self.stack = QStackedWidget()
         self.stack.setObjectName("screens")
         self.stack.addWidget(self.start_view)
         self.stack.addWidget(self.summary_view)
+        self.stack.addWidget(self.history_view)
         self.stack.setMinimumWidth(MIN_SIZE[0])
         self.start_view.setMinimumHeight(MIN_SIZE[1])
         self.setCentralWidget(self.stack)
@@ -533,8 +538,10 @@ class MainWindow(QMainWindow):
         self.summary_meeting = live.meeting
         if text:
             QGuiApplication.clipboard().setText(text)
-        path = live.summary_path or (str(live.meeting.folder / "summary.md") if text else "")
-        self.summary_view.set_agenda(live.meeting.agenda_state()["items"])
+        meeting = live.meeting
+        path = str(meeting.folder / "summary.md") if text else ""  # the folder has the meeting's final name now
+        self.summary_view.set_meeting(meeting.name, meeting.transcript.started_at, meeting.is_general)
+        self.summary_view.set_agenda(meeting.agenda_state()["items"])
         self.summary_view.set_summary(text, path, f"{error}" if error is not None else "", live.auto_finished)
         self.stack.setCurrentWidget(self.summary_view)
         self.mini.close()
@@ -545,7 +552,6 @@ class MainWindow(QMainWindow):
         self.drop_live()
         self.summary_meeting = None
         self.stack.setCurrentWidget(self.start_view)
-        self.start_view.update_placeholder()
         self.start_view.tree.setFocus()
 
     def current_meeting(self) -> Meeting | None:
@@ -590,6 +596,14 @@ class MainWindow(QMainWindow):
             return
         self.remember(save_dir=str(Path(path).parent))
         self.confirm(f"Transcript saved to {path}")
+
+    def show_history(self) -> None:
+        self.history_view.load()
+        self.stack.setCurrentWidget(self.history_view)
+
+    def back_to_start(self) -> None:
+        self.stack.setCurrentWidget(self.start_view)
+        self.start_view.tree.setFocus()
 
     def open_folder(self) -> None:
         meeting = self.current_meeting()

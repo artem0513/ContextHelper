@@ -27,17 +27,20 @@ from contexthelper.events import Event, EventBus
 from contexthelper.meeting import Meeting
 from contexthelper.transcript import Utterance
 from contexthelper.triggers import ASKED, ATTENTION, Alert
+from contexthelper.ui import history as history_module
 from contexthelper.ui import window as window_module
+from contexthelper.ui.dialogs import NotesDialog
+from contexthelper.ui.history import VoicesDialog
 from contexthelper.ui.hotkeys import WM_HOTKEY, GlobalHotkeys
 from contexthelper.ui.icon import CANVAS, app_icon, icon_image
 from contexthelper.ui.live import (IDLE_LISTENING, NORMAL, NOTHING, THINKING, LiveView, limit_text, usage_chip,
                                    usage_text)
 from contexthelper.ui.start import (COUNT_ROLE, ENGINE_ROLE, FAST, FULL, GENERAL, MAX_SAVED_AGENDAS, NO_SESSION,
                                     PATH_ROLE, PREPARE_TEXT, TIME_ROLE, StartView, friendly_time, group_sessions)
-from contexthelper.ui.dialogs import NotesDialog
 from contexthelper.ui.summary import SummaryView
 from contexthelper.ui.window import GLOBAL_ONLY_ON_WINDOWS, MainWindow, transcript_name
 from contexthelper.version import VERSION
+from contexthelper.voices import People
 from fakes import SUMMARY, FakeEngine, NullSource, ScriptedRecognizer, session_info, settings, silence
 
 APP = QApplication.instance() or QApplication([])
@@ -428,16 +431,15 @@ def test_flow_start_live_summary_and_back(tmp_path):
     view = window.start_view
     del window.make_source
     assert window.stack.currentWidget() is view and view.tree.topLevelItemCount() == 1
-    assert view.selected_session().id == "work-session" and view.name.placeholderText() == "Meeting 1"
+    assert view.selected_session().id == "work-session" and view.meeting_name() == "Meeting 1"
     assert view.primary.text() == PREPARE_TEXT and not view.secondary.isHidden()
     assert view.answers.value() == FULL
-    view.name.setText("Standup")
     view.audio.setCurrentIndex(view.audio.findData("files"))
     view.me_file.setText(str(me))
     view.them_file.setText(str(them))
     view.primary.click()
     live = window.live
-    assert window.stack.currentWidget() is live and live.meeting.name == "Standup"
+    assert window.stack.currentWidget() is live and live.meeting.name == "Meeting 1"
     meeting = live.meeting
     assert (meeting.role, meeting.language, meeting.listener.language) == ("review", "en", "en")
     assert isinstance(meeting.source, FileAudioSource) and meeting.listening and not meeting.is_general
@@ -452,7 +454,7 @@ def test_flow_start_live_summary_and_back(tmp_path):
     assert live.finishing and not live.ask.isEnabled() and live.state_label.text() == "Finishing…"
     summary = window.summary_view
     assert window.stack.currentWidget() is summary and not summary.waiting.isHidden() and not summary.copy.isEnabled()
-    assert summary.subtitle.text().startswith(f"Standup · {meeting.transcript.started_at:%d %b %Y}")
+    assert summary.subtitle.text().startswith(f"Meeting 1 · {meeting.transcript.started_at:%d %b %Y}")
     assert pump(lambda: summary.text, timeout=30)
     assert summary.waiting.isHidden() and summary.copy.isEnabled()
     assert QGuiApplication.clipboard().text() == SUMMARY
@@ -465,7 +467,7 @@ def test_flow_start_live_summary_and_back(tmp_path):
     assert summary.agenda.isHidden()
     window.summary_view.new.click()
     assert window.stack.currentWidget() is view and window.live is None
-    assert view.name.placeholderText() == "Meeting 2"
+    assert view.meeting_name() == "Meeting 2"
     view.secondary.click()
     assert window.live is not None and window.live.meeting is not meeting and not window.live.preparing
     window.live.meeting.discard()
@@ -495,7 +497,7 @@ def test_general_meeting_needs_no_session_and_skips_the_brief(tmp_path):
     view.tree.clearSelection()
     view.kind.buttons[GENERAL].click()
     assert view.pages.currentIndex() == 1 and view.secondary.isHidden() and view.primary.text() == "Start"
-    assert view.name.placeholderText() == "Meeting 1"
+    assert view.meeting_name() == "Meeting 1"
     view.primary.click()
     live = window.live
     assert live.meeting.is_general and live.meeting.session_info is None and live.meeting.name == "Meeting 1"
@@ -538,9 +540,9 @@ def test_a_meeting_that_cannot_be_created_is_reported(tmp_path, monkeypatch):
 
 def test_copy_and_save_transcript_give_the_original_language(tmp_path, monkeypatch):
     window = make_window(tmp_path)
-    window.start_view.name.setText("Sprint: review")
     window.start_view.secondary.click()
     meeting = window.meeting
+    meeting.name = "Sprint: review"
     meeting.transcript.append(Utterance("them", "Why retry twice?", 1.0, 2.0))
     meeting.translations[0] = "Почему дважды?"
     QGuiApplication.clipboard().setText("")
@@ -578,7 +580,6 @@ def test_copy_and_save_transcript_give_the_original_language(tmp_path, monkeypat
 def test_start_over_asks_first_then_discards_and_starts_a_new_meeting(tmp_path, monkeypatch):
     engine = FakeEngine()
     window = make_window(tmp_path, engine=engine)
-    window.start_view.name.setText("Retro")
     window.begin(False)
     first = window.meeting
     marker = first.folder / "marker.txt"
@@ -600,7 +601,7 @@ def test_start_over_asks_first_then_discards_and_starts_a_new_meeting(tmp_path, 
     assert pump(lambda: window.meeting is not first, timeout=10)
     second = window.meeting
     assert not marker.exists() and first.finished and first.discarded
-    assert (second.name, second.role, second.session_info.id) == ("Retro", first.role, first.session_info.id)
+    assert (second.name, second.role, second.session_info.id) == (first.name, first.role, first.session_info.id)
     assert second.listening and window.live.preparing
     assert pump(lambda: window.live.prepared)
     end(window)
@@ -734,14 +735,14 @@ def test_session_picker_shows_projects_with_their_sessions(tmp_path):
     assert projects[2].child(1).data(0, TIME_ROLE) == "1 Oct 2026"
     assert first.toolTip(0) == "PROJ-142 retry policy\na1\n2026-12-05 22:33" and first.data(0, ENGINE_ROLE) is None
     assert view.selected_session().id == "a1" and first.isSelected()
-    assert view.name.placeholderText() == "Meeting 1" and view.meeting_name() == "Meeting 1"
+    assert view.meeting_name() == "Meeting 1"
     assert view.count.text() == "5 sessions in 3 projects"
     view.sessions_loaded(SESSIONS + [SessionInfo("other", "x1", TOOLS, "Other engine", datetime(2026, 12, 5, 8))], None)
     assert tree.topLevelItem(1).child(0).data(0, ENGINE_ROLE) == "other"
     assert view.selected_session().id == "a1"
     view.sessions_loaded([], None)
     assert tree.topLevelItemCount() == 0 and view.count.text() == "No sessions found"
-    assert view.selected_session() is None and view.name.placeholderText() == "Meeting 1"
+    assert view.selected_session() is None and view.meeting_name() == "Meeting 1"
     view.sessions_loaded(None, RuntimeError("cli missing"))
     assert view.message.text.text() == "Could not list your sessions: cli missing"
 
@@ -798,11 +799,10 @@ def test_project_rows_are_not_sessions_and_a_double_click_picks_a_session(tmp_pa
     assert billing.isExpanded()
     point = tree.visualItemRect(tools.child(0)).center()
     QTest.mouseClick(tree.viewport(), Qt.MouseButton.LeftButton, pos=point)
-    assert view.selected_session().id == "b1" and not view.name.hasFocus()
+    assert view.selected_session().id == "b1" and not view.agenda_edit.hasFocus()
     QTest.mouseDClick(tree.viewport(), Qt.MouseButton.LeftButton, pos=point)
     QTest.mouseRelease(tree.viewport(), Qt.MouseButton.LeftButton, pos=point)
-    assert view.selected_session().id == "b1" and view.name.hasFocus()
-    assert view.name.placeholderText() == "Meeting 1"
+    assert view.selected_session().id == "b1" and view.agenda_edit.hasFocus()
     view.close()
 
 
@@ -1435,21 +1435,32 @@ def test_my_work_uses_the_strong_model_and_a_general_meeting_the_normal_one(tmp_
     assert "interview" in view.answers.buttons[FAST].toolTip()
 
 
-def test_meetings_are_numbered_per_day_and_a_typed_name_wins(tmp_path):
+def test_meetings_are_numbered_per_day_until_their_summary_names_them(tmp_path):
     window = make_window(tmp_path)
     view = window.start_view
-    assert view.name.placeholderText() == "Meeting 1"
+    assert view.meeting_name() == "Meeting 1" and not hasattr(view, "name")
     view.secondary.click()
     assert window.meeting.is_general and window.meeting.name == "Meeting 1"
     second = make_window(tmp_path)
-    assert second.start_view.name.placeholderText() == "Meeting 2"
-    second.start_view.name.setText("Client sync")
-    second.start_view.secondary.click()
-    assert second.meeting.name == "Client sync"
-    assert make_window(tmp_path).start_view.name.placeholderText() == "Meeting 3"
-    end(second)
-    assert make_window(tmp_path).start_view.name.placeholderText() == "Meeting 2"
+    assert second.start_view.meeting_name() == "Meeting 2"
     end(window)
+    assert make_window(tmp_path).start_view.meeting_name() == "Meeting 1"
+
+
+def test_the_summary_screen_shows_the_name_the_summary_gave_the_meeting(tmp_path):
+    engine = FakeEngine(replies=["TITLE: Retry plan review\n## Decisions\n- Retry once a day."])
+    window = make_window(tmp_path, engine=engine)
+    window.start_view.secondary.click()
+    meeting = window.meeting
+    meeting.transcript.append(Utterance("them", "Let us retry once a day", 0.0, 2.0))
+    window.live.confirm_finish = lambda: True
+    window.live.finish_button.click()
+    summary = window.summary_view
+    assert pump(lambda: summary.text, timeout=30)
+    assert summary.subtitle.text().startswith("Retry plan review · ") and meeting.name == "Retry plan review"
+    assert meeting.folder.name.endswith("_Retry plan review") and summary.path.endswith("summary.md")
+    assert Path(summary.path).parent == meeting.folder and Path(summary.path).exists()
+    assert summary.text == "## Decisions\n- Retry once a day."
 
 
 def test_the_live_bar_shows_which_context_the_assistant_uses(tmp_path):
@@ -1810,3 +1821,78 @@ def test_an_update_without_notes_has_no_whats_new_link(tmp_path):
     banner = window.start_view.update_banner
     assert pump(lambda: not banner.isHidden())
     assert banner.link.isHidden()
+
+
+def past_meeting(root, name, summary=None, hints=None):
+    folder = root / name
+    folder.mkdir(parents=True)
+    (folder / "transcript.md").write_text(f"# {name}\n\n- [them 10:00:01] Hello\n", encoding="utf-8")
+    if summary is not None:
+        (folder / "summary.md").write_text(summary, encoding="utf-8")
+    if hints is not None:
+        (folder / "hints.md").write_text(hints, encoding="utf-8")
+    return folder
+
+
+def test_past_meetings_are_read_from_their_folders_newest_first(tmp_path):
+    root = tmp_path / "meetings"
+    past_meeting(root, "2026-12-09_1729_Retry plan")
+    past_meeting(root, "2026-12-10_1040_Алерты")
+    past_meeting(root, "2026-12-10_1040_Алерты-2")
+    (root / "notes").mkdir()
+    (root / "2026-13-40_9999_bad date").mkdir()
+    (root / "2026-12-10_1100_file.txt").write_text("x", encoding="utf-8")
+    found = history_module.past_meetings(root)
+    assert [(m.name, f"{m.when:%Y-%m-%d %H:%M}") for m in found] == [
+        ("Алерты-2", "2026-12-10 10:40"), ("Алерты", "2026-12-10 10:40"), ("Retry plan", "2026-12-09 17:29")]
+    assert history_module.past_meetings(tmp_path / "none") == []
+
+
+def test_the_history_screen_shows_a_meetings_summary_transcript_and_suggestions(tmp_path):
+    window = make_window(tmp_path)
+    root = window.settings.meetings_dir
+    past_meeting(root, "2026-12-09_1729_Retry plan", summary="## Decisions\n- Retry once a day.",
+                 hints="- [17:30:01] (question) SAY: Once a day.")
+    past_meeting(root, "2026-12-10_1040_Алерты")
+    window.start_view.history_button.click()
+    history = window.history_view
+    assert window.stack.currentWidget() is history and history.list.count() == 2
+    assert history.selected().name == "Алерты" and history.empty.isHidden()
+    assert history.browser.toPlainText() == "No summary was written for this meeting." and not history.copy.isEnabled()
+    history.list.setCurrentRow(1)
+    assert "Retry once a day." in history.browser.toPlainText() and history.copy.isEnabled()
+    history.pages.set_value("transcript")
+    assert "Hello" in history.browser.toPlainText()
+    history.pages.set_value("hints")
+    assert "Once a day." in history.browser.toPlainText()
+    QGuiApplication.clipboard().setText("")
+    history.copy.click()
+    assert QGuiApplication.clipboard().text() == "- [17:30:01] (question) SAY: Once a day."
+    past_meeting(root, "2026-12-11_0900_Newest")
+    history.load()
+    assert history.list.count() == 3 and history.selected().name == "Retry plan"
+    history.back_button.click()
+    assert window.stack.currentWidget() is window.start_view
+
+
+def test_with_no_meetings_the_history_screen_says_so(tmp_path):
+    window = make_window(tmp_path)
+    window.show_history()
+    history = window.history_view
+    assert not history.empty.isHidden() and history.list_card.isHidden() and history.sheet.isHidden()
+
+
+def test_saved_voices_are_listed_and_can_be_forgotten_after_a_confirmation(tmp_path):
+    people = People(tmp_path / "people.json")
+    people.remember("Santiago", "m1", np.ones(8) / np.sqrt(8), 3)
+    people.remember("Maria", "m1", np.eye(8)[0], 3)
+    dialog = VoicesDialog(None, people)
+    assert list(dialog.rows) == ["Maria", "Santiago"] and dialog.empty.isHidden()
+    answers = [False, True]
+    dialog.confirm = lambda name: answers.pop(0)
+    dialog.rows["Maria"].forget.click()
+    assert People(tmp_path / "people.json").names() == ["Maria", "Santiago"]
+    dialog.rows["Maria"].forget.click()
+    assert People(tmp_path / "people.json").names() == ["Santiago"] and list(dialog.rows) == ["Santiago"]
+    empty = VoicesDialog(None, People(tmp_path / "nobody.json"))
+    assert not empty.rows and not empty.empty.isHidden()

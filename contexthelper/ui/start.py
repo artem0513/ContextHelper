@@ -185,6 +185,7 @@ class StartView(QWidget):
     begin = Signal(bool)
     begin_general = Signal()
     settings_clicked = Signal()
+    history_clicked = Signal()
 
     def __init__(self, settings: Settings, engine: AgentEngine, parent=None,
                  now: Callable[[], datetime] = datetime.now):
@@ -206,6 +207,8 @@ class StartView(QWidget):
         self.update_button = button("Update", "primary", "download", "Install the new version",
                                     height=theme.BUTTON_HEIGHT)
         self.update_button.hide()
+        self.history_button = button("History", "ghost", "clock", "Past meetings: summaries, transcripts and saved voices")
+        self.history_button.clicked.connect(lambda checked=False: self.history_clicked.emit())
         self.key_banner = Banner(closable=False)
         self.key_banner.action.connect(self.settings_clicked.emit)
         self.message = Banner()
@@ -269,9 +272,6 @@ class StartView(QWidget):
         self.pages.addWidget(work)
         self.pages.addWidget(general_page)
 
-        self.name = QLineEdit()
-        self.name.setFixedHeight(theme.BUTTON_HEIGHT)
-        self.name.returnPressed.connect(lambda: self.primary.click())
         self.agendas: dict[str, list[str]] = {}
         self.agenda_key = ""
         self.agenda_edit = QPlainTextEdit()
@@ -312,7 +312,7 @@ class StartView(QWidget):
         form.setColumnStretch(1, 1)
         agenda_label = label("Agenda", tone="muted")
         agenda_label.setContentsMargins(0, 7, 0, 0)
-        for number, (text, field) in enumerate((("Meeting name", self.name), (agenda_label, self.agenda_edit),
+        for number, (text, field) in enumerate(((agenda_label, self.agenda_edit),
                                                 ("Answers", row(self.answers, None)),
                                                 ("Audio", row(self.audio, None)),
                                                 (self.me_label, self.me_row), (self.them_label, self.them_row))):
@@ -334,7 +334,7 @@ class StartView(QWidget):
                              margins=(24, 14, 24, 14)))
         bottom.layout().setStretch(0, 1)
 
-        body = column(row(logo, title, None, self.update_button, self.settings_button, spacing=10), 4, self.key_banner, self.update_banner, self.message,
+        body = column(row(logo, title, None, self.update_button, self.history_button, self.settings_button, spacing=10), 4, self.key_banner, self.update_banner, self.message,
                       row(question, None, self.kind), self.pages, form, spacing=14, margins=(24, 18, 24, 18))
         self.filler = QWidget()
         self.filler.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Expanding)
@@ -348,8 +348,8 @@ class StartView(QWidget):
         self.setTabOrder(self.kind.buttons[WORK], self.kind.buttons[GENERAL])
         for first, second in ((self.kind.buttons[GENERAL], self.filter), (self.filter, self.refresh),
                               (self.refresh, self.tree), (self.tree, self.import_button),
-                              (self.import_button, self.headless), (self.headless, self.name),
-                              (self.name, self.agenda_edit), (self.agenda_edit, self.answers.buttons[FULL]),
+                              (self.import_button, self.headless), (self.headless, self.agenda_edit),
+                              (self.agenda_edit, self.answers.buttons[FULL]),
                               (self.answers.buttons[FULL], self.answers.buttons[FAST]),
                               (self.answers.buttons[FAST], self.audio), (self.audio, self.me_file),
                               (self.me_file, self.me_browse), (self.me_browse, self.them_file),
@@ -384,7 +384,6 @@ class StartView(QWidget):
         self.secondary.setVisible(not general)
         self.primary.setText(GENERAL_START_TEXT if general else PREPARE_TEXT)
         self.primary.setToolTip(GENERAL_START_TIP if general else PREPARE_TIP)
-        self.update_placeholder()
         self.update_model_line()
         self.switch_agenda()
 
@@ -407,9 +406,6 @@ class StartView(QWidget):
     def agenda(self) -> list[str]:
         lines = (" ".join(line.split()) for line in self.agenda_edit.toPlainText().splitlines())
         return [line for line in lines if line]
-
-    def update_placeholder(self) -> None:
-        self.name.setPlaceholderText(day_name(self.settings.meetings_dir, self.now()))
 
     def set_limit(self, text: str) -> None:
         self.limit_text = text
@@ -499,13 +495,12 @@ class StartView(QWidget):
     def item_double_clicked(self, item: QTreeWidgetItem, column: int = 0) -> None:
         if item.data(0, SESSION_ROLE) is not None:
             self.tree.setCurrentItem(item)
-            self.name.setFocus()
+            self.agenda_edit.setFocus()
 
     def selection_changed(self) -> None:
         session = self.selected_session()
         if session is not None:
             self.wanted_session = session.id
-        self.update_placeholder()
         self.switch_agenda()
 
     def selected_session(self) -> SessionInfo | None:
@@ -519,8 +514,8 @@ class StartView(QWidget):
         return self.kind.value() == GENERAL
 
     def meeting_name(self) -> str:
-        self.update_placeholder()
-        return self.name.text().strip() or self.name.placeholderText()
+        """The name a meeting has until its summary names it by what it was about."""
+        return day_name(self.settings.meetings_dir, self.now())
 
     def role(self, general: bool | None = None) -> str:
         return NORMAL if (self.is_general() if general is None else general) else REVIEW

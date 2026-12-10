@@ -27,7 +27,7 @@ from contexthelper.stt.base import Recognizer
 from contexthelper.transcript import ME, THEM, TYPED, Transcript, Utterance
 from contexthelper.translation import Translator, mostly_latin
 from contexthelper.triggers import ActivatedContext, Alert, ModeChange, SendTurn, Triggers
-from contexthelper.voices import VoiceBook, shared_model
+from contexthelper.voices import People, VoiceBook, shared_model
 from contexthelper.vad import Segmenter
 
 TICK_S = 0.25
@@ -44,7 +44,12 @@ NO_SPEECH = "No speech was recorded."
 AGENDA_NOT_PREPARED = "Could not prepare your questions: they stay as you wrote them"
 MAX_CHECK_CHARS = 12000
 BAD_FILENAME = re.compile(r'[<>:"/\\|?*\x00-\x1f]+')
+MAX_SAME_NAME = 999  # meetings of the same minute and name get -2, -3, ... after the name
 FOLDER_DAY = "%Y-%m-%d"  # a meeting folder starts with its day, then the time: 2026-12-10_1430_<name>
+FOLDER_TIME = f"{FOLDER_DAY}_%H%M"
+FOLDER = re.compile(r"^(\d{4}-\d{2}-\d{2}_\d{4})_(.+)$")  # the folder names FOLDER_TIME and folder_name make
+RENAME_TRIES = 3  # a file just written can stay open a moment in a virus scanner or indexer on Windows
+RENAME_WAIT_S = 0.3
 DAY_NAME = "Meeting {number}"
 STOP = object()
 log = logging.getLogger(__name__)
@@ -56,12 +61,23 @@ def spoken(items: list[Utterance]) -> list[Utterance]:
 
 def folder_name(name: str, when: datetime) -> str:
     safe = BAD_FILENAME.sub("_", name).strip(" ._")[:60] or "meeting"
-    return f"{when:{FOLDER_DAY}_%H%M}_{safe}"
+    return f"{when:{FOLDER_TIME}}_{safe}"
 
 
 def name_of_folder(folder: str) -> str:
     """The meeting name part of a folder name made by folder_name."""
     return folder.split("_", 2)[-1]
+
+
+def folder_parts(folder: str) -> tuple[datetime, str] | None:
+    """When a meeting started and its name, from a folder name made by folder_name; None for other folders."""
+    match = FOLDER.match(folder)
+    if match is None:
+        return None
+    try:
+        return datetime.strptime(match[1], FOLDER_TIME), match[2]
+    except ValueError:
+        return None
 
 
 def timing_text(heard: float | None, first: float | None, total: float) -> str:
@@ -85,11 +101,15 @@ def day_name(root: Path, when: datetime) -> str:
     return DAY_NAME.format(number=number)
 
 
+def folder_choices(root: Path, name: str, when: datetime):
+    base = folder_name(name, when)
+    for number in range(1, MAX_SAME_NAME + 1):
+        yield root / (base if number == 1 else f"{base}-{number}")
+
+
 def create_folder(root: Path, name: str, when: datetime) -> Path:
     root.mkdir(parents=True, exist_ok=True)
-    base = folder_name(name, when)
-    for number in range(1, 1000):
-        folder = root / (base if number == 1 else f"{base}-{number}")
+    for folder in folder_choices(root, name, when):
         try:
             folder.mkdir()
             return folder
@@ -118,8 +138,11 @@ class Meeting:
         self.t0 = clock()
         self.id = uuid.uuid4().hex[:12]
         started = datetime.now()
+        self.started = started
+        self.title = ""  # what the summary says the call was about: the meeting's name once it is over
         self.folder_path = create_folder(Path(settings.meetings_dir), name, started)
-        self.voices = VoiceBook()
+        self.people = People(settings.people_file) if settings.remember_voices else None
+        self.voices = VoiceBook(people=self.people)
         self.voices_renamed = False
         voice_model = shared_model() if settings.voices else None
         self.transcript = Transcript(self.folder_path / "transcript.md", started,
@@ -243,10 +266,10 @@ class Meeting:
         self.rules_sent = True
         self.glossary = prompts.parse_glossary(reply)
         brief = prompts.without_glossary(reply)
-        brief_path = self.folder / "brief.md"
         with self.file_lock:
             if self.discarded:
                 return False
+            brief_path = self.folder / "brief.md"
             brief_path.write_text(brief + "\n", encoding="utf-8")
             (self.folder / "glossary.json").write_text(json.dumps(self.glossary, ensure_ascii=False, indent=2) + "\n",
                                                        encoding="utf-8")
@@ -405,6 +428,7 @@ class Meeting:
             try:
                 stopped = self.stop_threads()
                 self.flush_echo()
+                self.save_voices()
                 if self.voices_renamed:
                     self.transcript.rewrite()
                 if stopped:
@@ -420,8 +444,54 @@ class Meeting:
                 self.translator.close()
                 self.evaluator.close()
                 self.publish_usage()
+            if self.title:
+                self.rename(self.title)
             self.status("finished")
             return text
+
+    def rename(self, name: str) -> bool:
+        """Give the finished meeting its name: the folder, the transcript's heading and the name change together."""
+        name = " ".join(name.split())
+        if not name or name == self.name:
+            return False
+        with self.file_lock:
+            root = self.folder_path.parent
+            target = next((folder for folder in folder_choices(root, name, self.started)
+                           if folder == self.folder_path or not folder.exists()), None)
+            if target is None or target == self.folder_path:
+                return False
+            with self.transcript.lock:  # a line that comes late waits, then goes to the new folder
+                if not self.move_folder(target):
+                    return False
+                self.folder_path = target
+                self.name = name
+                self.transcript.path = target / "transcript.md"
+                self.transcript.title = f"{name} ({self.started:%Y-%m-%d %H:%M})"
+            try:
+                self.transcript.rewrite()
+            except OSError as error:
+                log.warning("transcript heading not updated: %s", error)
+        self.publish("renamed", name=name, folder=str(target))
+        return True
+
+    def move_folder(self, target: Path) -> bool:
+        for attempt in range(RENAME_TRIES):
+            try:
+                self.folder_path.rename(target)
+                return True
+            except OSError as error:
+                if attempt + 1 == RENAME_TRIES:
+                    log.warning("meeting folder not renamed to %s: %s", target.name, error)
+                    return False
+                time.sleep(RENAME_WAIT_S)
+        return False
+
+    def forget_voices(self) -> None:
+        """Take back the voices this meeting saved: it is being thrown away."""
+        if self.people is None:
+            return
+        for name, _, _ in self.voices.owner_names():
+            self.people.drop(name, self.id)
 
     def discard(self) -> bool:
         with self.end_lock:
@@ -436,6 +506,7 @@ class Meeting:
                 self.drop_agent(self.agent)
                 self.translator.close()
                 self.evaluator.close()
+                self.forget_voices()
                 self.status("discarded")
             return self.remove_folder()
 
@@ -495,9 +566,21 @@ class Meeting:
             self.publish("echo", drops=found)
 
     def rename_voice(self, key: str, name: str) -> None:
+        earlier = self.voices.named_by_owner.get(self.voices.resolve(key), "")
         self.voices.rename(key, name)
         self.voices_renamed = True
+        if self.people is not None:
+            if earlier and earlier != " ".join(name.split()):
+                self.people.drop(earlier, self.id)
+            self.save_voices()
         self.publish("voices", labels=self.voices.labels())
+
+    def save_voices(self) -> None:
+        """Keep the voices the owner named in this meeting, so later calls know those people."""
+        if self.people is None:
+            return
+        for name, vector, count in self.voices.owner_names():
+            self.people.remember(name, self.id, vector, count)
 
     def release_echo(self) -> None:
         with self.echo_lock:
@@ -518,6 +601,9 @@ class Meeting:
             return
         if utterance.speaker == THEM:
             utterance.voice = self.voices.assign(utterance.vector, seconds, utterance.start)
+            if self.voices.recognize(utterance.voice):
+                self.voices_renamed = True
+                self.publish("voices", labels=self.voices.labels())
         elif utterance.speaker == ME:
             self.voices.learn_owner(utterance.vector, seconds)
         with self.append_lock:
@@ -1006,6 +1092,7 @@ class Meeting:
                                  rules=False)
             if text is None:
                 return None
+            self.title, text = prompts.split_title(text)
             text = prompts.tidy_summary(text)
         else:
             text = NO_SPEECH + (f"\n\n## Agenda\n{prompts.agenda_lines(agenda)}" if agenda else "")

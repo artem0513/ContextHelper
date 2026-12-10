@@ -134,6 +134,16 @@ more). A "them" line carries its voice key; the transcript writes its label afte
 same name on two labels joins them into one voice. The names reach every line at once, and `transcript.md` is
 written again at the end with them.
 
+Saved voices (`voices.People`, setting `people_file`, default `~/.contexthelper/people.json`; `remember_voices`
+turns it off): a voice the owner names is saved as one averaged unit vector per meeting and person (with its phrase
+count; the newest 10 meetings per person). Naming the same voice again in that meeting replaces that meeting's part,
+and a voice the owner renames from one name to another is taken off the first name. The meeting saves again at the
+end with the final voice. In a later meeting, `VoiceBook.recognize` compares a voice without a name, once it has two
+long phrases, with the saved people: at a cosine of 0.6 or more and 0.08 above the next person, the voice gets that
+name (two voices of one person join, as with a rename), the window gets a `voices` event and `transcript.md` is
+written with the name at the end. A voice whose name the owner removed is never named by itself again. The file is
+written whole through a temporary file; a broken file is ignored. Nothing leaves the computer.
+
 Updates (`contexthelper/updates.py`, only in the installed app): at start the window asks the manifest (setting
 `update_url`; default the GitHub API `releases/latest` of this repository) for the latest release. A release whose
 `tag_name` is newer than `VERSION`, not a draft or prerelease, with this platform's installer among its assets and
@@ -336,6 +346,13 @@ lists, no decorative dashes, no stacked hedges, no jargon the others did not use
   `brief.md`, `glossary.json`, `summary.md`, `usage.json`, `false_alarms.jsonl`, `screenshots/`. A general
   meeting has no `brief.md` or `glossary.json`. Translations are not written anywhere.
 - The summary is never written into the working session: it goes to the clipboard and to `summary.md`.
+- Naming: a meeting starts as "Meeting N" (per day). The summary prompt asks for a first line
+  `TITLE: <2 to 6 words>`; it comes off the summary (only on the first line, at most 60 characters), and once the
+  meeting is over `rename()` moves the folder to `<day>_<HHMM>_<title>` (with -2, -3 when taken), updates the name
+  and the transcript's heading and publishes `renamed` (`name`, `folder`). A folder that cannot be renamed keeps
+  its name. Without a summary or a title the meeting keeps "Meeting N".
+- History (`ui/history.py`): reads the meeting folders (`<day>_<HHMM>_<name>`, newest first) and shows their
+  `summary.md`, `transcript.md` and `hints.md`.
 
 ## Platforms and packaging
 - Windows and macOS share all code. Differences: the "them" channel (speaker loopback on Windows, a virtual

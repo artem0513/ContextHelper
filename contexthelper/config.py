@@ -38,6 +38,7 @@ class Settings:
     auto_finish_silence_s: float = 90.0
     live_text: bool = True
     voices: bool = True
+    remember_voices: bool = True  # keep the voices the owner names, to show those people by name in later calls
     check_updates: bool = True
     update_url: str = ""  # where the release manifest is; empty: this project's GitHub releases
     passive_timeout_s: float = 240.0
@@ -55,6 +56,7 @@ class Settings:
     them_device: str = ""
     roles: dict[str, dict[str, str]] = field(default_factory=default_roles)
     meetings_dir: Path = HOME / "meetings"
+    people_file: Path = HOME / "people.json"
     hotkeys: dict[str, str] = field(default_factory=default_hotkeys)
     ui_state: dict = field(default_factory=dict)
     path: Path = field(default=SETTINGS_FILE, repr=False, compare=False)
@@ -95,6 +97,7 @@ class Settings:
     def to_dict(self) -> dict:
         data = {f.name: getattr(self, f.name) for f in fields(self) if f.name != "path"}
         data["meetings_dir"] = str(self.meetings_dir)
+        data["people_file"] = str(self.people_file)
         return data
 
     def save(self, path: Path | None = None) -> Path:

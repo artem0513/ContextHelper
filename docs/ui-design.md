@@ -31,8 +31,9 @@ References: live-suggestion overlays (Cluely, Final Round AI) for the floating p
   accent bar on the left). "Show headless sessions" stays as a small option under the list, next to a small
   ghost button "Import from another computer…" (a file dialog for a session transcript; the session is then
   selected, under the group "From another computer", and a success banner names it).
-- Meeting name (placeholder "Meeting N": the meetings of the day are numbered from 1, and the next day starts
-  again from 1; a number that is already taken today is skipped).
+- No meeting name field: a meeting is "Meeting N" while it runs (the meetings of the day are numbered from 1, and
+  the next day starts again from 1; a number already taken today is skipped), and its summary names it at the end.
+- Header: **History** (ghost, clock icon) before Settings opens the History screen.
 - **Agenda**: a plain text field, "What to go through: questions or topics, one per line (optional)", 3 lines high (2 when the
   window is small), for My work and General. The text is remembered per working session (General has its own) in
   `ui_state`; picking another session shows that session's agenda.
@@ -114,6 +115,16 @@ References: live-suggestion overlays (Cluely, Final Round AI) for the floating p
 - An empty section shows "—" on its own line: the summary prompt asks for it, and a list item that holds only a
   dash ("- -", which Markdown would show as a lone bullet and nest the next list under) is turned into it before
   the summary is saved, copied and shown.
+
+### History
+- Title "History", "Meetings saved on this computer", and **Saved voices** (secondary, small) at the top right.
+- Left, a 300 px card: one 44 px row per meeting folder, newest first, the name on the left and "10 Dec, 10:40"
+  muted on the right; the selected row has the accent tint.
+- Right, a card: a segmented control **Summary / Transcript / Suggestions**, the page rendered as Markdown (a
+  muted sentence when the file is missing), **Copy** and **Open folder** under it.
+- With no meetings, one muted sentence instead of the two cards. Footer: **Back to start screen** on the right.
+- **Saved voices** opens a small window: the saved people, each with **Forget** (asks first), "Kept only on this
+  computer, to show these people by name in later calls."
 
 ### 4. Mini prompter
 - Frameless, always on top, about 440 × 130, rounded, slightly translucent, draggable; remembers its position.

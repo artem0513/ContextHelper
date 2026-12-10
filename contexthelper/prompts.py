@@ -52,6 +52,8 @@ COVERAGE_FIELD = re.compile(r"^[\s>*_#`-]*(status|answer|left)[\s*_`]*:[\s*_`]*(
 POINT_MARK = re.compile(r"^\s*(?:[-*•]|\d+[.)])\s*")
 EMPTY_ITEM = re.compile(r"^[ \t]*[-*+•][ \t]*(?:[-–—][ \t]*)?$", re.M)  # an empty list item, with or without a dash
 EMPTY_SECTION = "—"
+TITLE_LINE = re.compile(r"^[ \t>*_#`-]*title[ \t*_`]*:[ \t*_`]*(.*?)[ \t*_`]*$\n?", re.I | re.M)
+MAX_TITLE_CHARS = 60
 MAX_QUESTIONS = 3
 COVERED, PARTIAL, NOT_DISCUSSED = "covered", "partial", "not_discussed"
 CHOICE_MARK = "|"
@@ -243,7 +245,9 @@ def summary(transcript_block: str = "", agenda: list[dict] | tuple = ()) -> str:
 The owner's agenda for this call, each item on one line in its original wording, with its status and what was said about it. Start from these and add what the transcript says:
 {agenda_lines(agenda)}
 """ if agenda else ""
-    return f"""The call is over. {NOT_HINT} Write the meeting summary for the owner in Markdown, in the language of the call, with exactly these sections:
+    return f"""The call is over. {NOT_HINT} Write the meeting summary for the owner in Markdown, in the language of the call. Start with one line in exactly this form:
+TITLE: <2 to 6 words in the language of the call that name what the call was about, for the list of past meetings>
+Then exactly these sections:
 ## Decisions
 What was decided and who decided it.
 ## What to change
@@ -413,6 +417,16 @@ def parse_coverage(text: str, ids: list[int] | tuple) -> dict[int, tuple[str, st
         results[number] = (coverage_status(fields.get("status", "")), "" if answer.lower() in NOTHING else answer,
                            left[:MAX_QUESTIONS])
     return results or None
+
+
+def split_title(text: str) -> tuple[str, str]:
+    """The TITLE line of a summary reply, and the summary without it; no title when there is no such line."""
+    match = TITLE_LINE.search(text or "")
+    if match is None or text[:match.start()].strip():  # only a title before everything else counts
+        return "", text or ""
+    title = clean(match[1])[:MAX_TITLE_CHARS].strip()
+    rest = (text[:match.start()] + text[match.end():]).strip()
+    return ("" if title.lower() in NOTHING else title), rest
 
 
 def tidy_summary(text: str) -> str:

@@ -1,9 +1,11 @@
+import json
+
 import numpy as np
 import pytest
 
 from contexthelper.audio import SAMPLE_RATE
-from contexthelper.voices import (BANKS, BLEED_WITHOUT_OWNER, GROUP_PHRASES, MEL_BINS, MODEL_FILE, SAME_VOICE,
-                                  VoiceBook, VoiceModel, fbank)
+from contexthelper.voices import (BANKS, BLEED_WITHOUT_OWNER, GROUP_PHRASES, KNOWN_VOICE, MEL_BINS, MODEL_FILE,
+                                  SAME_VOICE, SAVED_MEETINGS, People, VoiceBook, VoiceModel, fbank)
 
 
 def unit(*values) -> np.ndarray:
@@ -123,3 +125,130 @@ def test_a_new_voice_after_two_were_joined_gets_a_label_of_its_own():
     assert book.assign(fourth, 2.0) == "v4"
     book.rename("v4", "Ivan")
     assert book.label("v3") == "Voice 3" and book.label("v4") == "Ivan" and book.label("v2") == "Maria"
+
+
+def test_saved_people_are_matched_only_when_clearly_closest_and_survive_a_restart(tmp_path):
+    path = tmp_path / "people.json"
+    people = People(path)
+    assert people.match(A) == "" and people.names() == []
+    people.remember("Santiago", "m1", A, 4)
+    people.remember("Maria", "m1", B, 3)
+    again = People(path)
+    assert again.names() == ["Maria", "Santiago"]
+    assert again.match(A2) == "Santiago" and again.match(B) == "Maria" and again.match(C) == ""
+    between = unit(1, 1)
+    assert float(between @ A) >= KNOWN_VOICE - 0.2 and again.match(between) == ""
+    assert again.forget("Maria") and not again.forget("Maria") and People(path).names() == ["Santiago"]
+
+
+def test_one_meeting_counts_once_per_person_and_only_the_newest_meetings_are_kept(tmp_path):
+    path = tmp_path / "people.json"
+    people = People(path)
+    people.remember("Santiago", "m1", A, 4)
+    people.remember("Santiago", "m1", A2, 6)
+    assert list(People(path).people["Santiago"]) == ["m1"] and People(path).people["Santiago"]["m1"]["count"] == 6
+    data = json.loads(path.read_text(encoding="utf-8"))
+    for number in range(SAVED_MEETINGS + 3):
+        data["people"]["Santiago"][f"old{number}"] = {"vector": list(A), "count": 1, "at": f"2026-01-{number + 1:02d}"}
+    path.write_text(json.dumps(data), encoding="utf-8")
+    people.remember("Santiago", "m2", A, 2)
+    assert len(People(path).people["Santiago"]) == SAVED_MEETINGS and "m2" in People(path).people["Santiago"]
+    people.drop("Santiago", "m2")
+    assert "m2" not in People(path).people["Santiago"]
+
+
+def test_a_broken_people_file_is_ignored(tmp_path):
+    path = tmp_path / "people.json"
+    path.write_text("{not json", encoding="utf-8")
+    assert People(path).names() == []
+    path.write_text('{"people": {"X": {"m": {"vector": "bad", "count": 1}}, "": {}, "Y": 5}}', encoding="utf-8")
+    assert People(path).names() == []
+    good = {"vector": list(A), "count": 2, "at": "2026-12-01T10:00:00"}
+    path.write_text(json.dumps({"people": {"Ann": {"a": {**good, "count": "5"}, "b": {**good, "count": None},
+                                                    "c": {**good, "count": True}, "d": {**good, "vector": [1, "x"]},
+                                                    "e": {key: value for key, value in good.items() if key != "at"},
+                                                    "f": {**good, "vector": []}},
+                                           "Bob": {"m": good}}}), encoding="utf-8")
+    people = People(path)
+    assert people.names() == ["Bob"] and people.match(A) == "Bob"
+    people.remember("Bob", "n", A2, 3)
+    assert sorted(People(path).people["Bob"]) == ["m", "n"]
+
+
+def test_a_voice_gets_the_name_of_a_saved_person_after_it_said_enough_unless_the_owner_said_otherwise(tmp_path):
+    people = People(tmp_path / "people.json")
+    people.remember("Santiago", "earlier", A, 5)
+    book = VoiceBook(people=people)
+    key = book.assign(A2, 2.0)
+    assert book.recognize(key) == "" and book.label(key) == "Voice 1"
+    book.assign(A, 2.0)
+    assert book.recognize(key) == "Santiago" and book.label(key) == "Santiago"
+    assert book.recognize(key) == "" and book.owner_names() == []
+    other = book.assign(B, 2.0)
+    book.assign(B, 2.0)
+    book.rename(other, "Maria")
+    assert book.recognize(other) == "" and [name for name, _, _ in book.owner_names()] == ["Maria"]
+    book.rename(other, "")
+    assert book.recognize(other) == "" and book.label(other) == "Voice 2" and book.owner_names() == []
+    assert VoiceBook().recognize(key) == ""
+
+
+def test_a_saved_voice_from_another_voice_model_is_left_out_of_matching(tmp_path):
+    path = tmp_path / "people.json"
+    people = People(path)
+    people.remember("Old model", "m1", np.ones(4) / 2, 3)
+    people.remember("Santiago", "m1", A, 3)
+    assert People(path).match(A2) == "Santiago"
+    assert People(path).match(np.ones(4) / 2) == "Old model"
+
+
+def test_two_windows_saving_voices_keep_each_others_people(tmp_path):
+    path = tmp_path / "people.json"
+    first, second = People(path), People(path)
+    first.remember("Santiago", "m1", A, 3)
+    second.remember("Maria", "m2", B, 3)
+    assert People(path).names() == ["Maria", "Santiago"]
+    first.forget("Maria")
+    assert People(path).names() == ["Santiago"]
+
+
+def test_a_voice_the_owner_unnamed_is_not_named_again_from_the_saved_people(tmp_path):
+    people = People(tmp_path / "people.json")
+    people.remember("Santiago", "earlier", A, 5)
+    book = VoiceBook(people=people)
+    key = book.assign(A2, 2.0)
+    book.assign(A, 2.0)
+    assert book.recognize(key) == "Santiago"
+    book.rename(key, "")
+    assert book.label(key) == "Voice 1"
+    book.assign(A, 2.0)
+    assert book.recognize(key) == "" and book.label(key) == "Voice 1"
+
+
+def test_a_second_voice_like_a_saved_person_keeps_its_own_label_and_nothing_is_joined(tmp_path):
+    people = People(tmp_path / "people.json")
+    people.remember("Santiago", "earlier", A, 5)
+    book = VoiceBook(people=people)
+    first = book.assign(B, 2.0)
+    book.assign(B, 2.0)
+    book.rename(first, "Santiago")
+    second = book.assign(A, 2.0)
+    book.assign(A2, 2.0)
+    assert second != first and book.recognize(second) == ""
+    assert book.label(second) == "Voice 2" and book.aliases == {}
+    assert [(name, count) for name, _, count in book.owner_names()] == [("Santiago", 2)]
+
+
+def test_a_name_the_owner_gives_while_a_match_runs_is_kept(tmp_path):
+    people = People(tmp_path / "people.json")
+    people.remember("Santiago", "earlier", A, 5)
+    book = VoiceBook(people=people)
+    key = book.assign(A2, 2.0)
+    book.assign(A, 2.0)
+    match = people.match
+
+    def slow_match(vector):
+        book.rename(key, "Felipe")
+        return match(vector)
+    people.match = slow_match
+    assert book.recognize(key) == "" and book.label(key) == "Felipe"
