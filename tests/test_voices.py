@@ -2,8 +2,8 @@ import numpy as np
 import pytest
 
 from contexthelper.audio import SAMPLE_RATE
-from contexthelper.voices import (BANKS, BLEED_WITHOUT_OWNER, MEL_BINS, MODEL_FILE, SAME_VOICE, VoiceBook, VoiceModel,
-                                  fbank)
+from contexthelper.voices import (BANKS, BLEED_WITHOUT_OWNER, GROUP_PHRASES, MEL_BINS, MODEL_FILE, SAME_VOICE,
+                                  VoiceBook, VoiceModel, fbank)
 
 
 def unit(*values) -> np.ndarray:
@@ -94,3 +94,20 @@ def test_the_same_sound_from_the_speakers_is_bleed_even_before_the_owner_is_know
     far = unit(1, 0.12, 1.5)
     assert float(far @ A) < BLEED_WITHOUT_OWNER and not book_far.is_bleed(far, at=101.0)
     assert book.is_bleed(near, at=130.0) == (float(near @ book.voices[0].center) >= BLEED_WITHOUT_OWNER)
+
+
+def test_a_voice_counts_as_a_person_once_it_has_spoken_a_few_long_phrases():
+    book = VoiceBook()
+    assert book.people() == 0
+    for _ in range(GROUP_PHRASES):
+        book.assign(A, 3.0)
+    book.assign(B, 2.0)
+    assert book.people() == 1
+    book.assign(B, 2.0)
+    book.assign(B, 0.9)
+    assert book.people() == 1
+    book.assign(B, 2.0)
+    assert book.people() == 2
+    book.rename("v2", "Maria")
+    book.rename("v1", "Maria")
+    assert book.people() == 1

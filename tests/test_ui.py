@@ -32,8 +32,9 @@ from contexthelper.ui.hotkeys import WM_HOTKEY, GlobalHotkeys
 from contexthelper.ui.icon import CANVAS, app_icon, icon_image
 from contexthelper.ui.live import (IDLE_LISTENING, NORMAL, NOTHING, THINKING, LiveView, limit_text, usage_chip,
                                    usage_text)
-from contexthelper.ui.start import (COUNT_ROLE, ENGINE_ROLE, GENERAL, GENERAL_NAME, MAX_SAVED_AGENDAS, NO_SESSION,
+from contexthelper.ui.start import (COUNT_ROLE, ENGINE_ROLE, FAST, FULL, GENERAL, MAX_SAVED_AGENDAS, NO_SESSION,
                                     PATH_ROLE, PREPARE_TEXT, TIME_ROLE, StartView, friendly_time, group_sessions)
+from contexthelper.ui.summary import SummaryView
 from contexthelper.ui.window import GLOBAL_ONLY_ON_WINDOWS, MainWindow, transcript_name
 from contexthelper.version import VERSION
 from fakes import SUMMARY, FakeEngine, NullSource, ScriptedRecognizer, session_info, settings, silence
@@ -404,8 +405,9 @@ def test_flow_start_live_summary_and_back(tmp_path):
     view = window.start_view
     del window.make_source
     assert window.stack.currentWidget() is view and view.tree.topLevelItemCount() == 1
-    assert view.selected_session().id == "work-session" and view.name.placeholderText() == "Working session"
+    assert view.selected_session().id == "work-session" and view.name.placeholderText() == "Meeting 1"
     assert view.primary.text() == PREPARE_TEXT and not view.secondary.isHidden()
+    assert view.answers.value() == FULL
     view.name.setText("Standup")
     view.audio.setCurrentIndex(view.audio.findData("files"))
     view.me_file.setText(str(me))
@@ -437,8 +439,10 @@ def test_flow_start_live_summary_and_back(tmp_path):
     QGuiApplication.clipboard().setText("")
     window.summary_view.copy.click()
     assert QGuiApplication.clipboard().text() == SUMMARY
+    assert summary.agenda.isHidden()
     window.summary_view.new.click()
     assert window.stack.currentWidget() is view and window.live is None
+    assert view.name.placeholderText() == "Meeting 2"
     view.secondary.click()
     assert window.live is not None and window.live.meeting is not meeting and not window.live.preparing
     window.live.meeting.discard()
@@ -447,16 +451,17 @@ def test_flow_start_live_summary_and_back(tmp_path):
 def test_saved_choices_are_restored(tmp_path):
     window = make_window(tmp_path)
     view = window.start_view
-    view.mode.set_value("normal")
+    view.answers.set_value(FAST)
     view.kind.set_value(GENERAL)
     view.primary.click()
-    assert window.settings.ui_state == {"kind": "general", "mode": "normal", "audio": "system",
+    assert window.meeting.fast and window.live.fast.isChecked()
+    assert window.settings.ui_state == {"kind": "general", "fast": True, "audio": "system",
                                         "session": "work-session", "agendas": {}}
     saved = json.loads(window.settings.path.read_text(encoding="utf-8"))["ui_state"]
     assert saved["kind"] == "general"
     end(window)
     again = make_window(tmp_path, ui_state=saved)
-    assert again.start_view.kind.value() == GENERAL and again.start_view.mode.value() == "normal"
+    assert again.start_view.kind.value() == GENERAL and again.start_view.answers.value() == FAST
     assert again.start_view.audio.currentData() == "system"
 
 
@@ -467,10 +472,11 @@ def test_general_meeting_needs_no_session_and_skips_the_brief(tmp_path):
     view.tree.clearSelection()
     view.kind.buttons[GENERAL].click()
     assert view.pages.currentIndex() == 1 and view.secondary.isHidden() and view.primary.text() == "Start"
-    assert view.name.placeholderText() == GENERAL_NAME and view.mode.buttons["review"].text() == "Strong model"
+    assert view.name.placeholderText() == "Meeting 1"
     view.primary.click()
     live = window.live
-    assert live.meeting.is_general and live.meeting.session_info is None and live.meeting.name == GENERAL_NAME
+    assert live.meeting.is_general and live.meeting.session_info is None and live.meeting.name == "Meeting 1"
+    assert live.meeting.role == "normal" and not live.meeting.fast
     assert not live.preparing and not live.brief_action.isVisible() and live.meeting.listening
     assert live.mode_pill.text() == "Active"
     window.summary_meeting = None
@@ -705,26 +711,28 @@ def test_session_picker_shows_projects_with_their_sessions(tmp_path):
     assert projects[2].child(1).data(0, TIME_ROLE) == "1 Oct 2026"
     assert first.toolTip(0) == "PROJ-142 retry policy\na1\n2026-12-05 22:33" and first.data(0, ENGINE_ROLE) is None
     assert view.selected_session().id == "a1" and first.isSelected()
-    assert view.name.placeholderText() == "PROJ-142 retry policy" and view.meeting_name() == "PROJ-142 retry policy"
+    assert view.name.placeholderText() == "Meeting 1" and view.meeting_name() == "Meeting 1"
     assert view.count.text() == "5 sessions in 3 projects"
     view.sessions_loaded(SESSIONS + [SessionInfo("other", "x1", TOOLS, "Other engine", datetime(2026, 12, 5, 8))], None)
     assert tree.topLevelItem(1).child(0).data(0, ENGINE_ROLE) == "other"
     assert view.selected_session().id == "a1"
     view.sessions_loaded([], None)
     assert tree.topLevelItemCount() == 0 and view.count.text() == "No sessions found"
-    assert view.selected_session() is None and view.name.placeholderText() == "Meeting"
+    assert view.selected_session() is None and view.name.placeholderText() == "Meeting 1"
     view.sessions_loaded(None, RuntimeError("cli missing"))
     assert view.message.text.text() == "Could not list your sessions: cli missing"
 
 
 def test_the_remembered_session_is_selected(tmp_path):
     view = StartView(config(tmp_path), FakeEngine(), now=lambda: NOW)
-    view.restore({"kind": "work", "mode": "normal", "audio": "files", "session": "b1"})
+    view.restore({"kind": "work", "fast": True, "audio": "files", "session": "b1"})
     view.sessions_loaded(SESSIONS, None)
-    assert view.selected_session().id == "b1" and view.mode.value() == "normal"
+    assert view.selected_session().id == "b1" and view.answers.value() == FAST
     assert view.audio.currentData() == "files" and not view.me_row.isHidden()
-    view.restore({"kind": "bogus", "mode": 3, "audio": None, "session": 5})
-    assert view.kind.value() == "work" and view.mode.value() == "normal"
+    view.restore({"kind": "bogus", "fast": 3, "mode": "review", "audio": None, "session": 5})
+    assert view.kind.value() == "work" and view.answers.value() == FAST
+    view.restore({"fast": False})
+    assert view.answers.value() == FULL
 
 
 def test_session_filter_expands_matching_projects_and_selects_a_match(tmp_path):
@@ -771,7 +779,7 @@ def test_project_rows_are_not_sessions_and_a_double_click_picks_a_session(tmp_pa
     QTest.mouseDClick(tree.viewport(), Qt.MouseButton.LeftButton, pos=point)
     QTest.mouseRelease(tree.viewport(), Qt.MouseButton.LeftButton, pos=point)
     assert view.selected_session().id == "b1" and view.name.hasFocus()
-    assert view.name.placeholderText() == "Setup screen"
+    assert view.name.placeholderText() == "Meeting 1"
     view.close()
 
 
@@ -1112,13 +1120,15 @@ QUESTIONS = ["When do we freeze the release branch?", "Who owns the database mig
              "Is the file limit checked on the server too?", "Budget for load tests", "Next steps"]
 
 
-def agenda_state(current=3, checking=False, asked=True):
-    statuses = ["answered", "partial", "current", "skipped", "open"]
+def agenda_state(current=3, checking=False, asked=True, statuses=("answered", "partial", "current", "skipped", "open")):
     items = []
     for number, (text, status) in enumerate(zip(QUESTIONS, statuses), 1):
-        items.append({"id": number, "text": text, "ask": f"{text} (spoken)" if number == 3 else text, "criteria": [],
+        questions = {2: ["Who owns it?", "Who rolls it back?"], 5: ["Who does what?", "By when?"]}.get(number, [text])
+        left = {2: ["Who rolls it back?"], 3: [f"{text} (spoken)", "Which limit?"]}.get(number, questions)
+        items.append({"id": number, "text": text, "ask": f"{text} (spoken)" if number == 3 else text,
+                      "questions": questions, "left": [] if status in ("answered", "skipped") else left,
                       "status": status, "answer": {1: "Friday 18:00", 2: "Maria owns it"}.get(number, ""),
-                      "follow_up": "And who rolls it back?" if number == 2 else "", "asked": number == 3 and asked})
+                      "asked": number == 3 and asked})
     return {"items": items, "current": current, "checking": checking}
 
 
@@ -1132,36 +1142,59 @@ def test_the_agenda_panel_shows_the_current_question_progress_and_the_checklist(
     live = LiveView(meeting)
     panel = live.agenda
     assert not panel.isHidden() and panel.progress.text() == "0 of 5 done"
-    assert panel.line.text == QUESTIONS[0] and panel.caption.text() == "ASK"
-    assert panel.state.text() == "Ask it when it fits" and len(panel.rows) == 4
+    assert panel.line.text == QUESTIONS[0] and panel.caption.text() == "ASK" and panel.then.isHidden()
+    assert panel.state.text() == "Bring it up when it fits" and len(panel.rows) == 4
     live.handle(event(meeting, "agenda", **agenda_state()))
     assert panel.progress.text() == "2 of 5 done" and panel.strip.statuses == ["answered", "partial", "current",
                                                                                "skipped", "open"]
     assert panel.line.text == f"{QUESTIONS[2]} (spoken)" and panel.question.full_text == f"3. {QUESTIONS[2]}"
-    assert panel.state.text() == "Waiting for their answer" and not panel.asked_button.isEnabled()
+    assert not panel.then.isHidden() and panel.then.full_text == "Then: Which limit?"
+    assert panel.state.text() == "Waiting for their answer"
     answered, partial, skipped, waiting = panel.rows
     assert [row.item_id for row in panel.rows] == [1, 2, 4, 5]
     assert answered.answer.full_text == "Friday 18:00" and not answered.answer.isHidden()
-    assert answered.text.property("tone") == "muted" and not answered.reopen.isHidden()
-    assert not partial.follow_up.isHidden() and partial.follow_up.text.full_text == "And who rolls it back?"
-    assert partial.answer.isHidden() and skipped.icon.status == "skipped" and not skipped.reopen.isHidden()
-    assert waiting.reopen.isHidden() and waiting.answer.isHidden() and waiting.follow_up.isHidden()
+    assert answered.text.property("tone") == "muted" and not answered.reopen.isHidden() and answered.chevron.isHidden()
+    assert partial.answer.full_text == "Maria owns it" and not partial.chevron.isHidden() and not partial.expanded
+    assert partial.details.isHidden() and skipped.icon.status == "skipped" and not skipped.reopen.isHidden()
+    assert skipped.chevron.isHidden() and waiting.reopen.isHidden() and waiting.answer.isHidden()
+    assert not waiting.chevron.isHidden() and waiting.details.isHidden()
     live.handle(event(meeting, "agenda", **agenda_state(checking=True)))
-    assert panel.state.text() == "Checking their answer…"
+    assert panel.state.text() == "Checking what was covered…"
     live.handle(event(meeting, "agenda", **agenda_state(current=2)))
-    assert panel.caption.text() == "FOLLOW-UP" and panel.line.text == "And who rolls it back?"
+    assert panel.caption.text() == "FOLLOW-UP" and panel.line.text == "Who rolls it back?" and panel.then.isHidden()
     assert panel.question.full_text == "2. So far: Maria owns it" and panel.icon.status == "partial"
-    assert panel.state.text() == "Partly answered" and panel.asked_button.isEnabled()
+    assert panel.state.text() == "Partly covered"
     live.handle(event(meeting, "agenda", **agenda_state(current=None)))
     assert panel.line.isHidden() and panel.details.isHidden() and not panel.empty.isHidden()
-    assert panel.empty.text() == "All your questions are done." and len(panel.rows) == 5
+    assert panel.empty.text() == "Your whole agenda is covered." and len(panel.rows) == 5
     assert live.ask_line() == ""
+
+
+def test_an_agenda_row_opens_to_show_what_was_said_and_the_questions_still_to_ask(tmp_path):
+    meeting = agenda_meeting(tmp_path)
+    live = LiveView(meeting)
+    live.resize(820, 900)
+    live.show()
+    live.handle(event(meeting, "agenda", **agenda_state()))
+    panel = live.agenda
+    closed = panel.rows[1].height()
+    panel.rows[1].chevron.click()
+    partial = panel.rows[1]
+    assert partial.expanded and not partial.details.isHidden() and partial.height() > closed
+    assert [line.full_text for line in partial.lines] == ["So far: Maria owns it", "• Who rolls it back?"]
+    assert partial.lines[1].property("tone") == "amber"
+    panel.rows[3].chevron.click()
+    assert [line.full_text for line in panel.rows[3].lines] == ["• Who does what?", "• By when?"]
+    live.handle(event(meeting, "agenda", **agenda_state(checking=True)))
+    assert panel.rows[1].expanded and panel.rows[3].expanded
+    panel.rows[1].chevron.click()
+    assert not panel.rows[1].expanded and panel.rows[1].details.isHidden()
+    live.close()
 
 
 def test_the_agenda_buttons_rows_and_collapse_drive_the_meeting(tmp_path):
     meeting = agenda_meeting(tmp_path)
     calls = []
-    meeting.agenda_asked = lambda: calls.append(("asked",))
     meeting.agenda_skip = lambda: calls.append(("skip",))
     meeting.agenda_answered = lambda item_id: calls.append(("answered", item_id))
     meeting.agenda_reopen = lambda item_id: calls.append(("reopen", item_id))
@@ -1171,24 +1204,46 @@ def test_the_agenda_buttons_rows_and_collapse_drive_the_meeting(tmp_path):
     live.show()
     live.handle(event(meeting, "agenda", **agenda_state(asked=False)))
     panel = live.agenda
-    panel.asked_button.click()
+    assert not hasattr(panel, "asked_button")
     panel.answered_button.click()
     panel.skip_button.click()
     panel.rows[0].reopen.click()
     QTest.mouseClick(panel.rows[3], Qt.MouseButton.LeftButton, pos=QPoint(40, 10))
-    assert calls == [("asked",), ("answered", 3), ("skip",), ("reopen", 1), ("select", 5)]
+    assert calls == [("answered", 3), ("skip",), ("reopen", 1), ("select", 5)]
+    panel.rows[3].chevron.click()
+    assert len(calls) == 4
     assert pump(lambda: panel.scroll.isVisible())
     panel.toggle.click()
     assert panel.collapsed and panel.scroll.isHidden() and panel.divider.isHidden() and not panel.line.isHidden()
     panel.toggle.click()
     assert not panel.scroll.isHidden()
     live.set_controls(False)
-    panel.asked_button.setEnabled(True)
-    panel.asked_button.click()
     live.agenda_action(meeting.agenda_skip)
     QTest.mouseClick(panel.rows[3], Qt.MouseButton.LeftButton, pos=QPoint(40, 10))
-    assert len(calls) == 5 and not panel.skip_button.isEnabled()
+    panel.rows[0].reopen.click()
+    assert len(calls) == 4 and not panel.skip_button.isEnabled()
     live.close()
+
+
+def test_the_summary_shows_the_agenda_with_open_questions_under_partial_and_missed_items(tmp_path):
+    summary = SummaryView()
+    assert summary.agenda.isHidden()
+    state = agenda_state(current=None, statuses=("answered", "partial", "missed", "skipped", "missed"))
+    summary.set_agenda(state["items"])
+    agenda = summary.agenda
+    assert not agenda.isHidden() and agenda.progress.text() == "1 of 5 covered"
+    assert agenda.strip.statuses == ["answered", "partial", "missed", "skipped", "missed"]
+    rows = agenda.list.rows
+    assert [row.item_id for row in rows] == [1, 2, 3, 4, 5] and all(row.reopen.isHidden() for row in rows)
+    assert [row.expanded for row in rows] == [False, True, True, False, True]
+    assert [line.full_text for line in rows[2].lines] == [f"• {QUESTIONS[2]} (spoken)", "• Which limit?"]
+    assert rows[2].icon.status == "missed" and rows[2].icon.toolTip() == "Not discussed"
+    clicks = []
+    rows[0].clicked.connect(clicks.append)
+    QTest.mouseClick(rows[0], Qt.MouseButton.LeftButton, pos=QPoint(40, 10))
+    assert clicks == []
+    summary.set_waiting()
+    assert summary.agenda.isHidden()
 
 
 def test_a_meeting_without_agenda_has_no_panel(tmp_path):
@@ -1269,7 +1324,7 @@ def test_the_translation_language_can_be_switched_and_is_remembered(tmp_path):
 def test_the_start_screen_remembers_an_agenda_per_session(tmp_path):
     view = picker(tmp_path, SESSIONS)
     assert view.selected_session().id == "a1" and view.agenda() == []
-    assert view.agenda_edit.placeholderText() == "Questions I want to ask, one per line (optional)"
+    assert view.agenda_edit.placeholderText() == "What to go through: questions or topics, one per line (optional)"
     view.agenda_edit.setPlainText("  Freeze date?  \n\n Who owns the   migration? ")
     assert view.agenda() == ["Freeze date?", "Who owns the migration?"]
     view.tree.setCurrentItem(view.tree.topLevelItem(1).child(0))
@@ -1337,23 +1392,38 @@ def test_start_without_context_starts_a_general_meeting_and_keeps_the_agenda(tmp
     view.agenda_edit.setPlainText("When do we freeze?")
     view.secondary.click()
     meeting = window.meeting
-    assert meeting.is_general and meeting.name == "General meeting" and engine.forks == []
+    assert meeting.is_general and meeting.name == "Meeting 1" and engine.forks == [] and meeting.role == "normal"
     assert [item.text for item in meeting.agenda.items] == ["When do we freeze?"]
     assert not view.is_general()
     end(window)
 
 
-def test_a_work_meeting_name_is_not_used_for_a_meeting_without_context(tmp_path):
+def test_my_work_uses_the_strong_model_and_a_general_meeting_the_normal_one(tmp_path):
+    view = StartView(config(tmp_path, roles={"fake": {"review": "opus", "normal": "sonnet"}}), FakeEngine(),
+                     now=lambda: NOW)
+    view.sessions_loaded(SESSIONS, None)
+    assert view.role() == "review" and view.model_line.text() == "Model: opus"
+    view.kind.set_value(GENERAL)
+    assert view.role() == "normal" and view.model_line.text() == "Model: sonnet"
+    assert view.role(general=False) == "review" and view.role(general=True) == "normal"
+    assert not hasattr(view, "mode") and view.answers.buttons[FAST].text() == "Fast"
+    assert "interview" in view.answers.buttons[FAST].toolTip()
+
+
+def test_meetings_are_numbered_per_day_and_a_typed_name_wins(tmp_path):
     window = make_window(tmp_path)
     view = window.start_view
-    assert view.name.placeholderText() != "General meeting"
+    assert view.name.placeholderText() == "Meeting 1"
     view.secondary.click()
-    assert window.meeting.is_general and window.meeting.name == "General meeting"
-    end(window)
-    window = make_window(tmp_path / "typed")
-    window.start_view.name.setText("Client sync")
-    window.start_view.secondary.click()
-    assert window.meeting.name == "Client sync"
+    assert window.meeting.is_general and window.meeting.name == "Meeting 1"
+    second = make_window(tmp_path)
+    assert second.start_view.name.placeholderText() == "Meeting 2"
+    second.start_view.name.setText("Client sync")
+    second.start_view.secondary.click()
+    assert second.meeting.name == "Client sync"
+    assert make_window(tmp_path).start_view.name.placeholderText() == "Meeting 3"
+    end(second)
+    assert make_window(tmp_path).start_view.name.placeholderText() == "Meeting 2"
     end(window)
 
 
@@ -1580,4 +1650,38 @@ def test_update_waits_until_the_meeting_is_finished(tmp_path):
     window.begin(False)
     window.update_now()
     assert "Finish the meeting first" in window.start_view.update_banner.text.text() and updater.started == []
+    end(window)
+
+
+def test_the_fast_switch_in_the_call_changes_the_meeting_and_is_remembered(tmp_path):
+    window = make_window(tmp_path)
+    view = window.start_view
+    view.secondary.click()
+    live, meeting = window.live, window.meeting
+    assert not live.fast.isChecked() and not meeting.fast and "interview" in live.fast.toolTip()
+    live.fast.click()
+    assert meeting.fast and live.fast.isChecked() and view.answers.value() == FAST
+    assert window.settings.ui_state["fast"] is True
+    live.fast.click()
+    assert not meeting.fast and view.answers.value() == FULL and window.settings.ui_state["fast"] is False
+    live.set_controls(False)
+    assert not live.fast.isEnabled()
+    live.set_controls(True)
+    live.finishing = True
+    live.fast.click()
+    assert not live.fast.isChecked() and not meeting.fast
+    live.finishing = False
+    end(window)
+
+
+def test_start_over_keeps_the_fast_choice_made_during_the_call(tmp_path):
+    window = make_window(tmp_path)
+    window.start_view.secondary.click()
+    window.live.fast.click()
+    assert window.choices.fast
+    window.confirm_start_over = lambda: True
+    first = window.meeting
+    window.start_over()
+    assert pump(lambda: window.meeting is not None and window.meeting is not first)
+    assert window.meeting.fast and window.live.fast.isChecked()
     end(window)

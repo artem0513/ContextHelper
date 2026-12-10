@@ -26,18 +26,20 @@ References: live-suggestion overlays (Cluely, Final Round AI) for the floating p
   accent bar on the left). "Show headless sessions" stays as a small option under the list, next to a small
   ghost button "Import from another computer…" (a file dialog for a session transcript; the session is then
   selected, under the group "From another computer", and a success banner names it).
-- Meeting name (placeholder from the session title, or "General meeting").
-- **Agenda**: a plain text field, "Questions I want to ask, one per line (optional)", 3 lines high (2 when the
+- Meeting name (placeholder "Meeting N": the meetings of the day are numbered from 1, and the next day starts
+  again from 1; a number that is already taken today is skipped).
+- **Agenda**: a plain text field, "What to go through: questions or topics, one per line (optional)", 3 lines high (2 when the
   window is small), for My work and General. The text is remembered per working session (General has its own) in
   `ui_state`; picking another session shows that session's agenda.
-- Mode as a segmented control: **Defend my code** (strong model, default) / **Normal** (faster, cheaper).
+- Answers as a segmented control: **Full** (default) / **Fast** (lightning icon; for quick questions such as an
+  interview). There is no model choice: My work uses the strong model, General the normal one.
 - Audio as a drop-down: "System sound + microphone" or "Test with WAV files…" (the file fields appear only then).
 - Bottom bar: primary **Prepare & start** (prepares the brief and the agenda, then starts listening), secondary
-  **Start without context** (starts a General meeting at once: no session is forked, the name defaults to
-  "General meeting", the agenda you typed is kept). For General the button is
+  **Start without context** (starts a General meeting at once: no session is forked, the same day-numbered
+  name, the agenda you typed is kept). For General the button is
   **Start**; with an agenda it prepares the questions in one turn. A muted line names the model and the
   subscription limit when known.
-- The last choices (kind, mode, audio, session, agendas) are remembered.
+- The last choices (kind, fast, audio, session, agendas) are remembered.
 
 ### 2. Live
 - The top bar shows which context the assistant uses: a chip "Context: <session>" (tooltip: the session and
@@ -66,23 +68,25 @@ References: live-suggestion overlays (Cluely, Final Round AI) for the floating p
 - Echo hint: when the microphone keeps hearing the call (three repeated lines removed), an info banner with a
   headphones icon says "Your microphone hears the call. Duplicates are removed; headphones give cleaner results."
   It shows once per meeting; × hides it.
+- **Fast** pill in the top bar (lightning icon, before Translate): checked means fast answers; switching it
+  changes the running meeting and the start screen's choice.
 - **Agenda** panel (only when the meeting has an agenda), a card between the action row and the transcript. It is
   built to stay small: the window must still fit a 720 px high screen.
-  - Header: a status icon, a small "ASK" label (accent; "FOLLOW-UP" in amber when the question was partly
-    answered), the state in muted caption ("Ask it when it fits", "Waiting for their answer", "Checking their
-    answer…", "Partly answered"); on the right a strip of 10 px status icons for all questions, the progress
+  - Header: a status icon, a small "ASK" label (accent; "FOLLOW-UP" in amber when the item is partly covered),
+    the state in muted caption ("Bring it up when it fits", "Waiting for their answer", "Checking what was
+    covered…", "Partly covered"); on the right a strip of 10 px status icons for all items, the progress
     "2 of 5 done" and a chevron that hides or shows the checklist.
-  - The line to ask in subtitle type (18 semibold, up to two lines): the ASK line, or the follow-up question when
-    the question was partly answered.
-  - One row under it: a muted caption (the original question when the ASK line differs, "So far: …" for a partial
-    answer, otherwise "Question 3 of 5") and small buttons **Asked** (tonal; disabled once asked), **Mark
-    answered** (secondary) and **Skip** (ghost). When every question is done the header says "All your questions
-    are done." and the buttons go away.
-  - Checklist (under a divider, at most 4½ rows, scrolls; it shrinks first when the window is short): one 30 px
-    row per other question with its status icon: open ○ (outline), now ▶ (accent dot with a play mark), partial ◐
-    (amber half circle) with the follow-up in an amber-tint block with a "Follow-up" pill, answered ✓ (success dot)
-    with the one-line answer muted on the right, skipped ⤼ (muted outline with a skip mark) and muted text. A row
-    click makes that question current; done and partial rows have a Reopen icon button.
+  - The line to ask in subtitle type (18 semibold, up to two lines): the ASK line, or the first open question
+    when the item is partly covered. Under it, in amber caption, "Then: …" lists its other open questions.
+  - One row under it: a muted caption (the original item when the line differs, "So far: …" for a partly covered
+    item, otherwise "Item 3 of 5") and small buttons **Covered** (secondary) and **Skip** (ghost). When every
+    item is done the header says "Your whole agenda is covered." and the buttons go away.
+  - Checklist (under a divider, at most 4½ rows, 9 when a row is open; scrolls): one 30 px row per other item
+    with its status icon: not discussed yet ○ (outline), now ▶ (accent dot with a play mark), partly covered ◐
+    (amber half circle), covered ✓ (success dot) with the short answer muted on the right, skipped ⤼ (muted
+    outline with a skip mark) and muted text. A chevron opens a row: "So far: …" and the open questions as
+    bullets (amber for a partly covered item), or the prepared questions of an item not discussed yet. A row
+    click makes that item current; covered, skipped and partly covered rows have a Reopen icon button.
 - Composer: one rounded field "Add a note or paste a screenshot (Ctrl+V)…" with Screenshot, Attach and Send
   icon buttons; thumbnails with × above it.
 - Transcript: a collapsible panel (collapsed shows the last three lines); header actions **Copy** and
@@ -93,6 +97,9 @@ References: live-suggestion overlays (Cluely, Final Round AI) for the floating p
 
 ### 3. Summary
 - Title "Summary" with the meeting name and date; the summary rendered as Markdown.
+- When the meeting had an agenda, a card "Agenda" above the summary with the status strip, "1 of 4 covered" and
+  one row per item: covered ✓, partly covered ◐, skipped, and not discussed ✗ (red dot with a white cross).
+  Partly covered and not discussed rows are open and list the questions still to ask; rows are not clickable.
 - Actions: **Copy summary** (primary), **Copy transcript**, **Save transcript…**, **Open folder**,
   **New meeting**.
 

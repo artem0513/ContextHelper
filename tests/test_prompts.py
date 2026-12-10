@@ -168,13 +168,13 @@ def test_translate_prompt_keeps_names_and_asks_for_the_translation_only():
 
 
 def test_hint_prompts_carry_the_agenda_status_only_when_there_is_one():
-    note = prompts.agenda_status("When is the freeze?", "And the rollback?", ["Budget"])
+    note = prompts.agenda_status("When is the freeze?", ["And the rollback?"], ["Budget"])
     for text in (prompts.turn("[them] a", "pause", note), prompts.activated("[them] a", "", note),
                  prompts.manual("why?", 0, "[them] a", agenda=note), prompts.hard("[them] a", agenda=note)):
-        assert "to ask now: When is the freeze? (follow-up: And the rollback?)" in text and "still open: Budget" in text
+        assert "to ask now: When is the freeze? (then: And the rollback?)" in text and "still open: Budget" in text
     for text in (prompts.turn("[them] a", "pause"), prompts.activated("[them] a", ""), prompts.manual("why?", 0, "a"),
                  prompts.hard("[them] a")):
-        assert "own questions" not in text
+        assert "has an agenda" not in text
     assert prompts.turn("a", "pause", note).endswith(prompts.ANSWER)
 
 
@@ -184,8 +184,10 @@ def test_prompts_are_engine_neutral():
              prompts.summary("a"), prompts.hard("a"), prompts.manual("a", 1, "b", "c"), prompts.general_rules("en"),
              prompts.general_rules("auto"), prompts.hard("a", True), prompts.manual("a", 1, "b", "c", True),
              prompts.translate("a", "ru"), prompts.translate("a", "uk"), prompts.agenda_prepare(["a"], "auto"),
-             prompts.agenda_prepare(["a"], "en", True), prompts.agenda_check("a", "b", ["c"], "d", "e"),
-             prompts.agenda_status("a", "b", ["c"]), prompts.summary("a", [{"text": "a", "status": "open"}])]
+             prompts.agenda_prepare(["a"], "en", True),
+             prompts.agenda_coverage([{"id": 1, "text": "a", "status": "partial", "answer": "b", "left": ["c"]}], "d"),
+             prompts.agenda_status("a", ["b"], ["c"]), prompts.summary("a", [{"text": "a", "status": "open"}]),
+             prompts.turn("a", "question", fast=True, group=3), prompts.activated("a", "b", fast=True, group=2)]
     for text in texts:
         assert not re.search(r"cl" r"aude|co" r"dex|op" r"us|son" r"net|hai" r"ku|--\w", text, re.I)
 
@@ -221,3 +223,33 @@ def test_the_assistant_does_not_answer_a_question_put_to_someone_else():
     for text in (prompts.rules("en"), prompts.general_rules("en")):
         assert "A question someone puts to another person by name is not the owner's question" in text
         assert "the question was for someone else" in text
+
+
+def test_the_rules_tell_the_assistant_the_names_others_call_the_owner():
+    names = ["Artem", " Тёма "]
+    for text in (prompts.general_rules("auto", names), prompts.rules("en", names=names),
+                 prompts.rules("en", copied=True, names=names), prompts.prepare("x", "en", names=names)):
+        assert "The others call the owner Artem or Тёма." in text
+    assert "call the owner" not in prompts.general_rules("auto") and "call the owner" not in prompts.rules("en")
+    assert prompts.join_names(["A"]) == "A" and prompts.join_names(["A", "B", "C"]) == "A, B or C"
+    assert prompts.join_names(["", " "]) == ""
+
+
+def test_a_group_call_is_named_in_the_turn_and_the_rules_say_when_to_stay_quiet():
+    for text in (prompts.general_rules("auto"), prompts.rules("en"), prompts.rules("en", copied=True)):
+        assert "In a group call" in text and "unless the owner is called by name" in text
+        assert '"Does that make sense?"' in text and "only confirm, agree, thank or promise" in text
+    assert prompts.turn("[them] a", "question", group=3).startswith("This is a group call: 3 people on the other side")
+    assert "group call" not in prompts.turn("[them] a", "question", group=1)
+    assert "group call" not in prompts.turn("[them] a", "question")
+    assert "This is a group call: 2 people" in prompts.activated("[them] a", "", group=2)
+
+
+def test_fast_answers_ask_for_a_short_answer_to_the_question_only():
+    fast = prompts.turn("[them] a?", "question", fast=True)
+    assert fast.endswith(f"{prompts.ANSWER} {prompts.FAST_ANSWER}") and "at most 12 words" in fast
+    assert 'If nobody asked the owner anything, reply "SAY: -"' in fast and "use a tool only if" in fast
+    assert prompts.FAST_ANSWER not in prompts.turn("[them] a?", "question")
+    assert prompts.FAST_ANSWER in prompts.activated("[them] a", "", fast=True)
+    assert prompts.FAST_ANSWER in prompts.activated("[them] a", "", request="hotkey", fast=True)
+    assert prompts.FAST_ANSWER not in prompts.activated("[them] a", "", request="hotkey")

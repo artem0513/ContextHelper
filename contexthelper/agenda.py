@@ -7,14 +7,18 @@ from contexthelper.echo import normalized, similarity
 from contexthelper.engine.base import AgentEngine, AgentSession, EngineError, TurnDone
 from contexthelper.transcript import ME, THEM, Utterance
 
-OPEN, CURRENT, PARTIAL, ANSWERED, SKIPPED = "open", "current", "partial", "answered", "skipped"
+OPEN, CURRENT, PARTIAL, ANSWERED, SKIPPED, MISSED = "open", "current", "partial", "answered", "skipped", "missed"
 DONE = (ANSWERED, SKIPPED)
+UNFINISHED = (OPEN, CURRENT, PARTIAL)
 MARKED = "marked by you"
 ROLE = "filter"
 ASKED_SHARE = 0.75
 WORD_SIMILARITY = 0.75
 CONTENT_WORD_CHARS = 4
 TURNS_PER_SESSION = 20
+CHECK_WORDS = 20  # the agenda is checked again only after this many new spoken words...
+CHECK_EVERY_S = 45.0  # ...and at most this often, unless the question the owner asked has just been answered
+CHECK_OVERLAP = 2  # lines before the new part that a check also reads, so it sees what an answer replies to
 
 
 @dataclass
@@ -22,10 +26,10 @@ class Item:
     id: int
     text: str
     ask: str = ""
-    criteria: list[str] = field(default_factory=list)
+    questions: list[str] = field(default_factory=list)
+    left: list[str] = field(default_factory=list)
     status: str = OPEN
     answer: str = ""
-    follow_up: str = ""
     asked: bool = False
 
 
@@ -42,17 +46,29 @@ def says(line: str, target: str) -> bool:
     return found >= ASKED_SHARE * len(wanted)
 
 
+def own_questions(item: Item, left: list[str]) -> list[str]:
+    """The item's own questions that a check names as still open, in their own wording: a question the check made
+    up is dropped."""
+    return [own for own in item.questions if any(says(own, said) or says(said, own) for said in left)]
+
+
 class Agenda:
+    """The owner's agenda for a call. A check of the call marks each item covered, partly covered (with the
+    questions still open) or not discussed yet; at the end an item nobody talked about is missed."""
+
     def __init__(self, texts: list[str] | tuple = ()):
         lines = [" ".join(text.split()) for text in texts]
-        self.items = [Item(number, text, text) for number, text in enumerate((t for t in lines if t), 1)]
+        self.items = [Item(number, text, text, [text], [text])
+                      for number, text in enumerate((t for t in lines if t), 1)]
         self.current: Item | None = None
         self.since = 0
         self.upto = 0
         self.heard = False
         self.checking = False
+        self.checked_upto = 0
+        self.checked_at: float | None = None
+        self.changes = 0
         self.last_me: Utterance | None = None
-        self.epoch = 0
         self.advance()
 
     def payload(self) -> dict:
@@ -62,9 +78,16 @@ class Agenda:
     def item(self, item_id: int) -> Item | None:
         return next((item for item in self.items if item.id == item_id), None)
 
+    def unfinished(self) -> list[Item]:
+        return [item for item in self.items if item.status in UNFINISHED]
+
     def prepared(self, results: list[tuple[str, list[str]]]) -> None:
-        for item, (ask, criteria) in zip(self.items, results):
-            item.ask, item.criteria = ask or item.text, list(criteria)
+        for item, (ask, questions) in zip(self.items, results):
+            item.ask = ask or item.text
+            if questions:
+                item.questions = list(questions)
+                if item.status in (OPEN, CURRENT):
+                    item.left = list(questions)
 
     def advance(self) -> None:
         if self.current is not None:
@@ -79,11 +102,9 @@ class Agenda:
             item.status = CURRENT
         item.asked = False
         self.current, self.heard, self.last_me = item, False, None
-        self.epoch += 1
 
     def leave(self, status: str | None = None) -> None:
         item, self.current = self.current, None
-        self.epoch += 1
         if item is None:
             return
         item.asked = False
@@ -92,7 +113,14 @@ class Agenda:
         elif item.status == CURRENT:
             item.status = OPEN
 
+    def line(self, item: Item) -> str:
+        """What the owner can say now for this item: the next open question once part of it is covered."""
+        if item.status == PARTIAL and item.left:
+            return item.left[0]
+        return item.ask or item.text
+
     def hear(self, utterance: Utterance, index: int) -> float | None:
+        """Notes the line; returns when the owner started asking the current item, if this line asks it."""
         item = self.current
         if item is None:
             return None
@@ -102,7 +130,7 @@ class Agenda:
         if utterance.speaker != ME or item.asked:
             return None
         before, self.last_me = self.last_me, utterance
-        targets = [target for target in (item.ask, item.text, item.follow_up) if target]
+        targets = list(dict.fromkeys(target for target in (self.line(item), item.ask, item.text) if target))
         if any(says(utterance.text, target) for target in targets):
             return utterance.start
         if before is not None and any(says(f"{before.text} {utterance.text}", target) for target in targets):
@@ -113,31 +141,56 @@ class Agenda:
         if self.current is None:
             return False
         self.current.asked, self.since, self.upto, self.heard = True, since, upto, heard
-        self.epoch += 1
         return True
 
-    def due(self, quiet: bool, upto: int) -> Item | None:
-        item = self.current
-        if item is None or not item.asked or not self.heard or self.checking or not quiet:
+    def due(self, quiet: bool, upto: int, words: int, now: float) -> tuple[int, int] | None:
+        """The lines of the call to check now, from..to, or None. words: spoken words since the last check."""
+        if self.checking or not quiet or upto <= self.checked_upto or not self.unfinished():
             return None
-        self.checking, self.heard, self.upto = True, False, upto
-        return item
+        answered = self.current is not None and self.current.asked and self.heard
+        if not answered and (words < CHECK_WORDS or (self.checked_at is not None
+                                                     and now - self.checked_at < CHECK_EVERY_S)):
+            return None
+        self.checking, self.heard, self.checked_at = True, False, now
+        if answered:
+            self.current.asked = False  # one check reads their answer; after it the normal limits apply again
+        start = min(self.checked_upto, self.since) if answered else self.checked_upto
+        return max(0, start - CHECK_OVERLAP), upto
 
-    def checked(self, item_id: int, epoch: int, status: str, answer: str, follow_up: str) -> None:
+    def rest(self, upto: int) -> tuple[int, int] | None:
+        """The lines not checked yet, for the last check when the call ends."""
+        if upto <= self.checked_upto or not self.unfinished():
+            return None
+        return max(0, self.checked_upto - CHECK_OVERLAP), upto
+
+    def checked(self, changes: int, upto: int, results: dict[int, tuple[str, str, list[str]]] | None) -> None:
         self.checking = False
-        item = self.current
-        if item is None or item.id != item_id or epoch != self.epoch:
-            return
-        if status == prompts.ANSWERED:
-            item.answer, item.follow_up = answer or item.answer, ""
-            self.leave(ANSWERED)
-            self.advance()
-        elif status == prompts.PARTIAL:
-            item.status, item.answer, item.follow_up = PARTIAL, answer or item.answer, follow_up
+        if results is None or changes != self.changes:
+            return  # failed, or the owner changed the agenda meanwhile: the next check reads this part again
+        self.checked_upto = max(self.checked_upto, upto)
+        for item in self.unfinished():
+            status, answer, left = results.get(item.id, (prompts.NOT_DISCUSSED, "", []))
+            if status == prompts.NOT_DISCUSSED:
+                continue
+            item.answer = answer or item.answer
+            item.asked = False
+            if status == prompts.COVERED or not left:
+                self.close(item, ANSWERED)
+            else:
+                item.status, item.left = PARTIAL, own_questions(item, left) or item.left
+        self.advance()
+
+    def close(self, item: Item, status: str) -> None:
+        item.left = []
+        if item is self.current:
+            self.leave(status)
+        else:
+            item.status, item.asked = status, False
 
     def skip(self) -> bool:
         if self.current is None:
             return False
+        self.changes += 1
         self.leave(SKIPPED)
         self.advance()
         return True
@@ -146,20 +199,18 @@ class Agenda:
         item = self.item(item_id)
         if item is None:
             return False
-        item.answer, item.follow_up = item.answer or MARKED, ""
-        if item is self.current:
-            self.leave(ANSWERED)
-            self.advance()
-        else:
-            item.status = ANSWERED
+        self.changes += 1
+        item.answer = item.answer or MARKED
+        self.close(item, ANSWERED)
+        self.advance()
         return True
 
     def reopen(self, item_id: int) -> bool:
         item = self.item(item_id)
-        if item is None or item.status not in (*DONE, PARTIAL):
+        if item is None or item.status not in (*DONE, PARTIAL, MISSED):
             return False
-        item.answer, item.follow_up = "", ""
-        self.epoch += 1
+        self.changes += 1
+        item.answer, item.left = "", list(item.questions)
         if item is self.current:
             item.status, item.asked = CURRENT, False
         else:
@@ -173,9 +224,17 @@ class Agenda:
             return False
         self.leave()
         if item.status in DONE:
-            item.answer, item.follow_up = "", ""
+            self.changes += 1
+            item.status, item.answer, item.left = OPEN, "", list(item.questions)
         self.focus(item)
         return True
+
+    def end(self) -> None:
+        """The call is over: an item nobody talked about is missed."""
+        self.leave()
+        for item in self.items:
+            if item.status in (OPEN, CURRENT):
+                item.status = MISSED
 
     def waiting(self) -> list[Item]:
         return [item for item in self.items if item.status in (OPEN, PARTIAL) and item is not self.current]
@@ -211,6 +270,24 @@ class Evaluator:
             if self.thread is threading.current_thread():
                 self.thread = None
         done(reply)
+
+    def wait(self, timeout: float) -> None:
+        with self.lock:
+            thread = self.thread
+        if thread is not None:
+            thread.join(timeout)
+
+    def ask_now(self, prompt: str) -> str | None:
+        """One check on the calling thread, for the last check of a call."""
+        with self.lock:
+            if self.closed or (self.thread is not None and self.thread.is_alive()):
+                return None
+        try:
+            return self.ask(prompt)
+        except Exception as error:
+            self.drop_session()
+            self.report(str(error))
+            return None
 
     def report(self, message: str) -> None:
         if not self.closed:

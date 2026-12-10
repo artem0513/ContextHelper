@@ -20,7 +20,13 @@ REASONS = {
 REQUESTS = ("hotkey", "next")
 DRIVE = """- Help the owner drive the call, not only answer questions. When someone asks the owner something, SAY is the answer. When the others discuss something the owner can add to (a fact, a risk, a decision, their own experience), SAY is that short comment. When the owner is explaining something and pauses, SAY is the next point. When a topic winds down or nobody speaks, SAY is the next question or step.
 - Several people may speak as "them". A question someone puts to another person by name is not the owner's question: reply "SAY: -" and name in WHY who was asked, unless the owner has something important to add, and then SAY is that addition, not an answer in their place.
+- In a group call (a message says so, or you see more than one other voice or name), the owner is one of several listeners: reply "SAY: -" unless the owner is called by name, someone answers or questions what the owner just said, or the owner asked you for an answer. Stay quiet when the others talk among themselves, when a question goes to someone else or to the room and another person takes it, during a talk or a presentation, and at a presenter's check such as "Does that make sense?" or "Any questions?".
+- Nothing needs saying when the others only confirm, agree, thank or promise to do something: reply "SAY: -".
 - Reply "SAY: -" with WHY and SOURCE as usual only when the owner should stay quiet right now: someone else is in the middle of a thought, the question was for someone else, or the owner has just asked something and waits for the answer."""
+FAST_ANSWER = ('Fast mode: SAY is only the direct answer to the question just put to the owner, at most 12 words, the key '
+               'words first, no preamble; WHY at most 8 words. Answer from what you already know; use a tool only if '
+               'you cannot answer without it. If nobody asked the owner anything, reply "SAY: -".')
+GROUP_NOTE = "This is a group call: {count} people on the other side so far."
 GLOSSARY_KEYS = ("names", "tickets", "terms")
 GENERAL_SOURCE = "general"
 SOURCES = ("log", "code", GENERAL_SOURCE)
@@ -29,23 +35,26 @@ NOTHING = {"", "-", "—", "–", "none", "n/a"}
 FIELD = re.compile(r"^[\s>*_#`-]*(say|why|source)[\s*_`]*:[\s*_`]*(.*)$", re.I)
 EDGE_MARKS = " \t\"'«»“”*`"
 TRANSCRIPT_LINES = ('- I will send you the transcript of a live call as it builds up. Lines look like "[them 12:03:05] '
-                    'text": "me" is the owner, "them" is everyone else. A "them" line can carry a voice label or a '
-                    'name after "them" ("[them Voice 2 12:03:05]", "[them Santiago 12:03:05]"): the same label is the '
-                    'same person. Only the owner sees your answers.')
+                    'text": "me" is the owner, "them" is everyone else.{called} A "them" line can carry a voice label '
+                    'or a name after "them" ("[them Voice 2 12:03:05]", "[them Santiago 12:03:05]"): the same label is '
+                    'the same person. Only the owner sees your answers.')
+CALLED = " The others call the owner {names}."
 ANSWER = "Answer in the language of the conversation, in the SAY/WHY/SOURCE format, with a short, plain SAY."
 COPY_NOTE = ("This conversation was copied from another computer: the project's files and git history are not on "
              "this computer. Do not read files or run commands; answer from what this conversation already contains.")
 NOT_HINT = "Do not use the SAY/WHY/SOURCE format for this answer."
 AGENDA_ITEM = re.compile(r"^[\s>*_#`-]*item[\s*_`#]*(\d+)", re.I)
-AGENDA_FIELD = re.compile(r"^[\s>*_#`-]*(?:\d+[.)]\s*)?(ask|criteria)[\s*_`]*:[\s*_`]*(.*)$", re.I)
-CHECK_FIELD = re.compile(r"^[\s>*_#`-]*(status|answer|follow[\s_-]?up)[\s*_`]*:[\s*_`]*(.*)$", re.I)
+AGENDA_FIELD = re.compile(r"^[\s>*_#`-]*(?:\d+[.)]\s*)?(ask|questions|criteria)[\s*_`]*:[\s*_`]*(.*)$", re.I)
+COVERAGE_FIELD = re.compile(r"^[\s>*_#`-]*(status|answer|left)[\s*_`]*:[\s*_`]*(.*)$", re.I)
 POINT_MARK = re.compile(r"^\s*(?:[-*•]|\d+[.)])\s*")
-MAX_CRITERIA = 3
-ANSWERED, PARTIAL, NOT_YET = "answered", "partial", "not_yet"
+MAX_QUESTIONS = 3
+COVERED, PARTIAL, NOT_DISCUSSED = "covered", "partial", "not_discussed"
 CHOICE_MARK = "|"
-STATUS_CHOICES = f" {CHOICE_MARK} ".join((ANSWERED, PARTIAL, NOT_YET))
-AGENDA_STATUS_WORDS = {"open": "not asked", "current": "not answered yet", "partial": "partly answered",
-                       "answered": "answered", "skipped": "skipped"}
+COVERAGE_CHOICES = f" {CHOICE_MARK} ".join((COVERED, PARTIAL, NOT_DISCUSSED))
+STATUS_WORDS = {COVERED: COVERED, PARTIAL: PARTIAL, "partially": PARTIAL, "partly": PARTIAL, "not": NOT_DISCUSSED}
+GROUP_CALL = 2  # people on the other side from which a call is a group call
+AGENDA_STATUS_WORDS = {"open": "not discussed", "current": "not discussed", "missed": "not discussed",
+                       "partial": "partly covered", "answered": "covered", "skipped": "skipped"}
 
 
 def answer_format(sources: str) -> str:
@@ -58,12 +67,23 @@ SOURCE: {sources}
 {DRIVE}"""
 
 
-def rules(language_mode: str, decision_log: str = DEFAULT_DECISION_LOG, copied: bool = False) -> str:
+def join_names(names: list[str] | tuple) -> str:
+    names = [" ".join(name.split()) for name in names if name.strip()]
+    return names[0] if len(names) == 1 else ", ".join(names[:-1]) + " or " + names[-1] if names else ""
+
+
+def transcript_lines(names: list[str] | tuple = ()) -> str:
+    called = join_names(names)
+    return TRANSCRIPT_LINES.format(called=CALLED.format(names=called) if called else "")
+
+
+def rules(language_mode: str, decision_log: str = DEFAULT_DECISION_LOG, copied: bool = False,
+          names: list[str] | tuple = ()) -> str:
     language = CALL_LANGUAGES.get(language_mode, CALL_LANGUAGES["auto"])
     if copied:
         return f"""Meeting rules (they apply to every message from now on):
 - You are a read-only copy of the owner's working session. {COPY_NOTE} Never edit, create or delete anything, and never contact anything outside (no messages, tickets or web requests).
-{TRANSCRIPT_LINES}
+{transcript_lines(names)}
 - The call is in {language}. Answer in the language the conversation is in at that moment; keep names of code, tickets and terms exactly as in this session.
 - Mark the source of every answer: "log" if it comes from what was decided or done in this session, "none" otherwise.
 {answer_format("log | none")}
@@ -71,7 +91,7 @@ def rules(language_mode: str, decision_log: str = DEFAULT_DECISION_LOG, copied: 
     return f"""Meeting rules (they apply to every message from now on):
 - You are a read-only copy of the owner's working session. Use only the file search and read tools and the commands git diff, git log, git show and git blame. Never edit, create or delete files, never commit, never run any other command, and never contact anything outside (no messages, tickets or web requests).
 - Run each git command on its own, from the project folder: plain `git diff ...`, `git log ...`, `git show ...` or `git blame ...`, one command per call, without -C, cd, pipes, redirection or chaining with ; && ||. Anything else is refused.
-{TRANSCRIPT_LINES}
+{transcript_lines(names)}
 - The call is in {language}. Answer in the language the conversation is in at that moment; keep names of code, tickets and terms exactly as in the code.
 - For a question about code, look for the answer in this order:
   1. the decision log {decision_log}: search it for the file and method name and read only the matching lines;
@@ -83,19 +103,19 @@ def rules(language_mode: str, decision_log: str = DEFAULT_DECISION_LOG, copied: 
 - Do not invent facts. If you could not check something, say so in WHY and keep SAY careful."""
 
 
-def general_rules(language_mode: str) -> str:
+def general_rules(language_mode: str, names: list[str] | tuple = ()) -> str:
     language = CALL_LANGUAGES.get(language_mode, CALL_LANGUAGES["auto"])
     return f"""Meeting rules (they apply to every message from now on):
 - You are a quiet assistant on a live call. You help the owner answer.
 - You have no access to the owner's code, files or notes, and you have no tools. Answer from general knowledge.
-{TRANSCRIPT_LINES}
+{transcript_lines(names)}
 - The call is in {language}. Answer in the language the conversation is in at that moment; keep names and terms exactly as they were said.
 {answer_format(GENERAL_SOURCE)}
 - If you are not sure, say so plainly in WHY and keep SAY careful. Do not invent facts, numbers or names."""
 
 
 def prepare(meeting_name: str, language_mode: str, decision_log: str = DEFAULT_DECISION_LOG,
-            copied: bool = False) -> str:
+            copied: bool = False, names: list[str] | tuple = ()) -> str:
     language = BRIEF_LANGUAGES.get(language_mode, BRIEF_LANGUAGES["auto"])
     if copied:
         steps = f"""First write a cheat sheet in {language} for every ticket in progress in this session, from what this conversation already contains:
@@ -119,27 +139,37 @@ End the cheat sheet with one line in exactly this form:
 GLOSSARY: {{"names": [...], "tickets": [...], "terms": [...]}}
 names: colleagues' names from this session; tickets: ticket keys; terms: classes, methods and other identifiers from {"this session" if copied else "the diffs"}.
 
-{rules(language_mode, decision_log, copied)}"""
+{rules(language_mode, decision_log, copied, names)}"""
 
 
 def with_agenda(text: str, agenda: str) -> str:
     return f"{agenda}\n\n{text}" if agenda else text
 
 
-def turn(transcript_block: str, reason: str, agenda: str = "") -> str:
+def answer_line(fast: bool = False) -> str:
+    return f"{ANSWER} {FAST_ANSWER}" if fast else ANSWER
+
+
+def group_line(group: int) -> str:
+    return GROUP_NOTE.format(count=group) + "\n" if group >= GROUP_CALL else ""
+
+
+def turn(transcript_block: str, reason: str, agenda: str = "", fast: bool = False, group: int = 0) -> str:
     why = REASONS.get(reason, reason)
     body = transcript_block.strip() or "(no new speech)"
-    return f"New transcript since the last message ({why}):\n{body}\n\n{with_agenda(ANSWER, agenda)}"
+    return (f"{group_line(group)}New transcript since the last message ({why}):\n{body}\n\n"
+            f"{with_agenda(answer_line(fast), agenda)}")
 
 
-def activated(context_block: str, passive_summary: str, agenda: str = "", request: str = "") -> str:
+def activated(context_block: str, passive_summary: str, agenda: str = "", request: str = "", fast: bool = False,
+              group: int = 0) -> str:
     if request in REQUESTS:
-        answer = f"The owner asked for this answer: {REASONS[request]}. {ANSWER}"
+        answer = f"The owner asked for this answer: {REASONS[request]}. {answer_line(fast)}"
     else:
         answer = ('Answer in the language of the conversation, in the SAY/WHY/SOURCE format ("SAY: -" if the owner '
-                  'does not need to say anything yet).')
+                  'does not need to say anything yet).' + (f" {FAST_ANSWER}" if fast else ""))
     return f"""You are now following the call live: the owner's name or topic came up, the owner started talking, or the owner switched you on.
-
+{group_line(group)}
 Summary of the earlier part of the call:
 {passive_summary.strip() or "(nothing earlier)"}
 
@@ -197,13 +227,15 @@ def agenda_lines(items: list[dict] | tuple) -> str:
     for item in items:
         status = AGENDA_STATUS_WORDS.get(item["status"], item["status"])
         answer = f": {item['answer']}" if item.get("answer") else ""
-        lines.append(f"- {item['text']} ({status}{answer})")
+        left = (f"; still open: {'; '.join(item['left'])}" if item["status"] == PARTIAL and item.get("left")
+                else "")
+        lines.append(f"- {item['text']} ({status}{answer}{left})")
     return "\n".join(lines)
 
 
 def summary(transcript_block: str = "", agenda: list[dict] | tuple = ()) -> str:
     section = f"""## Agenda
-The owner's own questions for this call, each on one line in its original wording, with its status and what the others answered. Start from these captured answers and add what the transcript says:
+The owner's agenda for this call, each item on one line in its original wording, with its status and what was said about it. Start from these and add what the transcript says:
 {agenda_lines(agenda)}
 """ if agenda else ""
     return f"""The call is over. {NOT_HINT} Write the meeting summary for the owner in Markdown, in the language of the call, with exactly these sections:
@@ -231,37 +263,37 @@ def hard(transcript_block: str, general: bool = False, agenda: str = "") -> str:
     return f"{text}\n\n{agenda}" if agenda else text
 
 
-def agenda_status(current: str, follow_up: str, waiting: list[str] | tuple) -> str:
+def agenda_status(current: str, then: list[str] | tuple, waiting: list[str] | tuple) -> str:
     if not current and not waiting:
         return ""
-    lines = ["The owner also has their own questions for this call. When the others have finished and nothing else "
-             "needs an answer, SAY can be the next of these questions; do not force it."]
+    lines = ["The owner also has an agenda for this call. When the others have finished and nothing else needs an "
+             "answer, SAY can be the next question from it; do not force it."]
     if current:
-        lines.append(f"- to ask now: {current}" + (f" (follow-up: {follow_up})" if follow_up else ""))
+        lines.append(f"- to ask now: {current}" + (f" (then: {'; '.join(then)})" if then else ""))
     if waiting:
         lines.append("- still open: " + "; ".join(waiting))
     return "\n".join(lines)
 
 
-def agenda_prepare(questions: list[str] | tuple, language_mode: str, general: bool = False,
+def agenda_prepare(items: list[str] | tuple, language_mode: str, general: bool = False,
                    copied: bool = False) -> str:
-    language = "English" if language_mode == "en" else "the language the owner wrote the question in"
+    language = "English" if language_mode == "en" else "the language the owner wrote the item in"
     if general:
         source = "Use general knowledge."
     elif copied:
-        source = f"Use what you know from this session and the task to make each question concrete. {COPY_NOTE}"
+        source = f"Use what you know from this session and the task to make each item concrete. {COPY_NOTE}"
     else:
-        source = ("Use what you know from this session, the task and the code to make each question concrete; use "
+        source = ("Use what you know from this session, the task and the code to make each item concrete; use "
                   "only the read tools.")
-    numbered = "\n".join(f"{number}. {text}" for number, text in enumerate(questions, 1))
-    return f"""Before the call the owner wrote down questions they want to ask the others. {NOT_HINT} {source}
+    numbered = "\n".join(f"{number}. {text}" for number, text in enumerate(items, 1))
+    return f"""Before the call the owner wrote down their agenda: the questions and topics they want to go through with the others. {NOT_HINT} {source}
 
-For each question write how the owner can ask it out loud, and what a complete answer must contain. Reply in exactly this format, one block per question, in the same order, and nothing else:
+For each item write how the owner can bring it up out loud, and the questions that together cover it. Reply in exactly this format, one block per item, in the same order, and nothing else:
 ITEM 1
-ASK: <the question as the owner can say it: one or two short spoken sentences in {language}; plain words, names, tickets and code identifiers exact>
-CRITERIA: <1 to 3 short points a complete answer must contain, separated by ";"; only what the question itself asks for, nothing extra>
+ASK: <how the owner can bring it up: one or two short spoken sentences in {language}; plain words, names, tickets and code identifiers exact>
+QUESTIONS: <1 to {MAX_QUESTIONS} short questions in the same language, separated by ";": as few as together cover the item, only what the item itself is about, nothing extra>
 
-The owner's questions:
+The owner's agenda:
 {numbered}"""
 
 
@@ -271,7 +303,7 @@ def points(text: str) -> list[str]:
 
 def parse_agenda(text: str, count: int) -> list[tuple[str, list[str]]]:
     asks = [""] * count
-    criteria: list[list[str]] = [[] for _ in range(count)]
+    questions: list[list[str]] = [[] for _ in range(count)]
     index, field = -1, None
     for line in (text or "").splitlines():
         marker = AGENDA_ITEM.match(line)
@@ -293,44 +325,89 @@ def parse_agenda(text: str, count: int) -> list[tuple[str, list[str]]]:
         if field == "ask":
             asks[index] = clean(f"{asks[index]} {value}")
         else:
-            criteria[index] += points(value)
-    return [(ask if ask.lower() not in NOTHING else "", found[:MAX_CRITERIA]) for ask, found in zip(asks, criteria)]
+            questions[index] += points(value)
+    return [(ask if ask.lower() not in NOTHING else "", found[:MAX_QUESTIONS]) for ask, found in zip(asks, questions)]
 
 
-def agenda_check(question: str, ask: str, criteria: list[str] | tuple, transcript_block: str,
-                 earlier: str = "") -> str:
-    needed = "; ".join(criteria) or "what the question asks"
-    asked = f"\nThe owner asked it as: {ask}" if ask and ask != question else ""
-    before = f"\nAn earlier check found only part of the answer: {earlier}" if earlier else ""
-    return f"""You check whether the others in a live call have answered one of the owner's questions. Lines look like "[them 12:03:05] text": "me" is the owner, "them" is everyone else.
+def agenda_coverage(items: list[dict] | tuple, transcript_block: str) -> str:
+    blocks = []
+    for item in items:
+        lines = [f"ITEM {item['id']}: {item['text']}", f"- questions: {'; '.join(item.get('questions') or [item['text']])}"]
+        if item.get("answer"):
+            lines.append(f"- covered so far: {item['answer']}")
+        if item["status"] == PARTIAL and item.get("left"):
+            lines.append(f"- still open: {'; '.join(item['left'])}")
+        blocks.append("\n".join(lines))
+    agenda = "\n\n".join(blocks)
+    return f"""You track the owner's agenda in a live call. Lines look like "[them 12:03:05] text": "me" is the owner, "them" is everyone else. {NOT_HINT}
 
-The owner's question: {question}{asked}
-A good answer covers: {needed}{before}
+The agenda items that are not covered yet, with what was covered before:
+{agenda}
 
-The call since the question was asked:
+The call since the last check:
 {transcript_block.strip() or "(no speech)"}
 
-Reply in exactly this format and nothing else, in the language the others speak in the transcript above:
-STATUS: {STATUS_CHOICES}
-ANSWER: <one line: what they answered; "-" if nothing yet>
-FOLLOW_UP: <only for partial: one short question the owner can ask to get the missing part; otherwise ->
-answered: the answer basically covers the question, even if a minor detail is missing. partial: an important part of what the question asks is still missing, or the answer stayed vague. not_yet: they have not answered it yet."""
+For every item above reply in exactly this format, in the same order, and nothing else:
+ITEM <its number>
+STATUS: {COVERAGE_CHOICES}
+ANSWER: <at most 20 words in the language of the call: what was said about it, together with what was covered before; "-" if nothing>
+LEFT: <the questions from its list that still have no clear answer, separated by ";"; "-" if none>
+covered: every question on its list got a clear answer; a small detail may be missing. partial: it was discussed, but a question on its list is still open or the answer stayed vague. not_discussed: nobody has talked about it yet. LEFT only repeats or shortens questions from the item's own list: never add new ones."""
 
 
-def parse_check(text: str) -> tuple[str, str, str]:
-    found: dict[str, str] = {}
+def coverage_status(text: str) -> str:
+    for word in re.findall(r"[a-z]+", text.lower()):
+        if word in STATUS_WORDS:
+            return STATUS_WORDS[word]
+    return NOT_DISCUSSED
+
+
+def coverage_blocks(text: str, single: bool) -> list[tuple[int | None, dict[str, str]]]:
+    """The ITEM blocks of a coverage reply in order, with the number each one gives."""
+    blocks: list[tuple[int | None, dict[str, str]]] = [(None, {})] if single else []
+    field = None
     for line in (text or "").splitlines():
-        match = CHECK_FIELD.match(line)
+        marker = AGENDA_ITEM.match(line)
+        match = COVERAGE_FIELD.match(line)
+        if marker and not match:
+            if blocks and blocks[-1][0] is None and not blocks[-1][1]:
+                blocks.pop()
+            blocks.append((int(marker[1]), {}))
+            field = None
+            continue
+        if not blocks:
+            continue
+        fields = blocks[-1][1]
         if match:
-            key = "follow_up" if match[1].lower().startswith("follow") else match[1].lower()
-            value = clean(match[2])
-            if not (key == "status" and CHOICE_MARK in value):
-                found.setdefault(key, value)
-    words = re.findall(r"[a-z]+", found.get("status", "").lower())
-    status = {"answered": ANSWERED, "partial": PARTIAL, "partially": PARTIAL}.get(words[0] if words else "", NOT_YET)
-    answer, follow_up = (found.get(key, "") for key in ("answer", "follow_up"))
-    return (status, "" if answer.lower() in NOTHING else answer,
-            "" if follow_up.lower() in NOTHING or status != PARTIAL else follow_up)
+            field, value = match[1].lower(), clean(match[2])
+            if field == "status" and CHOICE_MARK in value:
+                field = None
+                continue
+            fields.setdefault(field, value)
+        elif field == "left" and line.strip():
+            fields["left"] = f"{fields.get('left', '')}; {line}"
+        else:
+            field = None
+    return [(number, fields) for number, fields in blocks if fields.get("status")]
+
+
+def parse_coverage(text: str, ids: list[int] | tuple) -> dict[int, tuple[str, str, list[str]]] | None:
+    """The status, answer and open questions per item, or None when the reply has no block for any of them."""
+    blocks = coverage_blocks(text, len(ids) == 1)
+    numbers = [number for number, _ in blocks]
+    if len(blocks) == len(ids) and not set(numbers) <= set(ids):
+        blocks = list(zip(ids, (fields for _, fields in blocks)))  # numbered 1..n instead of by their numbers
+    elif len(ids) == 1:
+        blocks = [(ids[0], fields) for number, fields in blocks if number in (None, ids[0])][:1]
+    results = {}
+    for number, fields in blocks:
+        if number not in ids or number in results:
+            continue
+        answer = fields.get("answer", "")
+        left = [point for point in points(fields.get("left", "")) if point.lower() not in NOTHING]
+        results[number] = (coverage_status(fields.get("status", "")), "" if answer.lower() in NOTHING else answer,
+                           left[:MAX_QUESTIONS])
+    return results or None
 
 
 def translate(text: str, target: str) -> str:

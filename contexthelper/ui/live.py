@@ -36,6 +36,8 @@ SILENCE_WARNING_S = 15
 SILENCE_TEXT = "Nobody has spoken for {quiet}. The meeting finishes in {left} s."
 KEEP_LISTENING = "Keep listening"
 AUTO_FINISHED = "The meeting finished by itself after {quiet} of silence."
+FAST_TIP = ("Fast answers, for quick questions like an interview: only questions get an answer, a short one, sent "
+            "sooner. Turn it off for full answers with comments and next steps.")
 NEXT_TIP = "What should I ask next? The assistant suggests the one question to ask now, to move the call forward"
 ACTION_LABELS = {"next_button": "What to ask next?", "hard": "Strong model", "not_me": "Not for me"}
 ACTION_SPACING = 8
@@ -261,6 +263,7 @@ class LiveView(QWidget):
     mini_clicked = Signal()
     action_clicked = Signal(str)
     target_changed = Signal(str)
+    fast_changed = Signal(bool)
 
     def __init__(self, meeting: Meeting, keys: dict[str, str] | None = None, parent=None):
         super().__init__(parent)
@@ -339,6 +342,11 @@ class LiveView(QWidget):
         self.context.setToolTip(self.context_tip())
         self.timer = label("00:00", "body", "muted")
         self.timer.setToolTip("Time since the meeting started")
+        self.fast = button("Fast", "pill", "zap", FAST_TIP, height=theme.SMALL_HEIGHT, tone="muted")
+        self.fast.setCheckable(True)
+        self.fast.setChecked(self.meeting.fast)
+        self.fast.toggled.connect(self.fast_toggled)
+        self.show_fast()
         self.translate = button("Translate", "pill", "languages", height=theme.SMALL_HEIGHT, tone="muted")
         self.translate.setCheckable(True)
         self.translate.toggled.connect(self.translate_toggled)
@@ -375,7 +383,8 @@ class LiveView(QWidget):
         self.menu_button.clicked.connect(self.open_menu)
         top = bar("top")
         top.setLayout(row(self.dot, self.state_label, label("·", "body", "muted"), self.name,
-                          label("·", "body", "muted"), self.timer, self.context, None, row(self.translate, self.language, spacing=2),
+                          label("·", "body", "muted"), self.timer, self.context, None, self.fast,
+                          row(self.translate, self.language, spacing=2),
                           self.mode_pill, self.mini, self.menu_button, spacing=8, margins=(24, 10, 16, 10)))
 
         self.asked = Banner(closable=False)
@@ -414,7 +423,6 @@ class LiveView(QWidget):
             widget.setMinimumWidth(1)
 
         self.agenda = AgendaPanel()
-        self.agenda.asked.connect(lambda: self.agenda_action(self.meeting.agenda_asked))
         self.agenda.skipped.connect(lambda: self.agenda_action(self.meeting.agenda_skip))
         self.agenda.answered.connect(lambda item_id: self.agenda_action(self.meeting.agenda_answered, item_id))
         self.agenda.reopened.connect(lambda item_id: self.agenda_action(self.meeting.agenda_reopen, item_id))
@@ -463,9 +471,8 @@ class LiveView(QWidget):
         layout.addWidget(footer)
         self.transcript.toggle.clicked.connect(lambda checked=False: self.spacer.setVisible(self.transcript.collapsed))
         agenda = self.agenda
-        for first, second in ((self.ask, self.hard), (self.hard, self.not_me), (self.not_me, agenda.asked_button),
-                              (agenda.asked_button, agenda.answered_button), (agenda.answered_button,
-                                                                              agenda.skip_button),
+        for first, second in ((self.ask, self.hard), (self.hard, self.not_me), (self.not_me, agenda.answered_button),
+                              (agenda.answered_button, agenda.skip_button),
                               (agenda.skip_button, agenda.toggle), (agenda.toggle, self.transcript.toggle),
                               (self.transcript.toggle, self.transcript.copy), (self.transcript.copy,
                                                                                self.transcript.save),
@@ -473,7 +480,8 @@ class LiveView(QWidget):
                                                                            self.composer.shot_button),
                               (self.composer.shot_button, self.composer.attach_button),
                               (self.composer.attach_button, self.composer.send_button),
-                              (self.composer.send_button, self.finish_button), (self.finish_button, self.translate),
+                              (self.composer.send_button, self.finish_button), (self.finish_button, self.fast),
+                              (self.fast, self.translate),
                               (self.translate, self.language), (self.language, self.mode_pill),
                               (self.mode_pill, self.mini),
                               (self.mini, self.menu_button)):
@@ -618,6 +626,20 @@ class LiveView(QWidget):
         self.say_language = data.get("language") or self.say_language
         self.say_pending = False
         self.update_hero()
+
+    def fast_toggled(self, on: bool) -> None:
+        if self.closed or self.finishing:
+            self.fast.blockSignals(True)
+            self.fast.setChecked(self.meeting.fast)
+            self.fast.blockSignals(False)
+            return
+        self.meeting.set_fast(on)
+        self.show_fast()
+        self.fast_changed.emit(on)
+        self.changed.emit()
+
+    def show_fast(self) -> None:
+        self.fast.setIcon(theme.icon("zap", "accent_text" if self.fast.isChecked() else "muted"))
 
     def translate_toggled(self, on: bool) -> None:
         if self.closed or self.finishing:
@@ -911,7 +933,7 @@ class LiveView(QWidget):
     def set_controls(self, enabled: bool) -> None:
         self.locked = not enabled
         for widget in (self.ask, self.next_button, self.hard, self.not_me, self.finish_button, self.mode_pill,
-                       self.translate, self.language):
+                       self.fast, self.translate, self.language):
             widget.setEnabled(enabled)
         self.agenda.set_enabled(enabled)
         self.start_over_action.setEnabled(enabled)

@@ -38,6 +38,7 @@ SAME_VOICE = 0.5  # cosine similarity from which two phrases count as one voice
 NEW_VOICE_SECONDS = 1.5  # a phrase must be at least this long to start a new voice
 LEARN_SECONDS = 1.5  # only phrases at least this long refine a voice
 OWNER_PHRASES = 2  # owner phrases needed before the owner's voice is trusted
+GROUP_PHRASES = 3  # a voice counts as a person of the call from this many long phrases: one stray label is not a group
 BLEED_MARGIN = 0.1  # a bleed phrase is this much closer to another voice than to the owner
 BLEED_WITHOUT_OWNER = 0.65  # before the owner's voice is known, a bleed phrase must match another voice this well
 SAME_RECORDING = 0.8  # a microphone phrase this close to a phrase of the other side is the same sound from the speakers
@@ -205,6 +206,11 @@ class VoiceBook:
                 self.owner = Voice("me", vector.copy())
             else:
                 self.owner.add(vector)
+
+    def people(self) -> int:
+        """How many people of the other side have spoken enough to tell them apart."""
+        with self.lock:
+            return sum(1 for voice in self.voices if voice.count >= GROUP_PHRASES)
 
     def resolve(self, key: str) -> str:
         while key in self.aliases:

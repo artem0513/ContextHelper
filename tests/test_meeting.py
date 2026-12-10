@@ -1239,3 +1239,57 @@ def test_a_microphone_line_in_the_voice_of_the_other_side_is_dropped_as_bleed(tm
     assert events.of("preview_end") == [{"speaker": "me", "phrase": "0:9"}]
     assert wait_for(lambda: {"text": ECHO_FOUND} in events.of("status"))
     meeting.finish()
+
+
+def test_meetings_are_numbered_from_one_every_day_and_a_taken_number_is_skipped(tmp_path):
+    root = tmp_path / "meetings"
+    day = datetime(2026, 12, 10, 15, 0)
+    assert meeting_module.day_name(root, day) == "Meeting 1"
+    for name in ("2026-12-09_0900_Meeting 1", "2026-12-09_1000_Meeting 2", "2026-12-10_0900_Meeting 1",
+                 "2026-12-10_0930_Meeting 3", "2026-12-10_1000_Retro"):
+        (root / name).mkdir(parents=True)
+    (root / "2026-12-10_1100_notes.txt").write_text("x", encoding="utf-8")
+    assert meeting_module.day_name(root, day) == "Meeting 4"
+    assert meeting_module.day_name(root, datetime(2026, 12, 11, 9, 0)) == "Meeting 1"
+    assert folder_name("Meeting 4", day) == "2026-12-10_1500_Meeting 4"
+
+
+def test_the_rules_carry_my_names_and_a_group_call_is_named_in_the_turn(tmp_path):
+    meeting, engine, events, clock = build(tmp_path, general=True)
+    meeting.voices.people = lambda: 3
+    meeting.start()
+    say(meeting, clock, "them", "What do we do with the failed invoices?")
+    assert wait_for(lambda: events.of("hint"))
+    sent = engine.sessions[0].sent[0]
+    assert "The others call the owner Artem, Артем, Артём or Тёма." in sent
+    assert "This is a group call: 3 people on the other side so far." in sent
+    assert prompts.FAST_ANSWER not in sent
+    meeting.finish()
+
+
+def test_fast_answers_can_be_switched_on_and_off_during_the_call(tmp_path):
+    meeting, engine, events, clock = build(tmp_path, general=True)
+    meeting.start()
+    meeting.set_fast(True)
+    assert meeting.fast and wait_for(lambda: meeting.triggers.fast)
+    assert {"text": "fast answers on"} in events.of("status")
+    say(meeting, clock, "them", "Can you explain the retry?")
+    assert wait_for(lambda: events.of("hint"))
+    assert prompts.FAST_ANSWER in engine.sessions[0].sent[-1]
+    say(meeting, clock, "them", LONG, after=5)
+    time.sleep(TICKS)
+    assert len(events.of("hint")) == 1
+    meeting.set_fast(False)
+    assert wait_for(lambda: not meeting.triggers.fast)
+    assert wait_for(lambda: len(events.of("hint")) == 2)
+    assert prompts.FAST_ANSWER not in engine.sessions[0].sent[-1]
+    meeting.finish()
+    meeting.set_fast(True)
+    assert not meeting.fast
+
+
+def test_a_meeting_can_start_with_fast_answers(tmp_path):
+    meeting = Meeting(settings(tmp_path), EventBus(), FakeEngine(), ScriptedRecognizer(), NullSource(), None, "Quick",
+                      "normal", "en", clock=FakeClock(), fast=True)
+    assert meeting.fast and meeting.triggers.fast
+    meeting.discard()

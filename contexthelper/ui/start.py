@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (QCheckBox, QFileDialog, QGridLayout, QLineEdit, Q
 
 from contexthelper.config import Settings
 from contexthelper.engine.base import AgentEngine, SessionInfo
+from contexthelper.meeting import day_name
 from contexthelper.ui import theme
 from contexthelper.ui.background import Background
 from contexthelper.ui.icon import app_icon
@@ -18,15 +19,14 @@ from contexthelper.ui.widgets import (Banner, ComboBox, IconLabel, Segmented, ba
                                       icon_button, label, row)
 
 WORK, GENERAL = "work", "general"
-REVIEW, NORMAL = "review", "normal"
+REVIEW, NORMAL = "review", "normal"  # the model roles: the strong model for my work, the normal one otherwise
+FULL, FAST = "full", "fast"
 SYSTEM, FILES = "system", "files"
 KINDS = [(WORK, "My work", "code-xml"), (GENERAL, "General", "globe")]
-MODES = {WORK: [(REVIEW, "Defend my code", None), (NORMAL, "Normal", None)],
-         GENERAL: [(REVIEW, "Strong model", None), (NORMAL, "Normal", None)]}
-MODE_TIPS = {REVIEW: "The strong model: slower, best when you defend your code", NORMAL: "Faster and cheaper"}
+ANSWERS = [(FULL, "Full", None), (FAST, "Fast", "zap")]
+ANSWER_TIPS = {FULL: "The assistant answers questions, adds comments and suggests the next step",
+               FAST: "For quick questions, like an interview: only questions get an answer, a short one, sent sooner"}
 AUDIO = [(SYSTEM, "System sound + microphone"), (FILES, "Test with WAV files…")]
-GENERAL_NAME = "General meeting"
-DEFAULT_NAME = "Meeting"
 LOADING = "Loading sessions…"
 PREPARE_TEXT = "Prepare && start"
 PREPARE_TIP = "Fork the session, prepare a short brief and start listening"
@@ -45,9 +45,9 @@ IMPORTED_GROUP = "From another computer"
 IMPORTED_GROUP_TIP = "Sessions copied from another computer: the assistant knows their conversation, not their code"
 IMPORTED = "Imported “{title}”. It is selected in the list."
 ALREADY_HERE = "“{title}” is already on this computer. It is selected in the list."
-AGENDA_PLACEHOLDER = "Questions I want to ask, one per line (optional)"
-AGENDA_TIP = ("Your own questions for this call, one per line. During the call the assistant shows the next one to ask "
-              "and marks it done when they answer it.")
+AGENDA_PLACEHOLDER = "What to go through: questions or topics, one per line (optional)"
+AGENDA_TIP = ("Your agenda for this call, one item per line. During the call the assistant shows what to ask next and "
+              "marks each item covered, partly covered with the questions still open, or not discussed.")
 AGENDA_LINES = 3
 AGENDA_MIN_LINES = 2
 GENERAL_KEY = "general"
@@ -279,11 +279,9 @@ class StartView(QWidget):
         spacing = self.agenda_edit.fontMetrics().lineSpacing()
         self.agenda_edit.setMinimumHeight(round(spacing * AGENDA_MIN_LINES) + 18)
         self.agenda_edit.setMaximumHeight(round(spacing * AGENDA_LINES) + 18)
-        self.mode = Segmented(MODES[WORK])
-        for value, tip in MODE_TIPS.items():
-            model = self.models.get(value)
-            self.mode.buttons[value].setToolTip(f"{tip} ({model})" if model else tip)
-        self.mode.changed.connect(self.update_model_line)
+        self.answers = Segmented(ANSWERS)
+        for value, tip in ANSWER_TIPS.items():
+            self.answers.buttons[value].setToolTip(tip)
         self.audio = ComboBox()
         for value, text in AUDIO:
             self.audio.addItem(text, value)
@@ -312,7 +310,8 @@ class StartView(QWidget):
         agenda_label = label("Agenda", tone="muted")
         agenda_label.setContentsMargins(0, 7, 0, 0)
         for number, (text, field) in enumerate((("Meeting name", self.name), (agenda_label, self.agenda_edit),
-                                                ("Mode", row(self.mode, None)), ("Audio", row(self.audio, None)),
+                                                ("Answers", row(self.answers, None)),
+                                                ("Audio", row(self.audio, None)),
                                                 (self.me_label, self.me_row), (self.them_label, self.them_row))):
             form.addWidget(label(text, tone="muted") if isinstance(text, str) else text, number, 0,
                            Qt.AlignmentFlag.AlignTop if field is self.agenda_edit else Qt.AlignmentFlag.AlignVCenter)
@@ -347,9 +346,9 @@ class StartView(QWidget):
         for first, second in ((self.kind.buttons[GENERAL], self.filter), (self.filter, self.refresh),
                               (self.refresh, self.tree), (self.tree, self.import_button),
                               (self.import_button, self.headless), (self.headless, self.name),
-                              (self.name, self.agenda_edit), (self.agenda_edit, self.mode.buttons[REVIEW]),
-                              (self.mode.buttons[REVIEW], self.mode.buttons[NORMAL]),
-                              (self.mode.buttons[NORMAL], self.audio), (self.audio, self.me_file),
+                              (self.name, self.agenda_edit), (self.agenda_edit, self.answers.buttons[FULL]),
+                              (self.answers.buttons[FULL], self.answers.buttons[FAST]),
+                              (self.answers.buttons[FAST], self.audio), (self.audio, self.me_file),
                               (self.me_file, self.me_browse), (self.me_browse, self.them_file),
                               (self.them_file, self.them_browse), (self.them_browse, self.secondary),
                               (self.secondary, self.primary)):
@@ -379,8 +378,6 @@ class StartView(QWidget):
                                                     QSizePolicy.Policy.Ignored)
         self.body.setStretchFactor(self.pages, 0 if general else 1)
         self.filler.setVisible(general)
-        for value, text, _ in MODES[kind]:
-            self.mode.set_text(value, text)
         self.secondary.setVisible(not general)
         self.primary.setText(GENERAL_START_TEXT if general else PREPARE_TEXT)
         self.primary.setToolTip(GENERAL_START_TIP if general else PREPARE_TIP)
@@ -409,19 +406,14 @@ class StartView(QWidget):
         return [line for line in lines if line]
 
     def update_placeholder(self) -> None:
-        session = self.selected_session()
-        if self.kind.value() == GENERAL:
-            text = GENERAL_NAME
-        else:
-            text = session.title if session else DEFAULT_NAME
-        self.name.setPlaceholderText(text)
+        self.name.setPlaceholderText(day_name(self.settings.meetings_dir, self.now()))
 
     def set_limit(self, text: str) -> None:
         self.limit_text = text
         self.update_model_line()
 
     def update_model_line(self) -> None:
-        model = self.models.get(self.mode.value(), "")
+        model = self.models.get(self.role(), "")
         parts = [f"Model: {model}" if model else "", self.limit_text]
         self.model_line.setText(" · ".join(part for part in parts if part))
 
@@ -524,13 +516,14 @@ class StartView(QWidget):
         return self.kind.value() == GENERAL
 
     def meeting_name(self) -> str:
-        return self.name.text().strip() or self.name.placeholderText() or DEFAULT_NAME
+        self.update_placeholder()
+        return self.name.text().strip() or self.name.placeholderText()
 
-    def general_name(self) -> str:
-        return self.name.text().strip() or GENERAL_NAME
+    def role(self, general: bool | None = None) -> str:
+        return NORMAL if (self.is_general() if general is None else general) else REVIEW
 
-    def role(self) -> str:
-        return self.mode.value()
+    def fast(self) -> bool:
+        return self.answers.value() == FAST
 
     def wav_files(self) -> tuple[Path | None, Path | None] | None:
         if self.audio.currentData() != FILES:
@@ -579,7 +572,7 @@ class StartView(QWidget):
 
     def choices(self) -> dict:
         session = self.selected_session()
-        return {"kind": self.kind.value(), "mode": self.mode.value(), "audio": self.audio.currentData(),
+        return {"kind": self.kind.value(), "fast": self.fast(), "audio": self.audio.currentData(),
                 "session": session.id if session else self.wanted_session, "agendas": self.saved_agendas()}
 
     def restore(self, saved: dict) -> None:
@@ -590,8 +583,8 @@ class StartView(QWidget):
             self.agenda_key = ""
         if saved.get("kind") in (WORK, GENERAL):
             self.kind.set_value(saved["kind"])
-        if saved.get("mode") in (REVIEW, NORMAL):
-            self.mode.set_value(saved["mode"])
+        if isinstance(saved.get("fast"), bool):
+            self.answers.set_value(FAST if saved["fast"] else FULL)
         index = self.audio.findData(saved.get("audio"))
         if index >= 0:
             self.audio.setCurrentIndex(index)

@@ -43,6 +43,27 @@ Claude Code CLI **2.1.329**, Windows 11. Tested on a throwaway git repo and a th
 | Grouping | three clearly different voices, online, threshold 0.5: a wrong join in 0.1 of 30 shuffled calls, an extra label for a voice in 0.77 of them (mostly when the language changes) | simulation |
 | In a meeting | 8 phrases of three voices, mixed languages: all labelled right (Voice 1/2/3); a phrase played into the microphone channel at 35% with noise was dropped as bleed by the voice check alone (text echo check off) | meeting on a synthetic call with the real recognizer |
 
+### Speed of a hint and group calls (2026-12-10)
+- A real meeting fork on Sonnet (2026-12-09): the first word of SAY came 1.4–3.6 s after the turn was sent; turns
+  with a thinking block were the slow ones (about 2–3 s of thinking).
+- A small general session, easy interview questions: first text after 0.6–1.8 s on Opus, Sonnet and Haiku alike,
+  without thinking. A hard question (a short calculation) made every model think: first text after 2.4–5.8 s,
+  whatever the setting: `--effort low`, `"alwaysThinkingEnabled": false` in `--settings`, `MAX_THINKING_TOKENS=0`
+  and a `set_max_thinking_tokens: 0` control request (answered with success) all still thought. A `set_model`
+  control request switches the model of a running stream-json session (answered with the new model id).
+- Group calls: 14 scripted group situations (owner named or not, questions between others, a talk, a presenter's
+  "Does that make sense?", the owner waiting for a reply) plus 4 one-to-one checks, each in a fresh Sonnet general
+  session with the app's own prompts. Before the change: 10 of 14 group situations right (it commented on a talk,
+  on the others' discussion, on a reply the owner waited for, and answered "Does that make sense?"). With the
+  owner's names in the rules, the group-call rule and the group note in the turn: 18 of 18 right, and the
+  one-to-one calls still get comments and answers.
+- Speech recognition after a phrase ends (three 3–4 s English clips streamed in real time): the batch
+  `gpt-transcribe` text came 0.9–1.5 s later, the live `gpt-live-transcribe` final text about 0.7 s later, with the
+  same words. The phrase itself closes 0.6 s after the voice stops. Starting the answer from the live text would
+  save about half a second; not done.
+- Agenda on the real models: preparing three items took 3.7 s (Sonnet); a coverage check of a six-line exchange
+  took 2.3 s (Haiku) and marked a fully answered item partial only where a prepared question was still open.
+
 ## Observations that matter for cost
 - The first turn of a fork re-writes the whole context into the cache when the model changes
   (Sonnet fork of a Haiku session: ~66k cache-creation tokens). The 2nd turn was mostly cache reads

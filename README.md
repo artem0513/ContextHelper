@@ -79,15 +79,18 @@ Design: [docs/ui-design.md](docs/ui-design.md).
    - **General**: no working session. The assistant answers from general knowledge and cannot read your code
      (source `general`). There is no brief.
 
-   **Agenda** (optional): the questions you want to ask, one per line, for example the blockers you want to
-   clear in an interview. The window keeps the agenda of each working session (and one for General).
+   **Agenda** (optional): what you want to go through, one item per line, questions or topics, for example
+   the blockers you want to clear in an interview. The window keeps the agenda of each working session (and one
+   for General).
 
-   Then name the meeting (the placeholder is the session title or "General meeting"), choose the mode
-   (**Defend my code**, the default, uses the stronger model; **Normal** is faster and cheaper) and the audio
-   (system sound + microphone; on macOS the system sound comes from BlackHole, see
-   [docs/install.md](docs/install.md)). The window remembers these choices.
+   Then name the meeting (the placeholder numbers the meetings of the day, "Meeting 1", "Meeting 2", and starts
+   again from 1 the next day), choose the answers (**Full**: answers, comments and next steps; **Fast**: for
+   quick questions such as an interview, see below) and the audio (system sound + microphone; on macOS the
+   system sound comes from BlackHole, see [docs/install.md](docs/install.md)). The window remembers these
+   choices. There is no model to choose: My work always uses the strong model, a general meeting the normal one
+   (the line at the bottom names it).
    **Prepare & start** starts listening and prepares a short brief from the fork at the same time, and then
-   turns each agenda question into a line you can say plus what a full answer must contain;
+   turns each agenda item into a line you can say plus one to three questions that together cover it;
    **Start without context** starts a general meeting instead: no working session is read, which is also much
    cheaper. The top bar shows the context in use ("Context: <session>" or "No context"). For a general meeting the button
    is **Start**; with an agenda it prepares the questions first.
@@ -102,6 +105,16 @@ Design: [docs/ui-design.md](docs/ui-design.md).
    - The assistant helps drive the call: it answers when you are asked, suggests a short comment when you can add
      something, gives the next point when you pause while explaining, and suggests the next question or step when
      a topic winds down. Every line it suggested is also kept in `hints.md` in the meeting folder.
+   - **Group calls**: the assistant knows your names (`my_names` in the settings) and, from the voice labels, how
+     many people are on the other side. With two or more it stays quiet unless you are called by name, someone
+     replies to what you just said, or you ask it; it does not answer questions the others put to each other,
+     comment on their discussion or a talk, or answer a presenter's "Does that make sense?". A pause in the
+     others' talk gets a turn only within a minute after you spoke or were named, so nothing waits behind turns
+     about other people's talk.
+   - **Fast** (the pill in the top bar, also on the start screen): for a quick run of questions, such as an
+     interview. Only questions get an answer (a request like "tell me about …" or "explain …" counts as one), it
+     goes out half a second after the question instead of a second, and SAY is the direct answer in at most 12
+     words. Comments, next points and long-talk turns are off until you switch it off.
    - **What do I answer?** asks now, **What to ask next?** asks for the one question to ask now (an open
      agenda question if one fits), **Strong model** asks the strong model once, **Not for me** clears the
      alert and notes a false alarm. The **Passive / Active** pill in the top bar switches the mode.
@@ -121,12 +134,17 @@ Design: [docs/ui-design.md](docs/ui-design.md).
    - **Finish meeting** asks first. When nobody has spoken for 1.5 minutes (counted from the first voice), a banner
      counts the last 15 seconds down with **Keep listening**, then the meeting finishes by itself and writes the
      summary (`auto_finish_silence_s` in the settings; 0 turns it off).
-   - **Agenda** (when you gave one): the question to ask now in large type, with **Asked**, **Mark answered** and
-     **Skip**, and the other questions as a checklist (click one to ask it now; done ones can be reopened). It
-     notices when you ask the question, and after the other side answers and pauses, a separate cheap assistant
-     session checks the answer: answered gets ✓ with a one-line summary and the next question comes up; a partial
-     answer shows a follow-up question. The hint can steer you back to an open question. The summary gets an
-     Agenda section. The mini window shows the question when there is no line to say.
+   - **Agenda** (when you gave one): what to ask now in large type, with **Covered** and **Skip**, and the other
+     items as a checklist (click one to ask it now; covered ones can be reopened). A separate cheap assistant
+     session checks the call against the whole agenda: right after the others answer a question you asked, and
+     otherwise when they paused after at least 20 new words, at most every 45 seconds. Each item becomes covered
+     ✓ (with a short summary of what was said), partly covered ◐ (with the questions still open) or stays not
+     discussed. The arrow on a row opens it: what was said so far and the questions still to ask. A covered item
+     is not checked again, and the checks never add questions of their own. When the call ends, one last check
+     reads the end of the call, and items nobody talked about get a red ✗. The summary screen shows the agenda
+     with the open questions under partly covered and not discussed items, and `summary.md` gets an Agenda
+     section. The hint can steer you back to an open item. The mini window shows the line to ask when there is no
+     line to say.
    - **Translate** (English to Russian or Ukrainian; the "RU"/"UA" pill next to it picks the language, and
      `translate_to` in the settings is the default): each English line of the other side and the English SAY line
      get a tinted "RU" or "UA" block under them ("Translating…" while it runs). A separate cheap assistant session

@@ -491,3 +491,114 @@ def test_a_question_that_calls_me_or_the_group_is_still_mine():
     assert of(t.on_utterance(them("Okay. So do you guys have access to Jira?")), Alert) == [Alert(ASKED, "Artem")]
     clock.t = 140.0
     assert of(t.on_utterance(them("Тёма, Маша говорит, что готово?")), Alert) == [Alert(ASKED, "Тёма")]
+
+
+@pytest.mark.parametrize("text", [
+    "Tell me about your experience with Kafka.", "Explain the difference between a process and a thread.",
+    "Okay, describe how the retry works.", "Walk me through the deploy.", "Give us an example.",
+    "Расскажите про ваш последний проект.", "Ну, объясни, как это работает.", "Розкажіть про себе.",
+])
+def test_a_request_to_tell_or_explain_counts_as_a_question(text):
+    assert is_question(text)
+
+
+@pytest.mark.parametrize("text", ["I will explain it later.", "We describe it in the doc.", "Он расскажет потом."])
+def test_telling_words_in_the_middle_of_a_statement_are_not_a_question(text):
+    assert not is_question(text)
+
+
+def test_fast_answers_go_to_questions_only_and_sooner():
+    t, clock = make()
+    t.fast = True
+    active(t, clock)
+    t.on_speech("them", True, 10.0)
+    t.on_speech("them", False, 12.0)
+    clock.t = 12.2
+    assert t.on_utterance(them("Can you explain this")) == []
+    assert t.on_tick(12.4) == []
+    assert t.on_tick(12.5) == [SendTurn("[them] Can you explain this", "question")]
+    t.turn_finished()
+    t.on_speech("them", True, 20.0)
+    clock.t = 30.0
+    t.on_utterance(them(LONG))
+    t.on_speech("them", False, 30.0)
+    assert t.on_tick(40.0) == [] and t.on_tick(100.0) == []
+    t.on_speech("me", True, 101.0)
+    clock.t = 105.0
+    t.on_utterance(me(LONG))
+    t.on_speech("me", False, 105.0)
+    assert t.on_tick(120.0) == []
+    t.fast = False
+    assert of(t.on_tick(121.0), SendTurn)[0].reason == "pause"
+
+
+def test_in_a_group_call_a_pause_gets_a_turn_only_soon_after_the_owner_spoke_or_was_named():
+    people = [1]
+    clock = FakeClock(0.0)
+    t = Triggers(Settings(topics=TOPICS, my_names=NAMES), clock, people=lambda: people[0])
+    active(t, clock)
+    people[0] = 3
+    t.on_speech("them", True, 10.0)
+    clock.t = 14.0
+    t.on_utterance(them(LONG))
+    t.on_speech("them", False, 15.0)
+    assert t.on_tick(17.0) == []
+    clock.t = 20.0
+    assert of(t.on_utterance(me("Let me add one thing here")), SendTurn)[0].reason == "pause"
+    t.turn_finished()
+    t.on_speech("them", True, 90.0)
+    clock.t = 95.0
+    t.on_utterance(them(LONG))
+    t.on_speech("them", False, 95.0)
+    assert t.on_tick(97.0) == [] and t.on_tick(130.0) == []
+    clock.t = 131.0
+    named = t.on_utterance(them("By the way, Artem did the migration last week, so we are fine there."))
+    assert of(named, SendTurn)[0].reason == "pause"
+
+
+def test_in_a_group_call_a_question_still_goes_to_the_assistant():
+    clock = FakeClock(0.0)
+    t = Triggers(Settings(topics=TOPICS, my_names=NAMES), clock, people=lambda: 3)
+    active(t, clock)
+    t.on_speech("them", True, 10.0)
+    t.on_speech("them", False, 12.0)
+    clock.t = 12.5
+    t.on_utterance(them("What do we do with the failed invoices?"))
+    assert t.on_tick(13.5) == [SendTurn("[them] What do we do with the failed invoices?", "question")]
+
+
+@pytest.mark.parametrize("group, fast", [(True, False), (False, True)])
+def test_talk_that_gets_no_turn_of_its_own_keeps_only_the_recent_part(group, fast):
+    clock = FakeClock(0.0)
+    t = Triggers(Settings(topics=TOPICS, my_names=NAMES, active_context_s=150.0), clock,
+                 people=lambda: 3 if group else 1)
+    t.fast = fast
+    active(t, clock)
+    for start in range(100, 400, 20):
+        clock.t = float(start + 5)
+        t.on_speech("them", True, float(start))
+        t.on_speech("them", False, float(start + 5))
+        assert of(t.on_utterance(Utterance("them", f"{LONG} {start}", float(start), float(start + 5))), SendTurn) == []
+    clock.t = 420.0
+    t.on_speech("them", False, 420.0)
+    turn = of(t.on_utterance(Utterance("them", "What do we do with the failed invoices?", 418.0, 420.0)), SendTurn)
+    assert turn and turn[0].reason == "question"
+    assert f"{LONG} 380" in turn[0].text and f"{LONG} 280" in turn[0].text and f"{LONG} 260" not in turn[0].text
+
+
+def test_in_a_group_call_the_follow_up_after_a_question_to_me_by_name_gets_a_turn():
+    clock = FakeClock(0.0)
+    t = Triggers(Settings(topics=TOPICS, my_names=NAMES), clock, people=lambda: 3)
+    active(t, clock)
+    t.on_speech("them", True, 10.0)
+    t.on_speech("them", False, 12.0)
+    clock.t = 12.5
+    asked = t.on_utterance(them("Artem, can you check the logs?"))
+    assert Alert(ASKED, "Artem") in asked
+    assert of(t.on_tick(13.5), SendTurn)[0].reason == "question"
+    t.turn_finished()
+    t.on_speech("them", True, 25.0)
+    t.on_speech("them", False, 28.0)
+    clock.t = 28.0
+    follow = t.on_utterance(them(LONG))
+    assert of(follow + t.on_tick(30.0), SendTurn)[0].reason == "pause"

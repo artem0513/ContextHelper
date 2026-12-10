@@ -3,6 +3,7 @@ from datetime import datetime
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import QTextBrowser, QVBoxLayout, QWidget
 
+from contexthelper.ui.agenda_view import AgendaResults
 from contexthelper.ui.widgets import Banner, ElidedLabel, Stripe, bar, button, card, column, label, render_markdown, row
 
 WRITING = "Writing the summary… This can take up to a minute."
@@ -26,6 +27,7 @@ class SummaryView(QWidget):
         self.title = label("Summary", "title")
         self.subtitle = label("", "body", "muted")
         self.banner = Banner()
+        self.agenda = AgendaResults()
         self.stripe = Stripe()
         self.stripe.setFixedWidth(WAITING_WIDTH)
         self.waiting_text = label(WRITING, "body", "muted")
@@ -55,7 +57,7 @@ class SummaryView(QWidget):
         footer = bar("bottom")
         footer.setLayout(row(self.copy, self.transcript_copy, self.transcript_save, self.folder, None, self.new,
                              spacing=8, margins=(24, 14, 24, 14)))
-        body = column(column(self.title, self.subtitle, spacing=2), self.banner, sheet, spacing=14,
+        body = column(column(self.title, self.subtitle, spacing=2), self.banner, self.agenda, sheet, spacing=14,
                       margins=(28, 22, 28, 18))
         body.setStretchFactor(sheet, 1)
         layout = QVBoxLayout(self)
@@ -68,9 +70,13 @@ class SummaryView(QWidget):
         kind = "General meeting" if general else "My work"
         self.subtitle.setText(f"{name} · {when:%d %b %Y, %H:%M} · {kind}")
 
+    def set_agenda(self, items: list[dict] | None) -> None:
+        self.agenda.set_items(items)
+
     def set_waiting(self) -> None:
         self.text = ""
         self.banner.hide()
+        self.agenda.set_items([])
         self.stripe.set_running(True)
         self.waiting.show()
         self.browser.hide()

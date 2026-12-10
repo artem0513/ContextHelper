@@ -20,9 +20,9 @@ BRIEF = """## PROJ-142
 GLOSSARY: {"names": ["Maria"], "tickets": ["PROJ-142"], "terms": ["OrderService.cancelOrder"]}"""
 SUMMARY = "## Decisions\n- Keep the retry (Maria)."
 TRANSLATE = "Translate this line"
-CHECK = "You check whether the others"
-AGENDA = "Before the call the owner wrote down questions"
-NOT_YET = "STATUS: not_yet\nANSWER: -\nFOLLOW_UP: -"
+CHECK = "You track the owner's agenda"
+AGENDA = "Before the call the owner wrote down their agenda"
+NOT_YET = "ITEM 1\nSTATUS: not_discussed\nANSWER: -\nLEFT: -"
 
 
 class FakeClock:
@@ -157,8 +157,8 @@ class FakeEngine:
         if "GLOSSARY:" in text and "cheat sheet" in text:
             return BRIEF
         if AGENDA in text:
-            count = sum(1 for line in text.split("The owner's questions:")[-1].splitlines() if line[:1].isdigit())
-            return "\n".join(f"ITEM {n}\nASK: Question {n} said out loud?\nCRITERIA: point {n}a; point {n}b"
+            count = sum(1 for line in text.split("The owner's agenda:")[-1].splitlines() if line[:1].isdigit())
+            return "\n".join(f"ITEM {n}\nASK: Question {n} said out loud?\nQUESTIONS: point {n}a?; point {n}b?"
                              for n in range(1, count + 1))
         if text.startswith("The call is over"):
             return SUMMARY

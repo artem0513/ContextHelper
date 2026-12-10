@@ -25,7 +25,7 @@ from contexthelper.ui.icon import app_icon
 from contexthelper.ui.live import HOTKEY_ACTIONS, NORMAL, SOURCE_LABELS, LiveView, limit_text
 from contexthelper.ui.agenda_view import ASK
 from contexthelper.ui.mini import MiniPrompter
-from contexthelper.ui.start import NO_SESSION, StartView
+from contexthelper.ui.start import FAST, FULL, NO_SESSION, StartView
 from contexthelper.ui.summary import SummaryView
 from contexthelper.version import VERSION
 
@@ -68,6 +68,7 @@ class Choices:
     wav: tuple[Path | None, Path | None] | None
     prepare: bool
     agenda: list[str] = field(default_factory=list)
+    fast: bool = False
 
 
 def beep() -> None:
@@ -332,16 +333,14 @@ class MainWindow(QMainWindow):
 
     def make_choices(self, prepare: bool, general: bool = False) -> Choices | None:
         view = self.start_view
-        forced = general
         general = general or view.is_general()
         session = None if general else view.selected_session()
         if not general and session is None:
             view.say(NO_SESSION)
             return None
         agenda = view.agenda()
-        name = view.general_name() if forced else view.meeting_name()
-        return Choices(general, session, name, view.role(), view.wav_files(),
-                       (prepare and not general) or (general and bool(agenda)), agenda)
+        return Choices(general, session, view.meeting_name(), view.role(general), view.wav_files(),
+                       (prepare and not general) or (general and bool(agenda)), agenda, view.fast())
 
     def make_source(self, wav) -> AudioSource:
         if wav is None:
@@ -357,7 +356,14 @@ class MainWindow(QMainWindow):
     def create_meeting(self, choices: Choices) -> Meeting:
         source = self.make_source(choices.wav)
         return Meeting(self.settings, self.bus, self.engine, self.recognizer, source, choices.session,
-                       choices.name, choices.role, self.settings.language, agenda=choices.agenda)
+                       choices.name, choices.role, self.settings.language, agenda=choices.agenda,
+                       fast=choices.fast)
+
+    def fast_changed(self, on: bool) -> None:
+        if self.choices is not None:
+            self.choices = replace(self.choices, fast=on)
+        self.start_view.answers.set_value(FAST if on else FULL)
+        self.remember(fast=on)
 
     def translation_target(self) -> str:
         saved = self.settings.ui_state.get("translate_to")
@@ -411,6 +417,7 @@ class MainWindow(QMainWindow):
         live.action_clicked.connect(self.live_action)
         live.translate.toggled.connect(lambda on: self.remember(translate=on))
         live.target_changed.connect(lambda code: self.remember(translate_to=code))
+        live.fast_changed.connect(self.fast_changed)
         live.on_top_action.setChecked(bool(self.windowFlags() & Qt.WindowType.WindowStaysOnTopHint))
         self.live = live
         self.stack.addWidget(live)
@@ -483,6 +490,7 @@ class MainWindow(QMainWindow):
         if text:
             QGuiApplication.clipboard().setText(text)
         path = live.summary_path or (str(live.meeting.folder / "summary.md") if text else "")
+        self.summary_view.set_agenda(live.meeting.agenda_state()["items"])
         self.summary_view.set_summary(text, path, f"{error}" if error is not None else "", live.auto_finished)
         self.stack.setCurrentWidget(self.summary_view)
         self.mini.close()
@@ -493,6 +501,7 @@ class MainWindow(QMainWindow):
         self.drop_live()
         self.summary_meeting = None
         self.stack.setCurrentWidget(self.start_view)
+        self.start_view.update_placeholder()
         self.start_view.tree.setFocus()
 
     def current_meeting(self) -> Meeting | None:

@@ -6,6 +6,7 @@ import shutil
 import threading
 import time
 import uuid
+from dataclasses import asdict
 from datetime import datetime
 from pathlib import Path
 from typing import Callable
@@ -39,11 +40,12 @@ HINTS_FILE = "hints.md"
 SCREENSHOTS_DIR = "screenshots"
 ECHO_HINT_DROPS = 3
 ECHO_FOUND = "the microphone hears the call: lines it repeats are removed"
-ASKED_CONTEXT_S = 30.0
 NO_SPEECH = "No speech was recorded."
 AGENDA_NOT_PREPARED = "Could not prepare your questions: they stay as you wrote them"
 MAX_CHECK_CHARS = 12000
 BAD_FILENAME = re.compile(r'[<>:"/\\|?*\x00-\x1f]+')
+FOLDER_DAY = "%Y-%m-%d"  # a meeting folder starts with its day, then the time: 2026-12-10_1430_<name>
+DAY_NAME = "Meeting {number}"
 STOP = object()
 log = logging.getLogger(__name__)
 
@@ -54,7 +56,26 @@ def spoken(items: list[Utterance]) -> list[Utterance]:
 
 def folder_name(name: str, when: datetime) -> str:
     safe = BAD_FILENAME.sub("_", name).strip(" ._")[:60] or "meeting"
-    return f"{when:%Y-%m-%d_%H%M}_{safe}"
+    return f"{when:{FOLDER_DAY}_%H%M}_{safe}"
+
+
+def name_of_folder(folder: str) -> str:
+    """The meeting name part of a folder name made by folder_name."""
+    return folder.split("_", 2)[-1]
+
+
+def day_name(root: Path, when: datetime) -> str:
+    """The default name of a new meeting: meetings are numbered from 1 again every day."""
+    prefix = f"{when:{FOLDER_DAY}}_"
+    try:
+        today = [path.name for path in Path(root).iterdir() if path.name.startswith(prefix) and path.is_dir()]
+    except OSError:
+        today = []
+    taken = {name_of_folder(name) for name in today}
+    number = len(today) + 1
+    while DAY_NAME.format(number=number) in taken:
+        number += 1
+    return DAY_NAME.format(number=number)
 
 
 def create_folder(root: Path, name: str, when: datetime) -> Path:
@@ -74,7 +95,8 @@ class Meeting:
     def __init__(self, settings: Settings, bus: EventBus, engine: AgentEngine, recognizer: Recognizer,
                  source: AudioSource, session: SessionInfo | None, name: str, role: str = "normal",
                  language: str = "auto", color: str | None = None, clock: Callable[[], float] = time.monotonic,
-                 segmenter_factory: Callable[[], Segmenter] | None = None, agenda: list[str] | tuple = ()):
+                 segmenter_factory: Callable[[], Segmenter] | None = None, agenda: list[str] | tuple = (),
+                 fast: bool = False):
         self.settings = settings
         self.bus = bus
         self.engine = engine
@@ -95,7 +117,10 @@ class Meeting:
         voice_model = shared_model() if settings.voices else None
         self.transcript = Transcript(self.folder_path / "transcript.md", started,
                                      f"{name} ({started:%Y-%m-%d %H:%M})", self.voices.label)
-        self.triggers = Triggers(settings, self.now, format_block=self.transcript.block, stay_active=self.is_general)
+        self.triggers = Triggers(settings, self.now, format_block=self.transcript.block, stay_active=self.is_general,
+                                 people=self.voices.people)
+        self.fast = fast
+        self.triggers.fast = fast
         live = settings.live_text and hasattr(recognizer, "live_captions")
         self.listener = Listener(recognizer, self.on_utterance, self.on_speech, self.on_error, segmenter_factory,
                                  self.now, self.language, settings.my_names,
@@ -201,7 +226,8 @@ class Meeting:
             self.prepare_agenda()
             return not self.discarded
         self.status("preparing the brief")
-        reply = self.converse(prompts.prepare(self.name, self.language, self.decision_log(), self.is_copy), "prepare",
+        reply = self.converse(prompts.prepare(self.name, self.language, self.decision_log(), self.is_copy,
+                                              self.settings.my_names), "prepare",
                               stream=False, rules=False)
         if reply is None:
             return False
@@ -278,6 +304,14 @@ class Meeting:
     def toggle_active(self) -> None:
         self.post(("toggle",))
 
+    def set_fast(self, on: bool) -> None:
+        """Fast answers: short answers to questions only, sent sooner after the question."""
+        if self.finished or on == self.fast:
+            return
+        self.fast = on
+        self.post(("fast", on))
+        self.status("fast answers on" if on else "fast answers off")
+
     def send_note(self, text: str, images: list[bytes] | tuple = ()) -> bool:
         text = text.strip()
         if self.finished or not (text or images):
@@ -292,9 +326,6 @@ class Meeting:
             self.post(("note", index, (text, list(images))))
         self.publish("utterance", index=index, speaker=TYPED, text=line, start=at, end=at, translating=False)
         return True
-
-    def agenda_asked(self) -> None:
-        self.post(("agenda", "asked", None))
 
     def agenda_skip(self) -> None:
         self.post(("agenda", "skip", None))
@@ -368,6 +399,7 @@ class Meeting:
                 if self.voices_renamed:
                     self.transcript.rewrite()
                 if stopped:
+                    self.last_agenda_check()
                     text = self.write_summary()
                 else:
                     self.publish("error", message="agent: the running turn did not stop; no summary was written")
@@ -585,6 +617,8 @@ class Meeting:
             self.apply(self.triggers.on_note())
         elif kind == "toggle":
             self.apply(self.triggers.on_toggle_active())
+        elif kind == "fast":
+            self.triggers.fast = item[1]
         elif kind == "turn_done":
             self.apply(self.triggers.turn_finished())
         elif kind == "topics":
@@ -592,7 +626,7 @@ class Meeting:
         elif kind == "agenda":
             self.agenda_action(item[1], item[2])
         elif kind == "checked":
-            self.agenda_checked(item[1], item[2], item[3])
+            self.agenda_checked(*item[1:])
 
     def agenda_heard(self, index: int, utterance: Utterance) -> None:
         if not self.has_agenda:
@@ -609,9 +643,7 @@ class Meeting:
 
     def agenda_action(self, action: str, item_id: int | None) -> None:
         with self.agenda_lock:
-            if action == "asked":
-                changed = self.agenda.asked(self.transcript.recent_start(ASKED_CONTEXT_S), len(self.transcript))
-            elif action == "skip":
+            if action == "skip":
                 changed = self.agenda.skip()
             else:
                 changed = {"answered": self.agenda.mark_answered, "reopen": self.agenda.reopen,
@@ -622,21 +654,64 @@ class Meeting:
     def check_agenda(self) -> None:
         if not self.has_agenda:
             return
+        now = self.now()
         with self.agenda_lock:
-            item = self.agenda.due(self.triggers.them_quiet(self.now(), self.settings.pause_s), len(self.transcript))
-            if item is None:
+            upto = len(self.transcript)
+            new = spoken(self.transcript.utterances(self.agenda.checked_upto, upto))
+            span = self.agenda.due(self.triggers.them_quiet(now, self.settings.pause_s), upto,
+                                   sum(len(line.text.split()) for line in new), now)
+            if span is None:
                 return
-            block = self.transcript.block(spoken(self.transcript.utterances(self.agenda.since)))[-MAX_CHECK_CHARS:]
-            prompt = prompts.agenda_check(item.text, item.ask, item.criteria, block, item.answer)
-            if not self.evaluator.check(prompt, lambda reply, i=item.id, e=self.agenda.epoch:
-                                        self.inbox.put(("checked", i, e, reply))):
+            prompt, ids = self.coverage_prompt(*span)
+            changes = self.agenda.changes
+            if not self.evaluator.check(prompt, lambda reply: self.inbox.put(("checked", changes, upto, ids, reply))):
                 self.agenda.checking = False
+                return
         self.publish_agenda()
 
-    def agenda_checked(self, item_id: int, epoch: int, reply: str | None) -> None:
-        status, answer, follow_up = prompts.parse_check(reply or "")
+    def coverage_prompt(self, start: int, upto: int) -> tuple[str, list[int]]:
+        items = [asdict(item) for item in self.agenda.unfinished()]
+        block = self.transcript.block(spoken(self.transcript.utterances(start, upto)))[-MAX_CHECK_CHARS:]
+        return prompts.agenda_coverage(items, block), [item["id"] for item in items]
+
+    def agenda_checked(self, changes: int, upto: int, ids: list[int], reply: str | None) -> None:
+        results = None if reply is None else prompts.parse_coverage(reply, ids)
+        if reply is not None and results is None:
+            log.warning("agenda check: no result in the reply, the same part is read again next time")
         with self.agenda_lock:
-            self.agenda.checked(item_id, epoch, status, answer, follow_up)
+            self.agenda.checked(changes, upto, results)
+        self.publish_agenda()
+
+    def last_agenda_check(self) -> None:
+        """When the call ends: check the talk since the last check, then mark what nobody talked about."""
+        if not self.has_agenda:
+            return
+        self.evaluator.wait(JOIN_S)
+        kept = []
+        while True:
+            try:
+                item = self.inbox.get_nowait()
+            except queue.Empty:
+                break
+            if isinstance(item, tuple) and item[0] == "checked":
+                self.agenda_checked(*item[1:])
+            else:
+                kept.append(item)
+        for item in kept:
+            self.inbox.put(item)
+        with self.agenda_lock:
+            self.agenda.checking = False
+            upto = len(self.transcript)
+            span = self.agenda.rest(upto)
+            prompt, ids = self.coverage_prompt(*span) if span else ("", [])
+            changes = self.agenda.changes
+        if prompt:
+            self.status("checking your agenda")
+            reply = self.evaluator.ask_now(prompt)
+            if reply is not None:
+                self.agenda_checked(changes, upto, ids, reply)
+        with self.agenda_lock:
+            self.agenda.end()
         self.publish_agenda()
 
     def publish_agenda(self) -> None:
@@ -648,9 +723,9 @@ class Meeting:
         with self.agenda_lock:
             current = self.agenda.current
             waiting = [item.text for item in self.agenda.waiting()]
-            ask = current.ask if current else ""
-            follow_up = current.follow_up if current else ""
-        return prompts.agenda_status(ask, follow_up, waiting)
+            line = self.agenda.line(current) if current else ""
+            then = [question for question in current.left if question != line] if current else []
+        return prompts.agenda_status(line, then, waiting)
 
     def apply(self, actions: list) -> None:
         for action in actions:
@@ -706,7 +781,7 @@ class Meeting:
             self.status(f"skipped by the filter ({reason})")
             return
         self.last_turn_text = text
-        reply = self.converse(prompts.turn(text, reason, self.agenda_note()), reason)
+        reply = self.converse(prompts.turn(text, reason, self.agenda_note(), self.fast, self.voices.people()), reason)
         if reply is not None:
             self.publish_hint(reply, reason)
 
@@ -716,7 +791,8 @@ class Meeting:
         summary = self.summarize(passive)
         self.last_turn_text = block
         reason = request if request in prompts.REQUESTS else "activated"
-        reply = self.converse(prompts.activated(block, summary, self.agenda_note(), request), reason)
+        reply = self.converse(prompts.activated(block, summary, self.agenda_note(), request, self.fast,
+                                                self.voices.people()), reason)
         if reply is not None:
             self.publish_hint(reply, reason)
 
@@ -821,8 +897,8 @@ class Meeting:
 
     def meeting_rules(self) -> str:
         if self.is_general:
-            return prompts.general_rules(self.language)
-        return prompts.rules(self.language, self.decision_log(), self.is_copy)
+            return prompts.general_rules(self.language, self.settings.my_names)
+        return prompts.rules(self.language, self.decision_log(), self.is_copy, self.settings.my_names)
 
     def drop_agent(self, agent: AgentSession | None) -> None:
         if agent is None:

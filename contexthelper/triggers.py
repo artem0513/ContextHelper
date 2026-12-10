@@ -2,6 +2,7 @@ import re
 from dataclasses import dataclass
 from typing import Callable
 
+from contexthelper.prompts import GROUP_CALL
 from contexthelper.transcript import ME, THEM, Utterance
 
 PASSIVE, ACTIVE = "passive", "active"
@@ -11,6 +12,8 @@ ALERT_REPEAT_S = 60.0
 ME_TALK_WORDS = 3
 MIN_TERM_CHARS = 3
 IMMEDIATE_ACTIVATION = ("hotkey", "next", "toggle")
+OWNER_RECENT_S = 60.0  # in a group call a pause gets an answer only this soon after the owner spoke or was named
+FAST_QUESTION_PAUSE_S = 0.5  # fast answers: how long they must be quiet after a question
 
 CYRILLIC = "а-яёіїєґ"
 CYRILLIC_VOWELS = "аяоёеэыиуюйьіїє"
@@ -31,9 +34,11 @@ IDENTIFIER_GAP = r"[\s._:/#-]{0,2}"
 FILLERS = r"(?:(?:so|and|but|ok|okay|well|then|а|и|но|ну|так|і|але|то)[\s,]+){0,2}"
 QUESTION_WORDS = (
     r"why|what\s+if|what\s+about|how|could\s+you|can\s+you|would\s+you|do\s+you|did\s+you|have\s+you|are\s+you"
-    r"|is\s+it|is\s+there"
+    r"|is\s+it|is\s+there|tell\s+(?:me|us)|explain|describe|walk\s+(?:me|us)\s+through"
+    r"|give\s+(?:me|us)\s+an?\s+example"
     r"|почему|зачем|как(?!\s+(?:раз|бы|будто|и|всегда|обычно|правило|минимум)(?!\w))|что\s+если|а\s+если|разве"
-    r"|неужели|чому|навіщо|як(?!\s+(?:і|завжди|правило)(?!\w))|що\s+якщо|а\s+якщо|чи|хіба")
+    r"|неужели|чому|навіщо|як(?!\s+(?:і|завжди|правило)(?!\w))|що\s+якщо|а\s+якщо|чи|хіба"
+    r"|расскажи(?:те)?|объясни(?:те)?|опиши(?:те)?|поясни(?:те)?|розкажи(?:ть)?|розкажіть|поясніть|опишіть")
 QUESTION = re.compile(rf"\?|(?<!\w)ли(?!\w)|(?:^|[.!?,;:—–])\s*{FILLERS}(?:{QUESTION_WORDS})(?![\w-])", re.I)
 NOT_QUESTION = re.compile(r"(?<!\w)так\s+как(?!\w)", re.I)
 # Someone addressed by name: a capitalized word with a comma at the start of a sentence ("Surya, could you ...") or
@@ -159,9 +164,14 @@ def plain_block(utterances: list[Utterance]) -> str:
 
 class Triggers:
     def __init__(self, settings, clock: Callable[[], float], topics: list[str] | None = None,
-                 format_block: Callable[[list[Utterance]], str] | None = None, stay_active: bool = False):
+                 format_block: Callable[[list[Utterance]], str] | None = None, stay_active: bool = False,
+                 people: Callable[[], int] = lambda: 0):
         self.settings = settings
         self.clock = clock
+        self.people = people
+        self.fast = False
+        self.last_me: float | None = None
+        self.last_named: float | None = None
         self.format_block = format_block or plain_block
         self.names = compile_names(settings.my_names)
         self.topics: list[tuple[str, re.Pattern]] = []
@@ -201,6 +211,10 @@ class Triggers:
         if self.mode == ACTIVE:
             self.pending.append(utterance)
             self.question = self.question or (speaker != ME and question)
+            if self.fast or (self.people() >= GROUP_CALL and not self.involved(now)):
+                # Talk that gets no turn of its own builds up; only the recent part goes with the next turn.
+                since = now - self.settings.active_context_s
+                self.pending = [line for line in self.pending if line.end >= since]
         return actions + self.evaluate(now)
 
     def on_speech(self, speaker: str, active: bool, now: float | None = None) -> list[Action]:
@@ -252,7 +266,7 @@ class Triggers:
     def hear_me(self, utterance: Utterance, now: float) -> list[Action]:
         if word_count(utterance.text) < ME_TALK_WORDS:
             return []
-        self.last_relevant = now
+        self.last_relevant = self.last_me = now
         return self.activate("me") if self.mode == PASSIVE else []
 
     def addressees(self, text: str) -> tuple[list[str], list[str]]:
@@ -274,7 +288,7 @@ class Triggers:
         if topic:
             self.topic_seen = (topic, now, self.heard)
         if name or topic:
-            self.last_relevant = now
+            self.last_relevant = self.last_named = now
             if self.mode == PASSIVE:
                 actions += self.activate("name" if name else "topic")
         if question:
@@ -327,6 +341,14 @@ class Triggers:
         start = self.run_start if self.last_sent is None else max(self.run_start, self.last_sent)
         return bool(in_run) and now - start >= self.settings.monologue_s
 
+    def question_pause(self) -> float:
+        pause = self.settings.question_pause_s
+        return min(pause, FAST_QUESTION_PAUSE_S) if self.fast else pause
+
+    def involved(self, now: float) -> bool:
+        """In a group call: the owner spoke, or was named or their topic came up, not long ago."""
+        return any(at is not None and now - at <= OWNER_RECENT_S for at in (self.last_me, self.last_named))
+
     def turn_reason(self, now: float) -> str | None:
         if self.note:
             return "manual"
@@ -334,12 +356,16 @@ class Triggers:
             return self.ask
         words = sum(word_count(u.text) for u in self.pending if u.speaker != ME)
         if words:
-            if self.question and self.them_quiet(now, self.settings.question_pause_s):
+            if self.question and self.them_quiet(now, self.question_pause()):
                 return "question"
+            if self.fast or (self.people() >= GROUP_CALL and not self.involved(now)):
+                return None  # fast answers go to questions only; in a group a pause is for those who spoke
             if words >= self.settings.min_words and self.them_quiet(now, self.settings.pause_s):
                 return "pause"
             if self.monologue(now):
                 return "monologue"
+        if self.fast:
+            return None
         mine = sum(word_count(u.text) for u in self.pending if u.speaker == ME)
         if (mine >= self.settings.my_min_words and self.quiet(ME, now, self.settings.my_pause_s)
                 and self.them_quiet(now, self.settings.my_pause_s)):
@@ -351,7 +377,7 @@ class Triggers:
             return []
         if self.activation is not None:
             if (self.ask or self.note or self.activation in IMMEDIATE_ACTIVATION
-                    or self.them_quiet(now, self.settings.question_pause_s) or self.monologue(now)):
+                    or self.them_quiet(now, self.question_pause()) or self.monologue(now)):
                 return [self.dispatch(ActivatedContext(self.activation), now)]
             return []
         reason = self.turn_reason(now)

@@ -34,38 +34,46 @@ from `contexthelper/engine/base.py` and never names Claude, Codex, models or CLI
   `finish()` commits the held lines once the meeting threads have stopped, and commits any later line at once;
   `discard()` drops them. Typed notes are never filtered. `echo_filter: false` turns it off. Only committed lines
   reach the transcript, the triggers ("I start talking"), the agenda and the window.
-- **Agenda** (`contexthelper/agenda.py`): the owner's own questions for the call, given as `Meeting(..., agenda=[...])`.
-  Each item is `{id, text, ask, criteria, status, answer, follow_up, asked}` with status `open`, `current`, `partial`,
-  `answered` or `skipped`; the first open item is current. `prepare()` asks the assistant for the spoken question
-  (ASK, in the language the owner wrote it in, or English when `language` is `en`) and what a complete answer holds
-  (CRITERIA, 1–3 points), in one more turn right after the brief on the fork, or as the only prepare turn of a
-  general meeting (with the general rules). The reply is parsed leniently; an item without an ASK keeps its text and
-  no criteria. When that turn fails, the asks stay the texts in a general and in a work meeting alike: `prepare()`
-  still succeeds (a work meeting still has its brief) and one error is published, "Could not prepare your questions:
-  they stay as you wrote them". A work meeting started without a brief (no button for it now) sends no turn, so the asks are the texts;
-  "Start without context" starts a General meeting instead. The current item
-  counts as asked when a committed "me" line (alone or with the previous one) has at least three quarters of the
-  content words of its ask, text or follow-up, or when the owner presses Asked. After that, speech of the other side
-  and a pause of `pause_s` start one check on the **evaluator**: its own long-lived `new_session("filter")` session
-  (no tools, never the hint session, replaced after 20 checks, after a fatal engine error and after an exception
-  while sending) on its own thread, so it never waits for or blocks a hint turn. The evaluator counts as free again
-  before it hands the result back, so a check that is due right after a result is never refused. The check gets
-  the item, its criteria, the earlier partial answer and the transcript since the question (at most 12 000
-  characters) and replies, in the language of the transcript, `STATUS: answered | partial | not_yet` (answered when
-  the answer basically covers the question; the criteria are a guide, so a missing minor detail is not partial),
-  `ANSWER:` (one line) and `FOLLOW_UP:`. A STATUS that repeats the template's choices (it contains `|`) is ignored,
-  so it counts as `not_yet` unless a valid STATUS line follows. `answered`
-  stores the answer and moves to the next open item (then to a partial one); `partial` stores the answer and the
-  follow-up and stays current; `not_yet` changes nothing. At most one check runs; speech during a check goes into the
-  next one, and a check starts only after new speech of the other side, never on a timer. Each check carries the
-  agenda's `epoch`, a counter that goes up whenever an item is focused (picked or moved to), left, reopened, skipped or
-  asked (by speech or by the Asked button). A result is ignored when its item is no longer current or its epoch is
-  not the current one, so a result started before the owner picked the item again, reopened it or asked it again
-  changes nothing. Manual controls: Asked, Skip, Mark answered ("marked by you"), Reopen, and picking
-  an item. Hint turns get a short agenda status (the question to ask now and the open ones) so SAY can steer back to
-  an open question when the others have finished; it is not forced. The summary turn gets the agenda with statuses
-  and captured answers and writes an `## Agenda` section; a meeting without speech lists the agenda in `summary.md`.
-  `transcript_text()` and `transcript.md` never contain agenda text.
+- **Agenda** (`contexthelper/agenda.py`): the owner's agenda for the call (questions or topics), given as
+  `Meeting(..., agenda=[...])`. Each item is `{id, text, ask, questions, left, status, answer, asked}` with status
+  `open` (not discussed yet), `current`, `partial` (partly covered), `answered` (covered), `skipped` or, after the
+  call, `missed` (nobody talked about it); the first open item is current. `questions` are the questions that
+  together cover the item and `left` the ones still open; without preparation both are the item's own text.
+  `prepare()` asks the assistant for the spoken line (ASK, in the language the owner wrote it in, or English when
+  `language` is `en`) and 1–3 QUESTIONS, in one more turn right after the brief on the fork, or as the only
+  prepare turn of a general meeting (with the general rules). The reply is parsed leniently (CRITERIA is still
+  read as QUESTIONS); an item without an ASK keeps its text. When that turn fails, the items stay as written in a
+  general and in a work meeting alike: `prepare()` still succeeds and one error is published, "Could not prepare
+  your questions: they stay as you wrote them".
+  The current item counts as asked when a committed "me" line (alone or with the previous one) has at least three
+  quarters of the content words of its line to ask, ASK or text. **Checks** run on the **evaluator**: its own
+  long-lived `new_session("filter")` session (no tools, never the hint session, replaced after 20 checks, after a
+  fatal engine error and after an exception while sending) on its own thread, so it never waits for or blocks a hint
+  turn. A check is due when the other side has been quiet for `pause_s` and either the current item was asked and
+  they spoke after it, or at least `CHECK_WORDS` (20) spoken words came since the last check and the last check
+  started at least `CHECK_EVERY_S` (45 s) ago. The check right after their answer runs once: it clears `asked`,
+  so later checks keep both limits until the owner asks again. It reads the transcript since the last checked line (two lines
+  before it for context; from the asking when the current item was asked; at most 12 000 characters) and all items
+  that are not finished, with what was covered so far and the questions still open. The reply has one block per
+  item: `STATUS: covered | partial | not_discussed`, `ANSWER:` (at most 20 words, together with what was covered
+  before) and `LEFT:` (questions from the item's own list that are still open; the prompt forbids new ones; at most
+  3). The code keeps only the item's own questions that LEFT names (`own_questions`, by content words, in the
+  item's own wording); when LEFT names none of them, the open questions stay as they were. A STATUS that repeats
+  the template's choices is ignored. Blocks numbered 1..n instead of by the items' numbers are matched in order,
+  and a single block without a header belongs to a single item; a reply with no block for any item asked about is
+  no result, so the same lines are read again by the next check. `covered`, or `partial` with nothing left, closes the
+  item (the next one becomes current); `partial` keeps the open questions and the answer; `not_discussed` changes
+  nothing; a status never goes back down. Covered items are never sent again, so the checks cannot loop. At most
+  one check runs; speech during a check goes into the next one. Skip, Covered ("marked by you") and Reopen count
+  as changes: a check that was running when the owner made one is dropped and its lines are read again by the
+  next check. When the call ends, after the threads stop, `last_agenda_check()` waits for a running check, applies
+  its result, runs one more check on the lines not checked yet, then marks the items nobody talked about `missed`,
+  before the summary is written; a failed last check only reports the error. Hint turns get a short agenda status
+  (the line to ask now, its other open questions and the open items) so SAY can steer back to an open item when
+  the others have finished; it is not forced. The summary turn gets the agenda with statuses, captured answers
+  and open questions and writes an `## Agenda` section; the summary screen shows the final statuses; a meeting
+  without speech lists the agenda in `summary.md`. `transcript_text()` and `transcript.md` never contain agenda
+  text.
 - **Translator** (`contexthelper/translation.py`): optional live translation of the other side's lines into
   Russian (`ru`) or Ukrainian (`uk`); `translate_to` in the settings is the default, and the window remembers the
   last choice. It runs
@@ -246,7 +254,24 @@ lists, no decorative dashes, no stacked hedges, no jargon the others did not use
   15 s). In a group call a question often goes to someone else right after my name came up, so a question that
   calls another person by name ("Maria, could you …", "… for the release, Oleksii?") and does not call me is not
   mine: no red alert, and the assistant is told not to answer it in my place. A question to everyone ("do you
-  guys …") still counts.
+  guys …") still counts. A request such as "tell me about …", "explain …", "describe …", "walk me through …",
+  "расскажите …", "объясни …" or "розкажіть …" at the start of a sentence counts as a question.
+- **Group calls**: the meeting's `VoiceBook.people()` counts the voices of the other side that have at least three
+  long phrases (one stray label is not a person). With two or more (`GROUP_CALL`), a pause or long-talk turn is
+  sent only when the owner spoke (3+ words) or was named, or their topic came up, in the last 60 s
+  (`OWNER_RECENT_S`; a question that names the owner still counts as being named for the follow-up); questions
+  still go to the assistant. Every hint turn then starts with "This is a group call: N people on the other side so
+  far.", and the meeting rules (which name the owner by `my_names`) tell the assistant to reply "SAY: -" in a group
+  call unless the owner is called by name, someone answers or questions what the owner just said, or the owner
+  asked for an answer. Talk that gets no turn of its own (in a group call while the owner is not involved, and with
+  fast answers) builds up for the next turn, but only its last `active_context_s` seconds are kept, so a long talk
+  never becomes one huge turn.
+- **Fast answers** (`Meeting.set_fast`, the Fast pill and the start screen's Answers): only questions and the
+  owner's own requests start a turn (no pause, long-talk or "my pause" turns), the question pause is at most 0.5 s
+  (`FAST_QUESTION_PAUSE_S`), and the turn asks for SAY as the direct answer in at most 12 words, from what the
+  assistant already knows. The model and its thinking stay the same: the CLI did not turn thinking off for these
+  models (`--effort low`, `alwaysThinkingEnabled: false`, `MAX_THINKING_TOKENS=0` and a `set_max_thinking_tokens`
+  control request all still thought on a hard question, 2026-12-10).
 - Each turn carries all text built up since the previous one. While a turn runs, text keeps building up.
 - Every transcript block sent to the assistant (hint turns, the activation context, the hard question, the agenda
   check, the summary) lists its lines in time order by their start, like `transcript_text()` and the live window's
