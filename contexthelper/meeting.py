@@ -1081,9 +1081,9 @@ class Meeting:
         self.hints += 1
         hint = self.hints
         translating = bool(say) and self.translation_enabled and mostly_latin(say, 1)
+        self.log_hint(say, why, source, reason)  # in hints.md before the window shows it
         self.publish("hint", id=hint, say=say, why=why, source=source, raw=reply, reason=reason,
                      translating=translating)
-        self.log_hint(say, why, source, reason)
         if translating and not self.translator.add(
                 say, lambda text, language, n=hint, s=say: self.say_translated(n, s, text, language), first=True):
             self.say_translated(hint, say, "", self.translation_target)
