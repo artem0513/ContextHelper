@@ -430,6 +430,7 @@ class TranslationBlock(QWidget):
 
 class Banner(QFrame):
     action = Signal()
+    link_clicked = Signal()
     closed = Signal()
 
     def __init__(self, closable: bool = True):
@@ -440,6 +441,9 @@ class Banner(QFrame):
         self.text.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         self.button = button("", "ghost", height=theme.SMALL_HEIGHT)
         self.button.clicked.connect(lambda checked=False: self.action.emit())
+        self.link = button("", "link", height=theme.SMALL_HEIGHT)
+        self.link.clicked.connect(lambda checked=False: self.link_clicked.emit())
+        self.link.hide()
         self.close_button = icon_button("x", "Dismiss", theme.SMALL_HEIGHT, "muted")
         self.close_button.clicked.connect(self.dismiss)
         self.close_button.setVisible(closable)
@@ -448,13 +452,17 @@ class Banner(QFrame):
         layout.setSpacing(10)
         layout.addWidget(self.icon, 0, Qt.AlignmentFlag.AlignVCenter)
         layout.addWidget(self.text, 1)
+        layout.addWidget(self.link, 0, Qt.AlignmentFlag.AlignVCenter)
         layout.addWidget(self.button, 0, Qt.AlignmentFlag.AlignVCenter)
         layout.addWidget(self.close_button, 0, Qt.AlignmentFlag.AlignVCenter)
         self.hide()
 
     def show_message(self, tone: str, text: str, action: str = "", icon: str | None = None,
-                     action_icon: str | None = None) -> None:
-        """action_icon makes the action a filled primary button with that icon, for an action not to be missed."""
+                     action_icon: str | None = None, link: str = "") -> None:
+        """action_icon makes the action a filled primary button with that icon, for an action not to be missed;
+        link adds a small link before it."""
+        self.link.setText(link)
+        self.link.setVisible(bool(link))
         self.tone = tone
         theme.set_property(self, "banner", tone)
         name = icon or {"danger": "circle-alert", "warning": "triangle-alert", "success": "check",

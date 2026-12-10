@@ -34,6 +34,7 @@ from contexthelper.ui.live import (IDLE_LISTENING, NORMAL, NOTHING, THINKING, Li
                                    usage_text)
 from contexthelper.ui.start import (COUNT_ROLE, ENGINE_ROLE, FAST, FULL, GENERAL, MAX_SAVED_AGENDAS, NO_SESSION,
                                     PATH_ROLE, PREPARE_TEXT, TIME_ROLE, StartView, friendly_time, group_sessions)
+from contexthelper.ui.dialogs import NotesDialog
 from contexthelper.ui.summary import SummaryView
 from contexthelper.ui.window import GLOBAL_ONLY_ON_WINDOWS, MainWindow, transcript_name
 from contexthelper.version import VERSION
@@ -1641,7 +1642,9 @@ def test_a_newer_version_shows_a_banner_and_update_installs_it_and_quits(tmp_pat
     assert banner.text.text() == "New version 9.9.9 is ready to install." and banner.button.text() == "Update now"
     assert banner.property("banner") == "update" and banner.button.property("variant") == "primary"
     header = window.start_view.update_button
-    assert not header.isHidden() and header.text() == "Update to 9.9.9" and header.toolTip() == "New things"
+    assert not header.isHidden() and header.text() == "Update to 9.9.9"
+    assert header.toolTip() == "Download and install version 9.9.9" and banner.toolTip() == ""
+    assert not banner.link.isHidden() and banner.link.text() == "What's new"
     banner.button.click()
     assert header.isHidden()
     assert pump(lambda: updater.started == ["C:/tmp/ContextHelper-Setup-9.9.9.exe"])
@@ -1760,3 +1763,50 @@ def test_the_summary_screen_has_back_to_start_below_and_open_folder_beside_the_t
     assert any(header.itemAt(number).widget() is summary.folder for number in range(header.count()))
     footer = summary.layout().itemAt(1).widget().layout()
     assert all(footer.itemAt(number).widget() is not summary.folder for number in range(footer.count()))
+
+
+class FakeNotes:
+    def __init__(self, answer):
+        self.answer, self.shown = answer, []
+
+    def __call__(self, update):
+        self.shown.append(update.version)
+        return self
+
+    def exec(self):
+        return self.answer
+
+
+def test_whats_new_shows_the_notes_only_when_asked_and_can_start_the_update(tmp_path, monkeypatch):
+    updater = FakeUpdater(an_update())
+    monkeypatch.setattr("contexthelper.ui.window.QApplication.quit", lambda: None)
+    monkeypatch.setattr("contexthelper.ui.window.on_mac", lambda: False)
+    window = MainWindow(config(tmp_path), EventBus(), FakeEngine(), ScriptedRecognizer(), None, updater=updater)
+    banner = window.start_view.update_banner
+    assert pump(lambda: not banner.isHidden())
+    closed = FakeNotes(QDialog.DialogCode.Rejected)
+    window.notes_dialog = closed
+    banner.link.click()
+    assert closed.shown == ["9.9.9"] and updater.started == [] and not window.updating
+    accepted = FakeNotes(QDialog.DialogCode.Accepted)
+    window.notes_dialog = accepted
+    banner.link.click()
+    assert pump(lambda: updater.started == ["C:/tmp/ContextHelper-Setup-9.9.9.exe"])
+    assert banner.link.isHidden()
+
+
+def test_the_notes_window_renders_the_notes_and_offers_update_now(tmp_path):
+    dialog = NotesDialog(None, "9.9.9", "## Fixes\n- Voice labels no longer repeat.")
+    assert dialog.windowTitle() == "What's new in 9.9.9"
+    assert "Voice labels no longer repeat." in dialog.browser.toPlainText()
+    assert dialog.update_button.text() == "Update now" and dialog.close_button.text() == "Close"
+    dialog.update_button.click()
+    assert dialog.result() == QDialog.DialogCode.Accepted
+
+
+def test_an_update_without_notes_has_no_whats_new_link(tmp_path):
+    window = MainWindow(config(tmp_path), EventBus(), FakeEngine(), ScriptedRecognizer(), None,
+                        updater=FakeUpdater(types.SimpleNamespace(**{**vars(an_update()), "notes": "  "})))
+    banner = window.start_view.update_banner
+    assert pump(lambda: not banner.isHidden())
+    assert banner.link.isHidden()

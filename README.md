@@ -125,7 +125,8 @@ Design: [docs/ui-design.md](docs/ui-design.md).
      now**, and an **Update to X** button at the top that stays when you close the banner. Either one downloads
      the installer, checks its SHA-256 against the release, installs it quietly, closes and starts again
      (settings and the key are kept; on macOS it opens the new disk image to drag the app over the old one). A
-     closed banner comes back only for a newer version. `check_updates` turns the check off; `update_url` can
+     closed banner comes back only for a newer version. **What's new** beside the button opens the release notes
+     in their own window (with **Update now**); hovering over the buttons shows only a short hint. `check_updates` turns the check off; `update_url` can
      point to another manifest of the same shape as a GitHub release.
    - **Voices**: each line of the other side gets a voice label ("Voice 1", "Voice 2", ...) from a small voice
      model that runs on your computer (no extra service, no cost). Click a label to name the person; give two labels

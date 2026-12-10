@@ -19,7 +19,7 @@ from contexthelper.stt.base import Recognizer
 from contexthelper.triggers import ASKED
 from contexthelper.ui import theme
 from contexthelper.ui.background import Background
-from contexthelper.ui.dialogs import BriefDialog, ConfirmDialog
+from contexthelper.ui.dialogs import BriefDialog, ConfirmDialog, NotesDialog
 from contexthelper.ui.hotkeys import GlobalHotkeys, key_sequence
 from contexthelper.ui.icon import app_icon
 from contexthelper.ui.live import HOTKEY_ACTIONS, NORMAL, SOURCE_LABELS, LiveView, limit_text
@@ -57,7 +57,8 @@ UPDATE_AFTER_MEETING = "Finish the meeting first, then update."
 UPDATE_DOWNLOADING = "Downloading version {version}… {percent}%"
 UPDATE_INSTALLING = "Installing version {version}. ContextHelper closes and starts again by itself."
 UPDATE_MAC = "The new version is open in Finder: drag ContextHelper to Applications and replace the old one."
-UPDATE_NOTES_CHARS = 600
+UPDATE_TIP = "Download and install version {version}"
+WHATS_NEW = "What's new"
 UPDATE_QUIT_MS = 400
 log = logging.getLogger(__name__)
 
@@ -180,6 +181,7 @@ class MainWindow(QMainWindow):
         self.start_view.load_sessions()
         self.start_view.update_banner.action.connect(self.update_now)
         self.start_view.update_banner.closed.connect(self.update_banner_closed)
+        self.start_view.update_banner.link_clicked.connect(self.show_notes)
         self.start_view.update_button.clicked.connect(lambda checked=False: self.update_now())
         self.dismissed_update = ""
         self.update_timer = QTimer(self)
@@ -207,16 +209,26 @@ class MainWindow(QMainWindow):
     def show_update_banner(self) -> None:
         update = self.pending_update
         self.start_view.update_banner.show_message("update", UPDATE_READY.format(version=update.version),
-                                                   UPDATE_ACTION, action_icon="download")
-        self.start_view.update_banner.setToolTip(update.notes[:UPDATE_NOTES_CHARS])
+                                                   UPDATE_ACTION, action_icon="download",
+                                                   link=WHATS_NEW if update.notes.strip() else "")
 
     def show_update_button(self) -> None:
         update = self.pending_update
         shown = update is not None and not self.updating
         if shown:
             self.start_view.update_button.setText(UPDATE_BUTTON.format(version=update.version))
-            self.start_view.update_button.setToolTip(update.notes[:UPDATE_NOTES_CHARS])
+            self.start_view.update_button.setToolTip(UPDATE_TIP.format(version=update.version))
         self.start_view.update_button.setVisible(shown)
+
+    def show_notes(self) -> None:
+        update = self.pending_update
+        if update is None or self.updating:
+            return
+        if self.notes_dialog(update).exec() == QDialog.DialogCode.Accepted:
+            self.update_now()
+
+    def notes_dialog(self, update) -> NotesDialog:
+        return NotesDialog(self, update.version, update.notes)
 
     def update_banner_closed(self) -> None:
         if self.pending_update is not None and not self.updating:
