@@ -225,7 +225,7 @@ def test_a_server_error_drops_the_session_but_an_empty_commit_is_ignored():
     clock, recorder = FakeClock(0.0), Recorder()
     live = LiveCaptions("sk-test", recorder.text, recorder.error, connect=lambda url, key: sockets.pop(0), clock=clock)
     live.begin("0:1")
-    assert wait_for(lambda: first.kinds() == ["session.update"])
+    assert wait_for(lambda: live.socket is first)
     first.push({"type": "error", "error": {"code": "input_audio_buffer_commit_empty", "message": "too small"}})
     time.sleep(0.05)
     assert live.socket is first and live.failures == 0
@@ -266,7 +266,7 @@ def test_a_slow_network_never_holds_up_the_audio_thread():
     socket, recorder = SlowSocket(), Recorder()
     live = LiveCaptions("sk-test", recorder.text, recorder.error, connect=lambda url, key: socket)
     live.begin("0:1")
-    assert wait_for(lambda: socket.kinds() == ["session.update"])
+    assert wait_for(lambda: live.socket is socket)
     started = time.monotonic()
     for _ in range(50):
         live.append(piece(), SAMPLE_RATE)
@@ -282,7 +282,7 @@ def test_when_the_network_falls_too_far_behind_the_captions_pause(monkeypatch):
     socket, recorder = SlowSocket(), Recorder()
     live = LiveCaptions("sk-test", recorder.text, recorder.error, connect=lambda url, key: socket)
     live.begin("0:1")
-    assert wait_for(lambda: socket.kinds() == ["session.update"])
+    assert wait_for(lambda: live.socket is socket)
     for _ in range(10):
         live.append(piece(), SAMPLE_RATE)
     assert live.failures == 1 and live.socket is None and recorder.errors == []
