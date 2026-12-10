@@ -79,6 +79,10 @@ References: live-suggestion overlays (Cluely, Final Round AI) for the floating p
   It shows once per meeting; × hides it.
 - **Fast** pill in the top bar (lightning icon, before Translate): checked means fast answers; switching it
   changes the running meeting and the start screen's choice.
+- In a meeting on a working session with no agenda, a slim card in its place: "No agenda yet. The assistant can make
+  one from your working session: blockers, open questions and decisions to confirm." (caption, muted) and the
+  button **Agenda from the session** (notebook icon). While it works the card's button is off and the hero says
+  "Making the agenda from the session…"; the agenda panel replaces the card.
 - **Agenda** panel (only when the meeting has an agenda), a card between the action row and the transcript. It is
   built to stay small: the window must still fit a 720 px high screen.
   - Header: a status icon, a small "ASK" label (accent; "FOLLOW-UP" in amber when the item is partly covered),

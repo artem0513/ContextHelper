@@ -18,7 +18,8 @@ from contexthelper.ui.composer import Composer, image_files
 from contexthelper.ui.dialogs import ConfirmDialog
 from contexthelper.ui.transcript_view import TranscriptPanel
 from contexthelper.ui.widgets import (LANGUAGE_CODES, Banner, Dot, ElidedLabel, IconLabel, LinesLabel, Stripe,
-                                      TranslationBlock, bar, button, chip, icon_button, label, row, set_chip, set_tone)
+                                      TranslationBlock, bar, button, card, chip, icon_button, label, row, set_chip,
+                                      set_tone)
 
 NORMAL = "normal"
 HOTKEY_ACTIONS = ("ask_now", "toggle_active", "ask_hard", "not_for_me")
@@ -29,7 +30,11 @@ NO_CONTEXT_TIP = "General meeting: the assistant does not read any working sessi
 CONTEXT_CHARS = 28
 STATUS_WORDS = {"listening", "stopped", "finished", "discarded", "translation on", "translation off"}
 BUSY_TEXT = {"prepare": "Preparing the brief…", "summary": "Writing the summary…",
-             "agenda": "Preparing your questions…", "next": "Finding the next question…"}
+             "agenda": "Preparing your questions…", "next": "Finding the next question…",
+             "agenda_suggest": "Making the agenda from the session…"}
+SUGGEST_TEXT = "No agenda yet. The assistant can make one from your working session: blockers, open questions and " \
+               "decisions to confirm."
+SUGGEST_TIP = "Ask the copy of your working session for the points of this call; it takes one answer"
 FINISH_TITLE = "Finish the meeting?"
 FINISH_TEXT = "Listening stops and the summary is written. You cannot go back to this meeting."
 SILENCE_WARNING_S = 15
@@ -313,6 +318,7 @@ class LiveView(QWidget):
         self.show_target()
         self.set_translation_shown(meeting.translation_enabled)
         self.agenda.set_state(meeting.agenda_state())
+        self.show_suggest()
         self.refresh()
         self.clock.start()
         self.setAcceptDrops(True)
@@ -422,6 +428,15 @@ class LiveView(QWidget):
         for widget in (self.hard, self.not_me):
             widget.setMinimumWidth(1)
 
+        self.suggest_button = button("Agenda from the session", "secondary", "notebook-pen", SUGGEST_TIP,
+                                     height=theme.SMALL_HEIGHT)
+        self.suggest_button.clicked.connect(lambda checked=False: self.suggest_agenda())
+        self.suggest_box = card()
+        self.suggest_box.setLayout(row(label(SUGGEST_TEXT, "caption", "muted", wrap=True), self.suggest_button,
+                                       spacing=12, margins=(16, 8, 10, 8)))
+        self.suggest_button.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        self.suggest_box.layout().setStretch(0, 1)
+        self.suggesting = False
         self.agenda = AgendaPanel()
         self.agenda.skipped.connect(lambda: self.agenda_action(self.meeting.agenda_skip))
         self.agenda.answered.connect(lambda item_id: self.agenda_action(self.meeting.agenda_answered, item_id))
@@ -456,6 +471,7 @@ class LiveView(QWidget):
         content.addWidget(self.hero)
         content.addLayout(row(self.ask, self.next_button, self.hard, self.not_me, None, spacing=8))
         content.addSpacing(4)
+        content.addWidget(self.suggest_box)
         content.addWidget(self.agenda)
         content.addWidget(self.transcript, 1)
         self.spacer = QWidget()
@@ -571,8 +587,10 @@ class LiveView(QWidget):
             self.end_turn()
         elif kind == "agenda":
             self.agenda.set_state(data)
-            if self.busy and self.busy_reason == "agenda":
+            if self.busy and self.busy_reason in ("agenda", "agenda_suggest"):
                 self.end_turn()
+            self.suggesting = False
+            self.show_suggest()
         elif kind == "echo":
             self.echo_banner.show_message("info", ECHO_HINT, icon="headphones")
         elif kind == "error":
@@ -881,6 +899,19 @@ class LiveView(QWidget):
         self.usage_label.setToolTip(f"{usage_text(data)}\nCost reported by the engine: "
                                     f"${float(data.get('cost_usd') or 0):.2f}")
 
+    def show_suggest(self) -> None:
+        """The offer to make an agenda from the session: only in a meeting on a working session without an agenda."""
+        shown = not (self.meeting.is_general or self.meeting.has_agenda or self.closed or self.finishing)
+        self.suggest_box.setVisible(shown)
+        self.suggest_button.setEnabled(shown and not self.suggesting and not self.locked)
+
+    def suggest_agenda(self) -> None:
+        if self.suggesting or self.closed or self.finishing or self.locked:
+            return
+        self.suggesting = True
+        self.meeting.suggest_agenda()
+        self.show_suggest()
+
     def prepare(self) -> None:
         if self.preparing or self.prepared or self.finishing or self.closed:
             return
@@ -935,10 +966,11 @@ class LiveView(QWidget):
     def set_controls(self, enabled: bool) -> None:
         self.locked = not enabled
         for widget in (self.ask, self.next_button, self.hard, self.not_me, self.finish_button, self.mode_pill,
-                       self.fast, self.translate, self.language):
+                       self.fast, self.translate, self.language, self.suggest_button):
             widget.setEnabled(enabled)
         self.agenda.set_enabled(enabled)
         self.start_over_action.setEnabled(enabled)
+        self.show_suggest()
         self.composer.set_enabled(enabled)
 
     def live_state(self) -> tuple[str, str]:
@@ -953,6 +985,7 @@ class LiveView(QWidget):
         return "Not listening", "muted"
 
     def refresh(self) -> None:
+        self.show_suggest()
         text, tone = self.live_state()
         self.state_label.setText(text)
         self.dot.set_tone(tone)

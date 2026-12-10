@@ -8,7 +8,7 @@ from contexthelper.agenda import (ANSWERED, CHECK_EVERY_S, CHECK_WORDS, CURRENT,
                                   SKIPPED, Agenda, Evaluator, says)
 from contexthelper.engine.base import EngineError
 from contexthelper.events import EventBus
-from contexthelper.meeting import AGENDA_NOT_PREPARED, Meeting
+from contexthelper.meeting import AGENDA_NOT_PREPARED, AGENDA_NOT_SUGGESTED, Meeting
 from contexthelper.transcript import Utterance
 from contexthelper.vad import Segmenter
 from fakes import (BRIEF, CHECK, NOT_YET, SUMMARY, FakeClock, FakeEngine, NullSource, Recorder, ScriptedRecognizer,
@@ -696,3 +696,48 @@ def test_the_last_check_keeps_the_other_items_of_the_inbox(tmp_path):
     meeting.last_agenda_check()
     assert meeting.inbox.get_nowait() == marker and meeting.inbox.empty()
     assert statuses(last(events)) == [MISSED, MISSED]
+
+
+def test_points_from_the_session_are_added_after_the_written_ones_and_one_becomes_current():
+    agenda = Agenda([])
+    agenda.add([("PS carrier", "Felipe, can you set it up?", ["Who?", "When?"]), ("  ", "x", []), ("PR", "", [])])
+    assert [(item.id, item.text, item.ask, item.questions, item.left) for item in agenda.items] == [
+        (1, "PS carrier", "Felipe, can you set it up?", ["Who?", "When?"], ["Who?", "When?"]),
+        (2, "PR", "PR", ["PR"], ["PR"])]
+    assert agenda.payload()["current"] == 1
+    written = Agenda(["Budget"])
+    written.skip()
+    written.add([("PR", "Review?", ["This week?"])])
+    assert [(item.id, item.status) for item in written.items] == [(1, SKIPPED), (2, CURRENT)]
+
+
+def test_an_agenda_from_the_session_is_asked_of_the_fork_after_the_brief(tmp_path):
+    meeting, engine, events, clock = build(tmp_path, agenda=())
+    assert not meeting.has_agenda
+    meeting.prepare()
+    meeting.suggest_agenda()
+    assert wait_for(lambda: events.of("agenda") and len(last(events)["items"]) == 2)
+    sent = engine.forks[0].sent
+    assert "cheat sheet" in sent[0] and sent[1].startswith("The owner wants an agenda for this call")
+    assert len(engine.forks) == 1 and meeting.has_agenda
+    state = last(events)
+    assert [item["text"] for item in state["items"]] == ["PS carrier blocks QA", "PR review"]
+    assert state["items"][0]["ask"] == "Felipe, can you set up the PS carrier?" and state["current"] == 1
+    assert [e["reason"] for e in events.of("turn_started")] == ["prepare", "agenda_suggest"]
+    meeting.finish()
+
+
+def test_without_points_in_the_answer_the_owner_is_told_and_a_general_meeting_never_asks(tmp_path):
+    meeting, engine, events, clock = build(tmp_path, agenda=())
+    engine.replies = [BRIEF, "There is nothing to discuss."]
+    meeting.prepare()
+    meeting.suggest_agenda()
+    assert wait_for(lambda: {"message": AGENDA_NOT_SUGGESTED} in events.of("error"))
+    assert wait_for(lambda: events.of("agenda")) and last(events)["items"] == [] and not meeting.has_agenda
+    meeting.finish()
+    meeting.suggest_agenda()
+    general, general_engine, general_events, _ = build(tmp_path, agenda=(), general=True)
+    general.suggest_agenda()
+    time.sleep(TICKS)
+    assert general_engine.calls == [] and general_events.of("agenda") == []
+    general.finish()

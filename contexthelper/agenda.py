@@ -78,6 +78,18 @@ class Agenda:
     def item(self, item_id: int) -> Item | None:
         return next((item for item in self.items if item.id == item_id), None)
 
+    def add(self, suggested: list[tuple[str, str, list[str]]]) -> None:
+        """New items, made from the working session: text, the line to say and the questions that cover it."""
+        number = max((item.id for item in self.items), default=0)
+        for text, ask, questions in suggested:
+            text = " ".join(text.split())
+            if not text:
+                continue
+            number += 1
+            questions = list(questions) or [text]
+            self.items.append(Item(number, text, ask or text, questions, list(questions)))
+        self.advance()
+
     def unfinished(self) -> list[Item]:
         return [item for item in self.items if item.status in UNFINISHED]
 

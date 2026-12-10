@@ -42,6 +42,7 @@ ECHO_HINT_DROPS = 3
 ECHO_FOUND = "the microphone hears the call: lines it repeats are removed"
 NO_SPEECH = "No speech was recorded."
 AGENDA_NOT_PREPARED = "Could not prepare your questions: they stay as you wrote them"
+AGENDA_NOT_SUGGESTED = "Could not make an agenda from the session: the answer named no points"
 MAX_CHECK_CHARS = 12000
 BAD_FILENAME = re.compile(r'[<>:"/\\|?*\x00-\x1f]+')
 MAX_SAME_NAME = 999  # meetings of the same minute and name get -2, -3, ... after the name
@@ -409,6 +410,23 @@ class Meeting:
                 out.write(json.dumps(record, ensure_ascii=False) + "\n")
         self.status("recorded as not for me")
         return True
+
+    def suggest_agenda(self) -> None:
+        """Ask the working session for an agenda of this call: blockers, open questions, decisions to confirm."""
+        if self.finished or self.is_general:
+            return
+        self.ensure_threads()
+        self.jobs.put(("suggest", self.suggest_job))
+
+    def suggest_job(self) -> None:
+        reply = self.converse(prompts.agenda_suggest(self.language, self.is_copy), "agenda_suggest", stream=False)
+        found = prompts.parse_suggested(reply or "")
+        if found:
+            with self.agenda_lock:
+                self.agenda.add(found)
+        elif reply is not None and not self.discarded:
+            self.publish("error", message=AGENDA_NOT_SUGGESTED)
+        self.publish_agenda()
 
     def ask_hard(self) -> None:
         if self.finished:

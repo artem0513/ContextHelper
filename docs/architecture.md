@@ -45,6 +45,11 @@ from `contexthelper/engine/base.py` and never names Claude, Codex, models or CLI
   read as QUESTIONS); an item without an ASK keeps its text. When that turn fails, the items stay as written in a
   general and in a work meeting alike: `prepare()` still succeeds and one error is published, "Could not prepare
   your questions: they stay as you wrote them".
+  `suggest_agenda()` (a meeting on a working session only) asks the fork, after the brief and with no new fork,
+  for at most six points of the call taken from the session (`prompts.agenda_suggest`: TEXT in the session's
+  language, ASK and QUESTIONS in the language of the call, English when the people involved work in English);
+  `Agenda.add` appends them with new ids. An answer without points publishes "Could not make an agenda from the
+  session".
   The current item counts as asked when a committed "me" line (alone or with the previous one) has at least three
   quarters of the content words of its line to ask, ASK or text. **Checks** run on the **evaluator**: its own
   long-lived `new_session("filter")` session (no tools, never the hint session, replaced after 20 checks, after a

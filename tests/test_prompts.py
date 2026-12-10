@@ -301,3 +301,29 @@ def test_the_summary_prompt_asks_for_a_short_title_first():
     text = prompts.summary("[them 10:00:00] hi")
     assert "Start with one line in exactly this form:\nTITLE: <2 to 6 words" in text
     assert text.index("TITLE:") < text.index("## Decisions")
+
+
+def test_the_agenda_from_the_session_asks_for_a_few_points_in_a_fixed_format():
+    text = prompts.agenda_suggest("auto")
+    for part in ("blockers that need someone else", "open questions", "decisions to confirm", "At most 6 points",
+                 "ITEM 1", "TEXT:", "ASK:", "QUESTIONS:", "leave out what is already settled", prompts.NOT_HINT,
+                 "English when the people involved work in English", "read tools only"):
+        assert part in text
+    assert "spoken sentences in English" in prompts.agenda_suggest("en")
+    assert prompts.COPY_NOTE in prompts.agenda_suggest("auto", copied=True)
+
+
+@pytest.mark.parametrize("reply, expected", [
+    ("ITEM 1\nTEXT: PS carrier\nASK: Can you set it up?\nQUESTIONS: Who?; When?\nITEM 2\nTEXT: PR\nASK: Review?",
+     [("PS carrier", "Can you set it up?", ["Who?", "When?"]), ("PR", "Review?", [])]),
+    ("**ITEM 1**\n**Text:** Алерты\n**Ask:** Where do alerts go?\n**Questions:**\n- On-call?\n- CM channel?",
+     [("Алерты", "Where do alerts go?", ["On-call?", "CM channel?"])]),
+    ("TEXT: A\nASK: a?\nTEXT: B\nASK: b?", [("A", "a?", []), ("B", "b?", [])]),
+    ("ITEM 1\nASK: Only a line to say?", [("Only a line to say?", "Only a line to say?", [])]),
+    ("ITEM 1\nTEXT: -\nASK: -", []),
+    ("\n".join(f"ITEM {n}\nTEXT: P{n}" for n in range(1, 9)), [(f"P{n}", "", []) for n in range(1, 7)]),
+    ("Nothing to discuss.", []),
+    ("", []),
+])
+def test_points_of_the_agenda_from_the_session_are_read_tolerantly(reply, expected):
+    assert prompts.parse_suggested(reply) == expected

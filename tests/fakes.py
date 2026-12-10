@@ -22,6 +22,10 @@ SUMMARY = "## Decisions\n- Keep the retry (Maria)."
 TRANSLATE = "Translate this line"
 CHECK = "You track the owner's agenda"
 AGENDA = "Before the call the owner wrote down their agenda"
+SUGGEST = "The owner wants an agenda for this call"
+SUGGESTED = ("ITEM 1\nTEXT: PS carrier blocks QA\nASK: Felipe, can you set up the PS carrier?\n"
+             "QUESTIONS: Can you set it up?; When?\n\nITEM 2\nTEXT: PR review\nASK: Santiago, could you review the PR?\n"
+             "QUESTIONS: This week?")
 NOT_YET = "ITEM 1\nSTATUS: not_discussed\nANSWER: -\nLEFT: -"
 
 
@@ -170,6 +174,8 @@ class FakeEngine:
     def default_reply(self, text):
         if "GLOSSARY:" in text and "cheat sheet" in text:
             return BRIEF
+        if text.startswith(SUGGEST) or f"\n\n{SUGGEST}" in text:
+            return SUGGESTED
         if AGENDA in text:
             count = sum(1 for line in text.split("The owner's agenda:")[-1].splitlines() if line[:1].isdigit())
             return "\n".join(f"ITEM {n}\nASK: Question {n} said out loud?\nQUESTIONS: point {n}a?; point {n}b?"

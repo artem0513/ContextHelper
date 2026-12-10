@@ -1896,3 +1896,37 @@ def test_saved_voices_are_listed_and_can_be_forgotten_after_a_confirmation(tmp_p
     assert People(tmp_path / "people.json").names() == ["Santiago"] and list(dialog.rows) == ["Santiago"]
     empty = VoicesDialog(None, People(tmp_path / "nobody.json"))
     assert not empty.rows and not empty.empty.isHidden()
+
+
+def test_a_meeting_on_a_session_without_an_agenda_offers_one_from_the_session(tmp_path):
+    meeting = Meeting(config(tmp_path), EventBus(), FakeEngine(), ScriptedRecognizer(), NullSource(),
+                      session_info(tmp_path / "work"), "Release sync", "review", "en")
+    asked = []
+    meeting.suggest_agenda = lambda: asked.append(True)
+    live = LiveView(meeting)
+    assert not live.suggest_box.isHidden() and live.suggest_button.isEnabled()
+    assert live.suggest_button.text() == "Agenda from the session"
+    live.suggest_button.click()
+    live.suggest_button.click()
+    assert asked == [True] and not live.suggest_button.isEnabled()
+    live.handle(event(meeting, "turn_started", chars=100, reason="agenda_suggest"))
+    assert live.hero.status.full_text == "Making the agenda from the session…"
+    meeting.agenda.add([("PS carrier", "Can you set it up?", ["When?"])])
+    live.handle(event(meeting, "agenda", **meeting.agenda_state()))
+    assert live.suggest_box.isHidden() and not live.agenda.isHidden() and not live.busy
+    meeting.discard()
+
+
+def test_no_offer_in_a_general_meeting_or_with_an_agenda_and_none_while_locked(tmp_path):
+    general = LiveView(make_meeting(tmp_path, general=True))
+    assert general.suggest_box.isHidden()
+    with_agenda = LiveView(agenda_meeting(tmp_path / "agenda"))
+    assert with_agenda.suggest_box.isHidden()
+    meeting = Meeting(config(tmp_path / "work"), EventBus(), FakeEngine(), ScriptedRecognizer(), NullSource(),
+                      session_info(tmp_path / "work"), "Release sync", "review", "en")
+    live = LiveView(meeting)
+    live.set_controls(False)
+    assert not live.suggest_button.isEnabled()
+    live.set_controls(True)
+    assert live.suggest_button.isEnabled()
+    meeting.discard()

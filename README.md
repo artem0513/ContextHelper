@@ -155,7 +155,10 @@ Design: [docs/ui-design.md](docs/ui-design.md).
      is not checked again, and the checks never add questions of their own. When the call ends, one last check
      reads the end of the call, and items nobody talked about get a red ✗. The summary screen shows the agenda
      with the open questions under partly covered and not discussed items, and `summary.md` gets an Agenda
-     section. The hint can steer you back to an open item. The mini window shows the line to ask when there is no
+     section. The hint can steer you back to an open item. In a meeting on your working session without an agenda,
+     **Agenda from the session** asks the copy of that session for the points of this call (blockers, open
+     questions, decisions to confirm, what to report; at most six): the checklist in the session's language, the
+     line to say in the language of the call. The mini window shows the line to ask when there is no
      line to say.
    - **Translate** (English to Russian or Ukrainian; the "RU"/"UA" pill next to it picks the language, and
      `translate_to` in the settings is the default): each English line of the other side and the English SAY line

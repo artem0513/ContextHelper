@@ -55,6 +55,8 @@ EMPTY_SECTION = "—"
 TITLE_LINE = re.compile(r"^[ \t>*_#`-]*title[ \t*_`]*:[ \t*_`]*(.*?)[ \t*_`]*$\n?", re.I | re.M)
 MAX_TITLE_CHARS = 60
 MAX_QUESTIONS = 3
+MAX_SUGGESTED = 6  # points of an agenda made from the session: a call goes through a few, not a backlog
+SUGGEST_FIELD = re.compile(r"^[\s>*_#`-]*(?:\d+[.)]\s*)?(text|ask|questions)[\s*_`]*:[\s*_`]*(.*)$", re.I)
 COVERED, PARTIAL, NOT_DISCUSSED = "covered", "partial", "not_discussed"
 CHOICE_MARK = "|"
 COVERAGE_CHOICES = f" {CHOICE_MARK} ".join((COVERED, PARTIAL, NOT_DISCUSSED))
@@ -304,6 +306,54 @@ QUESTIONS: <1 to {MAX_QUESTIONS} short questions in the same language, separated
 
 The owner's agenda:
 {numbered}"""
+
+
+def agenda_suggest(language_mode: str, copied: bool = False) -> str:
+    language = "English" if language_mode == "en" else "the language the owner uses in this session"
+    spoken = "English" if language_mode == "en" else ("the language of the call: English when the people involved "
+                                                      "work in English, otherwise " + language)
+    source = COPY_NOTE if copied else ("Use what you know from this session; read the code or the git history only "
+                                       "when a point needs a detail you do not have, with the read tools only.")
+    return f"""The owner wants an agenda for this call, made from this working session. {NOT_HINT} {source}
+
+List what the owner should go through with the others: blockers that need someone else, open questions, decisions to confirm, and what to report. Take them only from what was done and discussed in this session, and leave out what is already settled. At most {MAX_SUGGESTED} points, the most important first; fewer when there is less to go through.
+
+Reply in exactly this format, one block per point, and nothing else:
+ITEM 1
+TEXT: <the point in a few words, in {language}>
+ASK: <how the owner can bring it up out loud: one or two short spoken sentences in {spoken}; names, tickets and code identifiers exact>
+QUESTIONS: <1 to {MAX_QUESTIONS} short questions in the language of ASK, separated by ";", that together cover the point>"""
+
+
+def parse_suggested(text: str) -> list[tuple[str, str, list[str]]]:
+    """The points of an agenda_suggest reply: text, the line to say, and its questions. A block without a text takes
+    its line to say as the text; a block with neither is left out."""
+    blocks: list[dict] = []
+    field = None
+    for line in (text or "").splitlines():
+        marker = AGENDA_ITEM.match(line)
+        match = SUGGEST_FIELD.match(line)
+        if marker and not match:
+            blocks.append({})
+            field = None
+            continue
+        if match:
+            field, value = match[1].lower(), match[2]
+            if not blocks or field in blocks[-1]:
+                blocks.append({})
+            blocks[-1][field] = value
+        elif field == "questions" and line.strip() and blocks:
+            blocks[-1]["questions"] += ";" + line
+        else:
+            field = None
+    found = []
+    for block in blocks:
+        ask = clean(block.get("ask", ""))
+        point = clean(block.get("text", "")) or ask
+        if point and point.lower() not in NOTHING:
+            found.append((point, "" if ask.lower() in NOTHING else ask,
+                          points(block.get("questions", ""))[:MAX_QUESTIONS]))
+    return found[:MAX_SUGGESTED]
 
 
 def points(text: str) -> list[str]:
