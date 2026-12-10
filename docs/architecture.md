@@ -162,7 +162,10 @@ checks the size and the SHA-256 (a mismatch deletes the file and runs nothing), 
 `/SILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /RELAUNCH=1` and quits; the installer replaces the files
 and its `[Run]` entry with `Check: Relaunch` starts the new version. During a meeting the update waits until the
 meeting is finished. On macOS the disk image is opened for the user to drag the app. A private distribution can
-serve the same JSON shape (`tag_name`, `assets[].name/browser_download_url/size/digest`) from its own storage.
+serve the same JSON shape (`tag_name`, `assets[].name/browser_download_url/size/digest`) from its own storage. The check at start installs by itself on Windows (`auto_update`, on by default): it downloads and
+installs at once, with the progress in the banner, unless a meeting runs or its summary is on screen; then it waits
+and installs when the owner is back on the start screen. A download that ends after a meeting started also waits
+for that. Later checks and macOS only offer the update.
 
 Driving the call: the trigger engine also sends a turn (`my_pause`) when the owner has said at least
 `my_min_words` words since the last turn and both sides have been quiet for `my_pause_s`, so the assistant can give

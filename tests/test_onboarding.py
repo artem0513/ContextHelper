@@ -1,3 +1,4 @@
+import logging
 import os
 
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
@@ -472,3 +473,15 @@ def test_settings_button_is_hidden_without_a_settings_dialog(tmp_path):
     window = MainWindow(settings(tmp_path, hotkeys={}, sound=False), EventBus(), FakeEngine(), ScriptedRecognizer())
     assert pump(lambda: not window.start_view.loading)
     assert window.start_view.settings_button.isHidden() and window.start_view.key_banner.isHidden()
+
+
+def test_the_app_log_is_set_up_once_and_lines_are_not_written_twice(tmp_path):
+    app_module.setup_logging()
+    app_module.setup_logging()
+    logging.getLogger("contexthelper.test").info("one line")
+    for handler in logging.getLogger().handlers:
+        handler.flush()
+    text = (tmp_path / "logs" / "contexthelper.log").read_text(encoding="utf-8")
+    assert text.count("one line") == 1
+    assert sum(getattr(handler, "baseFilename", "") == str((tmp_path / "logs" / "contexthelper.log").absolute())
+               for handler in logging.getLogger().handlers) == 1

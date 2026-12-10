@@ -40,6 +40,7 @@ class Settings:
     voices: bool = True
     remember_voices: bool = True  # keep the voices the owner names, to show those people by name in later calls
     check_updates: bool = True
+    auto_update: bool = True  # at start, install a new version without asking (Windows; never during a meeting)
     update_url: str = ""  # where the release manifest is; empty: this project's GitHub releases
     passive_timeout_s: float = 240.0
     active_context_s: float = 150.0

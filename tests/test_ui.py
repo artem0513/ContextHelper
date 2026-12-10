@@ -1647,7 +1647,7 @@ def test_a_newer_version_shows_a_banner_and_update_installs_it_and_quits(tmp_pat
     quits = []
     monkeypatch.setattr("contexthelper.ui.window.QApplication.quit", lambda: quits.append(True))
     monkeypatch.setattr("contexthelper.ui.window.on_mac", lambda: False)
-    window = MainWindow(config(tmp_path), EventBus(), FakeEngine(), ScriptedRecognizer(), None, updater=updater)
+    window = MainWindow(config(tmp_path, auto_update=False), EventBus(), FakeEngine(), ScriptedRecognizer(), None, updater=updater)
     banner = window.start_view.update_banner
     assert pump(lambda: not banner.isHidden())
     assert banner.text.text() == "New version 9.9.9 is ready to install." and banner.button.text() == "Update now"
@@ -1665,7 +1665,7 @@ def test_a_newer_version_shows_a_banner_and_update_installs_it_and_quits(tmp_pat
 
 def test_a_failed_download_says_why_and_can_be_tried_again(tmp_path):
     updater = FakeUpdater(an_update(), fail="the downloaded installer does not match the release")
-    window = MainWindow(config(tmp_path), EventBus(), FakeEngine(), ScriptedRecognizer(), None, updater=updater)
+    window = MainWindow(config(tmp_path, auto_update=False), EventBus(), FakeEngine(), ScriptedRecognizer(), None, updater=updater)
     banner = window.start_view.update_banner
     assert pump(lambda: not banner.isHidden())
     banner.button.click()
@@ -1687,7 +1687,7 @@ def test_no_banner_without_an_update_or_when_checks_are_off(tmp_path):
 
 def test_update_waits_until_the_meeting_is_finished(tmp_path):
     updater = FakeUpdater(an_update())
-    window = MainWindow(config(tmp_path), EventBus(), FakeEngine(), ScriptedRecognizer(), None, updater=updater)
+    window = MainWindow(config(tmp_path, auto_update=False), EventBus(), FakeEngine(), ScriptedRecognizer(), None, updater=updater)
     assert pump(lambda: window.pending_update is not None)
     window.make_source = lambda wav: NullSource()
     window.begin(False)
@@ -1732,7 +1732,7 @@ def test_start_over_keeps_the_fast_choice_made_during_the_call(tmp_path):
 
 def test_a_running_app_checks_again_and_a_closed_offer_comes_back_only_for_a_newer_version(tmp_path):
     updater = FakeUpdater(None)
-    window = MainWindow(config(tmp_path), EventBus(), FakeEngine(), ScriptedRecognizer(), None, updater=updater)
+    window = MainWindow(config(tmp_path, auto_update=False), EventBus(), FakeEngine(), ScriptedRecognizer(), None, updater=updater)
     banner, header = window.start_view.update_banner, window.start_view.update_button
     assert window.update_timer.isActive() and window.update_timer.interval() == window_module.UPDATE_CHECK_MS
     assert window_module.UPDATE_CHECK_MS == 60 * 60 * 1000
@@ -1755,7 +1755,7 @@ def test_the_header_button_starts_the_update_too(tmp_path, monkeypatch):
     updater = FakeUpdater(an_update())
     monkeypatch.setattr("contexthelper.ui.window.QApplication.quit", lambda: None)
     monkeypatch.setattr("contexthelper.ui.window.on_mac", lambda: False)
-    window = MainWindow(config(tmp_path), EventBus(), FakeEngine(), ScriptedRecognizer(), None, updater=updater)
+    window = MainWindow(config(tmp_path, auto_update=False), EventBus(), FakeEngine(), ScriptedRecognizer(), None, updater=updater)
     header = window.start_view.update_button
     assert pump(lambda: not header.isHidden())
     window.start_view.update_banner.close_button.click()
@@ -1792,7 +1792,7 @@ def test_whats_new_shows_the_notes_only_when_asked_and_can_start_the_update(tmp_
     updater = FakeUpdater(an_update())
     monkeypatch.setattr("contexthelper.ui.window.QApplication.quit", lambda: None)
     monkeypatch.setattr("contexthelper.ui.window.on_mac", lambda: False)
-    window = MainWindow(config(tmp_path), EventBus(), FakeEngine(), ScriptedRecognizer(), None, updater=updater)
+    window = MainWindow(config(tmp_path, auto_update=False), EventBus(), FakeEngine(), ScriptedRecognizer(), None, updater=updater)
     banner = window.start_view.update_banner
     assert pump(lambda: not banner.isHidden())
     closed = FakeNotes(QDialog.DialogCode.Rejected)
@@ -1816,7 +1816,7 @@ def test_the_notes_window_renders_the_notes_and_offers_update_now(tmp_path):
 
 
 def test_an_update_without_notes_has_no_whats_new_link(tmp_path):
-    window = MainWindow(config(tmp_path), EventBus(), FakeEngine(), ScriptedRecognizer(), None,
+    window = MainWindow(config(tmp_path, auto_update=False), EventBus(), FakeEngine(), ScriptedRecognizer(), None,
                         updater=FakeUpdater(types.SimpleNamespace(**{**vars(an_update()), "notes": "  "})))
     banner = window.start_view.update_banner
     assert pump(lambda: not banner.isHidden())
@@ -1939,7 +1939,7 @@ def test_back_on_the_start_screen_the_app_checks_again_unless_it_just_did(tmp_pa
     updater.check = lambda: checks.append(True) or original()
     clock = [1000.0]
     monkeypatch.setattr(window_module, "monotonic", lambda: clock[0])
-    window = MainWindow(config(tmp_path), EventBus(), FakeEngine(), ScriptedRecognizer(), None, updater=updater)
+    window = MainWindow(config(tmp_path, auto_update=False), EventBus(), FakeEngine(), ScriptedRecognizer(), None, updater=updater)
     assert pump(lambda: checks == [True])
     window.show_history()
     window.history_view.back_button.click()
@@ -1953,3 +1953,85 @@ def test_back_on_the_start_screen_the_app_checks_again_unless_it_just_did(tmp_pa
     clock[0] += window_module.UPDATE_RECHECK_S
     window.new_meeting()
     assert pump(lambda: len(checks) == 3)
+
+
+def windows_updates(monkeypatch):
+    quits = []
+    monkeypatch.setattr("contexthelper.ui.window.QApplication.quit", lambda: quits.append(True))
+    monkeypatch.setattr("contexthelper.ui.window.on_mac", lambda: False)
+    return quits
+
+
+def test_an_update_found_at_start_installs_by_itself_and_restarts(tmp_path, monkeypatch):
+    quits = windows_updates(monkeypatch)
+    updater = FakeUpdater(an_update())
+    window = MainWindow(config(tmp_path), EventBus(), FakeEngine(), ScriptedRecognizer(), None, updater=updater)
+    assert pump(lambda: updater.started == ["C:/tmp/ContextHelper-Setup-9.9.9.exe"] and quits == [True])
+    assert "Installing version 9.9.9" in window.start_view.update_banner.text.text()
+
+
+def test_an_hourly_check_only_offers_the_update(tmp_path, monkeypatch):
+    windows_updates(monkeypatch)
+    updater = FakeUpdater(None)
+    window = MainWindow(config(tmp_path), EventBus(), FakeEngine(), ScriptedRecognizer(), None, updater=updater)
+    pump(lambda: False, 0.2)
+    updater.update = an_update()
+    window.update_timer.timeout.emit()
+    assert pump(lambda: not window.start_view.update_banner.isHidden())
+    pump(lambda: False, 0.2)
+    assert updater.started == [] and window.start_view.update_banner.button.text() == "Update now"
+
+
+@pytest.mark.parametrize("mac, auto", [(True, True), (False, False)])
+def test_no_install_without_asking_on_macos_or_when_it_is_turned_off(tmp_path, monkeypatch, mac, auto):
+    windows_updates(monkeypatch)
+    monkeypatch.setattr("contexthelper.ui.window.on_mac", lambda: mac)
+    updater = FakeUpdater(an_update())
+    window = MainWindow(config(tmp_path, auto_update=auto), EventBus(), FakeEngine(), ScriptedRecognizer(), None,
+                        updater=updater)
+    assert pump(lambda: not window.start_view.update_banner.isHidden())
+    pump(lambda: False, 0.2)
+    assert updater.started == [] and window.start_view.update_banner.button.text() == "Update now"
+
+
+def test_an_update_found_at_start_waits_for_the_meeting_and_installs_back_on_the_start_screen(tmp_path, monkeypatch):
+    quits = windows_updates(monkeypatch)
+    updater = FakeUpdater(an_update())
+    original = updater.check
+    gate = threading.Event()
+    updater.check = lambda: gate.wait(5) and original()
+    window = MainWindow(config(tmp_path), EventBus(), FakeEngine(), ScriptedRecognizer(), None, updater=updater)
+    window.make_source = lambda wav: NullSource()
+    window.start_view.secondary.click()
+    assert window.running()
+    gate.set()
+    assert pump(lambda: "installs by itself" in window.start_view.update_banner.text.text())
+    pump(lambda: False, 0.2)
+    assert updater.started == [] and quits == []
+    window.live.confirm_finish = lambda: True
+    window.live.finish_button.click()
+    assert pump(lambda: window.summary_view.text or window.summary_view.new.isEnabled(), timeout=30)
+    assert updater.started == []
+    window.summary_view.new.click()
+    assert pump(lambda: updater.started == ["C:/tmp/ContextHelper-Setup-9.9.9.exe"] and quits == [True])
+
+
+def test_a_download_that_ends_during_a_meeting_installs_after_it(tmp_path, monkeypatch):
+    quits = windows_updates(monkeypatch)
+    updater = FakeUpdater(an_update())
+    original = updater.download
+    gate = threading.Event()
+    updater.download = lambda update, progress=None: gate.wait(5) and original(update, progress)
+    window = MainWindow(config(tmp_path), EventBus(), FakeEngine(), ScriptedRecognizer(), None, updater=updater)
+    assert pump(lambda: window.updating)
+    window.make_source = lambda wav: NullSource()
+    window.start_view.secondary.click()
+    gate.set()
+    assert pump(lambda: window.ready_installer == "C:/tmp/ContextHelper-Setup-9.9.9.exe")
+    assert updater.started == [] and quits == [] and not window.updating
+    assert "installs by itself" in window.start_view.update_banner.text.text()
+    window.live.confirm_finish = lambda: True
+    window.live.finish_button.click()
+    assert pump(lambda: window.summary_view.new.isEnabled(), timeout=30)
+    window.summary_view.new.click()
+    assert pump(lambda: updater.started == ["C:/tmp/ContextHelper-Setup-9.9.9.exe"] and quits == [True])

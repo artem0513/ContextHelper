@@ -57,6 +57,7 @@ UPDATE_BUTTON = "Update to {version}"
 UPDATE_CHECK_MS = 60 * 60 * 1000  # a running app checks again every hour; GitHub allows 60 checks an hour
 UPDATE_RECHECK_S = 10 * 60  # back on the start screen, it checks again when the last check is this old
 UPDATE_AFTER_MEETING = "Finish the meeting first, then update."
+UPDATE_LATER = "Version {version} installs by itself when you are back here after the meeting."
 UPDATE_DOWNLOADING = "Downloading version {version}… {percent}%"
 UPDATE_INSTALLING = "Installing version {version}. ContextHelper closes and starts again by itself."
 UPDATE_MAC = "The new version is open in Finder: drag ContextHelper to Applications and replace the old one."
@@ -192,17 +193,29 @@ class MainWindow(QMainWindow):
         self.start_view.update_button.clicked.connect(lambda checked=False: self.update_now())
         self.dismissed_update = ""
         self.update_checked_at: float | None = None
+        self.install_later = False  # an update found at start waits for the meeting to be over
+        self.ready_installer: str | None = None  # downloaded while a meeting ran: installed once it is over
         self.update_timer = QTimer(self)
         self.update_timer.setInterval(UPDATE_CHECK_MS)
         self.update_timer.timeout.connect(self.check_for_update)
         self.update_timer.start()
-        self.check_for_update()
+        self.check_for_update(automatic=True)
         self.start_view.tree.setFocus()
 
-    def check_for_update(self) -> None:
+    def check_for_update(self, automatic: bool = False) -> None:
+        """automatic: the check at start, whose update installs without asking where that is allowed."""
         if self.updater is not None and self.settings.check_updates and not self.updating:
             self.update_checked_at = monotonic()
-            Background(self, self.updater.check, self.update_checked)
+            Background(self, self.updater.check,
+                       lambda update, error: self.update_checked(update, error, automatic))
+
+    def installs_by_itself(self) -> bool:
+        """A silent install exists only on Windows; on macOS the new app is dragged over the old one."""
+        return self.settings.auto_update and not on_mac()
+
+    def in_meeting(self) -> bool:
+        """A meeting runs, or its summary is still on screen: no restart now."""
+        return self.live is not None
 
     def check_again_soon(self) -> None:
         """Back on the start screen, where the offer shows: check again unless the last check was just now."""
@@ -210,7 +223,7 @@ class MainWindow(QMainWindow):
         if last is None or monotonic() - last >= UPDATE_RECHECK_S:
             self.check_for_update()
 
-    def update_checked(self, update, error) -> None:
+    def update_checked(self, update, error, automatic: bool = False) -> None:
         if error is not None:
             log.info("update check failed: %s", error)
             return
@@ -218,8 +231,28 @@ class MainWindow(QMainWindow):
             return
         self.pending_update = update
         self.show_update_button()
+        if automatic and self.installs_by_itself():
+            if self.in_meeting():
+                self.install_later = True
+                self.start_view.update_banner.show_message("update", UPDATE_LATER.format(version=update.version))
+            else:
+                self.update_now()
+            return
         if update.version != self.dismissed_update:  # a closed banner comes back only for a newer version
             self.show_update_banner()
+
+    def install_waiting(self) -> None:
+        """Back on the start screen after a meeting: install what waited for it."""
+        if self.updating or self.in_meeting():
+            return
+        if self.ready_installer is not None:
+            installer, self.ready_installer = self.ready_installer, None
+            self.updating = True
+            self.show_update_button()
+            self.update_downloaded(installer, None)
+        elif self.install_later and self.pending_update is not None:
+            self.install_later = False
+            self.update_now()
 
     def show_update_banner(self) -> None:
         update = self.pending_update
@@ -268,6 +301,13 @@ class MainWindow(QMainWindow):
                 version=self.pending_update.version, percent=min(100, received * 100 // total)))
 
     def update_downloaded(self, installer, error) -> None:
+        if error is None and self.in_meeting():
+            # A meeting started while it downloaded: installing now would close it.
+            self.updating, self.ready_installer = False, installer
+            self.show_update_button()
+            self.start_view.update_banner.show_message("update", UPDATE_LATER.format(
+                version=self.pending_update.version))
+            return
         if error is not None:
             self.updating = False
             self.show_update_button()
@@ -564,6 +604,7 @@ class MainWindow(QMainWindow):
         self.stack.setCurrentWidget(self.start_view)
         self.start_view.tree.setFocus()
         self.check_again_soon()
+        self.install_waiting()
 
     def current_meeting(self) -> Meeting | None:
         return self.meeting or self.summary_meeting

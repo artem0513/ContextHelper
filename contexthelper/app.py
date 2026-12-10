@@ -70,6 +70,10 @@ def setup_logging() -> None:
     """Warnings go to stderr and to a small rotating file, so a problem in the windowed app can be read later.
     Only errors and service events are logged, never what was said in a call."""
     logging.basicConfig(level=logging.WARNING, format=LOG_FORMAT)
+    logging.getLogger("contexthelper").setLevel(logging.INFO)
+    target = str(Path(LOG_FILE).absolute())
+    if any(getattr(handler, "baseFilename", None) == target for handler in logging.getLogger().handlers):
+        return  # set up already: a second handler would write every line twice
     try:
         LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
         handler = logging.handlers.RotatingFileHandler(LOG_FILE, maxBytes=LOG_BYTES, backupCount=LOG_BACKUPS,
@@ -78,7 +82,6 @@ def setup_logging() -> None:
         return
     handler.setFormatter(logging.Formatter(LOG_FORMAT))
     logging.getLogger().addHandler(handler)
-    logging.getLogger("contexthelper").setLevel(logging.INFO)
 
 
 def check_live() -> int:

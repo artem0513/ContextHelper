@@ -121,7 +121,11 @@ Design: [docs/ui-design.md](docs/ui-design.md).
      agenda question if one fits), **Strong model** asks the strong model once, **Not for me** clears the
      alert and notes a false alarm. The **Passive / Active** pill in the top bar switches the mode.
    - **Updates** (installed app): the app asks GitHub for the latest release at start, every hour while it runs,
-     and when you come back to the start screen if the last check is 10 minutes old or more. When there is a newer one, the start screen shows "New version X is ready to install" with **Update
+     and when you come back to the start screen if the last check is 10 minutes old or more. On Windows a new
+     version found at start installs by itself: the app downloads it, installs it and starts again, without a
+     question. It never does this during a meeting: then it waits until you are back on the start screen
+     (`auto_update: false` turns this off). A version found later while the app runs, and every version on macOS,
+     is offered instead: the start screen shows "New version X is ready to install" with **Update
      now**, and an **Update to X** button at the top that stays when you close the banner. Either one downloads
      the installer, checks its SHA-256 against the release, installs it quietly, closes and starts again
      (settings and the key are kept; on macOS it opens the new disk image to drag the app over the old one). A
