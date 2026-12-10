@@ -14,6 +14,9 @@ MIN_TERM_CHARS = 3
 IMMEDIATE_ACTIVATION = ("hotkey", "next", "toggle")
 OWNER_RECENT_S = 60.0  # in a group call a pause gets an answer only this soon after the owner spoke or was named
 FAST_QUESTION_PAUSE_S = 0.5  # fast answers: how long they must be quiet after a question
+# A question whose text came this long after it was said (recognition was slow) gets no answer of its own: the talk
+# has moved on. It still raises "you are being asked" and goes with the next turn as context.
+STALE_QUESTION_S = 15.0
 
 CYRILLIC = "а-яёіїєґ"
 CYRILLIC_VOWELS = "аяоёеэыиуюйьіїє"
@@ -204,13 +207,14 @@ class Triggers:
         if not self.vad.get(speaker) and not self.speaking.get(speaker):
             self.silent_since[speaker] = now
         question = is_question(utterance.text)
+        fresh = now - utterance.end <= STALE_QUESTION_S
         if speaker == ME:
             actions = self.hear_me(utterance, now)
         else:
             actions = self.hear_them(utterance, question, now)
         if self.mode == ACTIVE:
             self.pending.append(utterance)
-            self.question = self.question or (speaker != ME and question)
+            self.question = self.question or (speaker != ME and question and fresh)
             if self.fast or (self.people() >= GROUP_CALL and not self.involved(now)):
                 # Talk that gets no turn of its own builds up; only the recent part goes with the next turn.
                 since = now - self.settings.active_context_s

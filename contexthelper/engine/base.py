@@ -61,6 +61,7 @@ AgentEvent = TextDelta | TurnDone | LimitUpdate | EngineError
 class AgentSession(Protocol):
     id: str
     model: str
+    turns: int  # turns that ended with an answer
 
     def send(self, text: str, images: list[bytes] | tuple = ()) -> Iterator[AgentEvent]: ...
 
@@ -77,6 +78,10 @@ class AgentEngine(Protocol):
     def list_sessions(self, include_headless: bool = False) -> list[SessionInfo]: ...
 
     def fork(self, session: SessionInfo, role: str) -> AgentSession: ...
+
+    def resume(self, session: SessionInfo, session_id: str, role: str) -> AgentSession:
+        """A meeting's own fork (session_id) again, with its history, after its process ended."""
+        ...
 
     def import_session(self, file: Path) -> SessionInfo: ...
 

@@ -277,7 +277,7 @@ def test_engine_errors_are_published_and_the_meeting_goes_on(tmp_path):
     meeting.finish()
 
 
-def test_a_dead_fork_is_closed_and_the_next_turn_forks_again_with_the_rules(tmp_path):
+def test_a_dead_fork_that_answered_before_is_continued_with_its_memory(tmp_path):
     meeting, engine, events, clock = build(tmp_path)
     meeting.prepare()
     meeting.start()
@@ -290,15 +290,78 @@ def test_a_dead_fork_is_closed_and_the_next_turn_forks_again_with_the_rules(tmp_
     meeting.ask_now()
     assert wait_for(lambda: {"message": "agent: claude exited (code 3): boom"} in events.of("error"))
     assert wait_for(lambda: engine.forks[0].closed)
+    assert {"text": "the agent session ended; the next turn continues it"} in events.of("status")
+    meeting.ask_now()
+    assert wait_for(lambda: events.of("hint"))
+    assert engine.calls.count(("fork", "work-session", "review")) == 1
+    assert ("resume", engine.forks[0].id, "review") in engine.calls and engine.forks[1].id == engine.forks[0].id
+    assert not engine.forks[1].sent[0].startswith("Meeting rules")
+    assert {"text": "continuing the assistant session"} in events.of("status")
+    assert meeting.finish() == SUMMARY and engine.forks[1].closed
+
+
+def test_a_fork_that_dies_before_its_first_answer_is_forked_again_with_the_rules(tmp_path):
+    meeting, engine, events, clock = build(tmp_path)
+    meeting.start()
+    say(meeting, clock, "them", "We agreed to ship on Friday")
+    engine.replies = [EngineError("claude exited (code 3): boom", fatal=True)]
+    meeting.ask_now()
+    assert wait_for(lambda: engine.forks and engine.forks[0].closed)
     assert {"text": "the agent session ended; the next turn forks it again"} in events.of("status")
     meeting.ask_now()
     assert wait_for(lambda: events.of("hint"))
-    assert len(engine.forks) == 2 and engine.calls.count(("fork", "work-session", "review")) == 2
+    assert engine.calls.count(("fork", "work-session", "review")) == 2 and not any(
+        call[0] == "resume" for call in engine.calls)
     assert engine.forks[1].sent[0].startswith("Meeting rules")
     meeting.ask_now()
     assert wait_for(lambda: len(events.of("hint")) == 2)
     assert not engine.forks[1].sent[1].startswith("Meeting rules")
     assert meeting.finish() == SUMMARY and engine.forks[1].closed
+
+
+def test_a_continued_fork_that_dies_again_before_answering_makes_the_next_turn_fork_anew(tmp_path):
+    meeting, engine, events, clock = build(tmp_path)
+    meeting.prepare()
+    meeting.start()
+    engine.replies = [EngineError("claude exited (code 3): boom", fatal=True),
+                      EngineError("prompt is too long", fatal=True)]
+    meeting.ask_now()
+    assert wait_for(lambda: engine.forks[0].closed)
+    meeting.ask_now()
+    assert wait_for(lambda: len(engine.forks) == 2 and engine.forks[1].closed)
+    meeting.ask_now()
+    assert wait_for(lambda: events.of("hint"))
+    assert [call[0] for call in engine.calls if call[0] in ("fork", "resume")] == ["fork", "resume", "fork"]
+    assert engine.forks[2].sent[0].startswith("Meeting rules")
+    meeting.finish()
+
+
+def test_a_dead_general_session_starts_a_new_one_with_the_rules(tmp_path):
+    meeting, engine, events, clock = build(tmp_path, general=True)
+    meeting.start()
+    meeting.ask_now()
+    assert wait_for(lambda: events.of("hint"))
+    engine.replies = [EngineError("claude exited (code 3): boom", fatal=True)]
+    meeting.ask_now()
+    assert wait_for(lambda: engine.sessions[0].closed)
+    assert {"text": "the agent session ended; the next turn starts a new one"} in events.of("status")
+    meeting.ask_now()
+    assert wait_for(lambda: len(events.of("hint")) == 2)
+    assert engine.sessions[1].sent[0].startswith("Meeting rules") and not any(
+        call[0] == "resume" for call in engine.calls)
+    meeting.finish()
+
+
+def test_hints_md_records_how_long_each_turn_took(tmp_path):
+    meeting, engine, events, clock = build(tmp_path, general=True)
+    meeting.start()
+    say(meeting, clock, "them", "Can you explain the retry?", after=2.5)
+    assert wait_for(lambda: events.of("hint"))
+    line = (meeting.folder / meeting_module.HINTS_FILE).read_text(encoding="utf-8").splitlines()[0]
+    assert re.search(r"\(question; \d+\.\d s after speech, first word \d+\.\d s, done \d+\.\d s\) SAY:", line)
+    meeting.finish()
+    assert meeting_module.timing_text(None, None, 2.04) == "done 2.0 s"
+    assert meeting_module.timing_text(1.26, 0.8, 3.0) == "1.3 s after speech, first word 0.8 s, done 3.0 s"
 
 
 def test_finish_stops_a_turn_that_does_not_end_and_writes_the_full_summary_on_a_new_fork(tmp_path, monkeypatch):
@@ -1171,7 +1234,7 @@ def test_what_to_ask_next_in_passive_mode_sends_the_request_and_logs_the_hint(tm
     prompt = sends(engine)[-1]
     assert "what should I ask next" in prompt and "We moved the release to Friday" in prompt
     hints = (meeting.folder / "hints.md").read_text(encoding="utf-8")
-    assert "(next) SAY: " in hints and "| WHY: " in hints and "| SOURCE: " in hints
+    assert "(next; " in hints and ") SAY: " in hints and "| WHY: " in hints and "| SOURCE: " in hints
     meeting.finish()
 
 
@@ -1293,3 +1356,17 @@ def test_a_meeting_can_start_with_fast_answers(tmp_path):
                       "normal", "en", clock=FakeClock(), fast=True)
     assert meeting.fast and meeting.triggers.fast
     meeting.discard()
+
+
+def test_after_a_dead_fork_the_summary_is_written_on_a_fresh_fork(tmp_path):
+    meeting, engine, events, clock = build(tmp_path)
+    meeting.prepare()
+    meeting.start()
+    say(meeting, clock, "them", "We agreed to ship on Friday")
+    engine.replies = [EngineError("claude exited (code 3): boom", fatal=True)]
+    meeting.ask_now()
+    assert wait_for(lambda: engine.forks[0].closed)
+    assert meeting.finish() == SUMMARY
+    assert [call[0] for call in engine.calls if call[0] in ("fork", "resume")] == ["fork", "fork"]
+    assert len(engine.forks[1].sent) == 1
+    assert engine.forks[1].sent[-1].startswith("The call is over")

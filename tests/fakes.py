@@ -78,11 +78,18 @@ class FakeSession:
         self.images: list[list[bytes]] = []
         self.asked: list[tuple[str, str]] = []
         self.closed = False
+        self.turns = 0
 
     def send(self, text, images=()):
         self.sent.append(text)
         self.images.append(list(images))
-        return self.engine.reply(text)
+        return self.counted(self.engine.reply(text))
+
+    def counted(self, events):
+        for event in events:
+            if isinstance(event, TurnDone):
+                self.turns += 1
+            yield event
 
     def ask_once(self, text, role, images=()):
         self.asked.append((text, role))
@@ -135,6 +142,13 @@ class FakeEngine:
     def fork(self, session, role):
         self.calls.append(("fork", session.id, role))
         fork = FakeSession(self, session, role, len(self.forks) + 1)
+        self.forks.append(fork)
+        return fork
+
+    def resume(self, session, session_id, role):
+        self.calls.append(("resume", session_id, role))
+        fork = FakeSession(self, session, role, len(self.forks) + 1)
+        fork.id = session_id
         self.forks.append(fork)
         return fork
 

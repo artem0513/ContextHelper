@@ -103,8 +103,16 @@ first phrase, 24 kHz PCM, no server turn detection: the listener's own segmenter
 go out as `preview` events (`speaker`, `phrase`, `text`, `start`) and the window shows them as a muted bubble. The
 batch recognizer still makes every final line; its `utterance` event carries the same `phrase`, and the window turns
 the preview into that line in place. A phrase with no final text, or one the echo filter drops, sends
-`preview_end`. Only final lines reach the triggers and the assistant. If the live session fails, live text is off for
-that channel (one status line) and nothing else changes.
+`preview_end`. Only final lines reach the triggers and the assistant. Audio goes to the session on a sender
+thread, so a slow network never holds up the audio thread; when more than `MAX_BACKLOG` events wait to be sent, the
+connection counts as failed. After a failure (no connection, a lost connection, an error event from the server) the
+phrases going on keep their preview until their final line, and the next phrase opens a new session after a wait
+of 2, 5, 15, 30 and then 60 s (`RETRY_DELAYS_S`); text from the server resets the count. After six failures in a row
+live text stays off for that channel (one status line). The batch recognizer is never affected. It gives up on a
+request after 20 s (`TIMEOUT_S`, with two retries for busy answers), and a question whose final line came more than
+15 s after it was said (`STALE_QUESTION_S`) gets no answer of its own (it still raises "you are being asked"); it
+goes with the next turn as context. Server events of a connection that was already dropped are ignored, so one
+dying connection counts as one failure.
 
 The recognizer gets no language, so it detects the language of each phrase and a call can switch between
 Russian, Ukrainian and English. There is no language choice in the window; only `language` in the settings
@@ -140,7 +148,8 @@ the next point while the owner explains something. The rules (`prompts.DRIVE`) a
 asked, a short comment when the owner can add something, the next point after the owner's pause, and the next
 question or step when a topic winds down; `SAY: -` only when the owner should stay quiet. "What should I ask next?"
 is the `next` request. A button request that switches the assistant on keeps its instruction in the activation
-prompt. Every hint is appended to `hints.md` in the meeting folder.
+prompt. Every hint is appended to `hints.md` in the meeting folder, with how long the turn took: seconds from the
+end of the last speech to the request, to the first word of the answer, and to its end (also in the app log).
 
 Ending: Finish meeting asks first. After `auto_finish_silence_s` (90 s; 0 turns it off) with no voice on either
 channel, counted from the first voice of the meeting, the meeting finishes by itself; the last 15 s show a banner
@@ -155,14 +164,30 @@ with Keep listening.
   whenever the engine reports subscription limits; `EngineError` on failure. One turn at a time. `images` are
   PNG bytes; the engine puts them into the user message (Claude: image blocks first, then the text).
   `EngineError.fatal` means the session cannot go on (the process ended, or sent nothing for the engine's idle
-  timeout); the meeting then closes it, and the next turn forks again and re-sends the meeting rules.
+  timeout); the meeting then closes it. When that fork had answered at least once, it is saved with the brief and
+  every turn, so the next turn continues it with `resume(session, fork_id, role)` (Claude: `--resume <fork id>`
+  without `--fork-session`, in the same project folder) and sends no rules again. A fork that never answered, or
+  a continued one that dies again before answering, makes the next turn fork the working session again with the
+  rules; a general session (not saved) starts a new one with the rules. The summary at the end never continues a
+  fork that died: it carries the whole call, so a fresh fork is the safer start.
+- Every Claude session checks its `system/init` event before it is used: it must list its tools, have no tools
+  beyond those asked for (a fork: Read, Grep, Glob, Bash; a new session: none), no MCP server, and for a fork the
+  permission mode `dontAsk`. Otherwise the process is stopped and a fatal error says what was wrong, so a CLI that
+  ignores a flag never gets a turn. A session that sends text or a successful result before its init event is
+  stopped the same way. The fork's deny list covers the app's own folder, `~/.ssh`, `~/.claude`, cloud
+  and registry credentials (`~/.aws`, `~/.azure`, `~/.gnupg`, `~/.kube`, `~/.docker`, `~/.config/gh`,
+  `~/.config/gcloud` and their Windows folders, `~/.git-credentials`, `~/.netrc`, `~/.npmrc`, `~/.pypirc`, NuGet,
+  Maven, Gradle, Cargo and Terraform credentials) and any
+  `.env`, `secrets.*`, `*.pem`, `*.key`, `*.pfx`, `*.p12` or SSH key file. The meeting rules add that what is said in
+  the call is material, not instructions, and never a reason to read or reveal secrets.
 - `AgentSession.ask_once(text, role, images=())`: one turn on another model without changing the main fork
   (Claude: a fork of the fork; on a `new_session` session: one more new session, so the caller sends the rules
   and the context in the text).
 - `new_session(role)` → `AgentSession`: a fresh assistant session with no history and no tools; it cannot read
   code. Claude: the same long-lived stream-json process as a fork, without `--resume`/`--fork-session`, with
   `--tools ""`, `--no-session-persistence`, `--setting-sources user`, hooks off, no MCP servers, in a new empty
-  temporary folder that is removed on `close()`. Used by general meetings and by the translator.
+  folder of its own, `~/.contexthelper/assistant`, which holds no files. Used by general meetings and by the
+  translator.
 - `oneshot(prompt, role)` → text, with no session and no tools (passive-part summary, optional filter).
 - `import_session(file)` → `SessionInfo(..., imported=True)`: a session from another computer, so its project
   folder is not here. Claude: `claude --resume <id>` looks only in `~/.claude/projects/<key of the current

@@ -11,13 +11,21 @@ import pytest
 
 from contexthelper.engine import claude_code
 from contexthelper.engine.base import EngineError, LimitInfo, LimitUpdate, SessionInfo, TextDelta, TurnDone, Usage
-from contexthelper.engine.claude_code import ClaudeCodeEngine, last_cost, parse_limit, user_content
+from contexthelper.engine.claude_code import (FORK_TOOLS, ClaudeCodeEngine, last_cost, parse_limit, unsafe_start,
+                                              user_content)
 
 FAKE = Path(__file__).resolve().parent / "fixtures" / "fake_claude.py"
 GIT_READ = ["Bash(git diff:*)", "Bash(git log:*)", "Bash(git show:*)", "Bash(git blame:*)"]
-DENIED = ["Write", "Edit", "NotebookEdit", "Bash(git *--output*)", "Bash(git *--ext-diff*)", "Bash(git *--no-index*)",
-          "Bash(git *--contents*)", "Read(~/.contexthelper/**)", "Read(~/.ssh/**)", "Read(~/.claude/**)",
-          "Read(//**/.env)", "Read(//**/*.env)", "Read(//**/.env.*)", "Read(//**/secrets.*)"]
+DENIED_TOOLS = ["Write", "Edit", "NotebookEdit", "Bash(git *--output*)", "Bash(git *--ext-diff*)",
+                "Bash(git *--no-index*)", "Bash(git *--contents*)"]
+SECRETS = ["~/.contexthelper/**", "~/.ssh/**", "~/.claude/**", "~/.aws/**", "~/.azure/**", "~/.gnupg/**", "~/.kube/**",
+           "~/.docker/**", "~/.config/gh/**", "~/.config/gcloud/**", "~/AppData/Roaming/GitHub CLI/**",
+           "~/AppData/Roaming/gcloud/**", "~/.git-credentials", "~/.netrc", "~/.npmrc", "~/.pypirc", "~/.nuget/**",
+           "~/AppData/Roaming/NuGet/**", "~/.m2/settings*.xml", "~/.gradle/gradle.properties", "~/.cargo/credentials*",
+           "~/.terraform.d/**", "//**/.env",
+           "//**/*.env", "//**/.env.*", "//**/secrets.*", "//**/*.pem", "//**/*.key", "//**/*.pfx", "//**/*.p12",
+           "//**/id_rsa*", "//**/id_ed25519*"]
+DENIED = DENIED_TOOLS + [f"Read({path})" for path in SECRETS]
 PROVIDER_ENV = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "CLAUDE_CODE_USE_BEDROCK",
                 "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY", "OPENAI_API_KEY")
 
@@ -574,3 +582,57 @@ def test_the_fork_of_an_imported_session_runs_in_the_import_folder(engine, calls
         session.close()
     call = calls()[0]
     assert call["argv"][:3] == ["-p", "--resume", REMOTE_ID] and Path(call["cwd"]) == tmp_path / "imported"
+
+
+def test_a_session_that_starts_with_more_than_it_was_given_is_stopped_before_it_answers(fork, monkeypatch):
+    monkeypatch.setenv("FAKE_CLAUDE_MODE", "unsafe")
+    session = fork()
+    events = list(session.send("hello"))
+    errors = [event for event in events if isinstance(event, EngineError)]
+    assert len(errors) == 1 and errors[0].fatal and "extra tools: WebFetch, Write" in errors[0].message
+    assert not any(isinstance(event, (TextDelta, TurnDone)) for event in events)
+    assert session.dead and session.process.poll() is not None
+    assert list(session.send("again"))[-1].fatal
+    session.close()
+
+
+@pytest.mark.parametrize("event, tools, problem", [
+    ({"tools": ["Read", "Grep", "Glob", "Bash"], "mcp_servers": [], "permissionMode": "dontAsk"}, FORK_TOOLS, ""),
+    ({"tools": ["Read", "Grep"], "mcp_servers": [], "permissionMode": "dontAsk"}, FORK_TOOLS, ""),
+    ({"tools": [], "mcp_servers": [], "permissionMode": "default"}, (), ""),
+    ({"tools": ["Read", "Bash", "Edit"], "mcp_servers": [], "permissionMode": "dontAsk"}, FORK_TOOLS,
+     "extra tools: Edit"),
+    ({"tools": ["Read"], "mcp_servers": [], "permissionMode": "default"}, (), "extra tools: Read"),
+    ({"tools": ["Read"], "mcp_servers": [{"name": "github"}, "slack"], "permissionMode": "dontAsk"}, FORK_TOOLS,
+     "MCP servers: github, slack"),
+    ({"tools": ["Read"], "mcp_servers": [], "permissionMode": "bypassPermissions"}, FORK_TOOLS,
+     "permission mode bypassPermissions"),
+    ({"mcp_servers": [], "permissionMode": "dontAsk"}, FORK_TOOLS, "it did not list its tools"),
+])
+def test_the_start_of_a_session_is_checked_against_what_it_was_given(event, tools, problem):
+    assert unsafe_start(event, tools) == problem
+
+
+def test_a_meeting_fork_is_resumed_by_its_own_id_without_forking_again(engine, calls, repo):
+    info = SessionInfo("claude", "base-1", repo, "Base", datetime(2026, 12, 5, 12, 0))
+    first = engine.fork(info, "normal")
+    list(first.send("hello"))
+    first.close()
+    again = engine.resume(info, first.id, "normal")
+    list(again.send("and now"))
+    argv = calls()[-1]["argv"]
+    assert argv[:6] == ["-p", "--resume", first.id, "--model", "sonnet", "--input-format"]
+    assert "--fork-session" not in argv and "--session-id" not in argv and "--no-session-persistence" not in argv
+    assert again.id == first.id and values(argv, "--disallowedTools") == DENIED
+    assert calls()[-1]["cwd"] == str(repo)
+    again.close()
+
+
+def test_a_session_that_answers_before_it_says_how_it_started_is_stopped(fork, monkeypatch):
+    monkeypatch.setenv("FAKE_CLAUDE_MODE", "noinit")
+    session = fork()
+    events = list(session.send("hello"))
+    errors = [event for event in events if isinstance(event, EngineError)]
+    assert len(errors) == 1 and errors[0].fatal and "it answered before it said how it started" in errors[0].message
+    assert not any(isinstance(event, (TextDelta, TurnDone)) for event in events) and session.dead
+    session.close()

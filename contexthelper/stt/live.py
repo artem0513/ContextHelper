@@ -7,6 +7,8 @@ import base64
 import json
 import logging
 import threading
+import time
+from collections import deque
 from typing import Callable
 
 import numpy as np
@@ -18,7 +20,8 @@ MODEL = "gpt-live-transcribe"
 RATE = 24000  # the Realtime API takes raw 16-bit little-endian mono PCM at 24 kHz
 DELAY = "minimal"  # the earliest partial text; the preview is replaced by the batch text anyway
 OPEN_TIMEOUT_S = 10.0
-MAX_BACKLOG = 600  # events kept while the connection opens: about a minute of audio in the listener's pieces
+MAX_BACKLOG = 600  # events waiting to be sent: about a minute of audio in the listener's pieces
+RETRY_DELAYS_S = (2.0, 5.0, 15.0, 30.0, 60.0)  # waits after failures in a row; after one more the captions stay off
 CLOSE_TIMEOUT_S = 2.0
 FULL_SCALE = 32767
 DELTA = "conversation.item.input_audio_transcription.delta"
@@ -59,24 +62,32 @@ class LiveCaptions:
 
     begin(key) starts a phrase, append() streams its audio, commit() ends it. on_text(key, text) gets the text of
     the phrase so far after each piece. Items are matched to phrases in the order the phrases began, because
-    pieces of text can arrive before the server confirms the commit. After the first failure the captions stay
-    off for this session and on_error is called once; the batch recognizer is not affected.
+    pieces of text can arrive before the server confirms the commit. Audio goes out on a sender thread, so a slow
+    network never holds up the audio thread. After a failure the phrases going on lose their preview, and a new
+    session opens with the next phrase after a wait (RETRY_DELAYS_S); text from the server resets the count. After
+    more failures in a row than there are waits, the captions stay off and on_error is called once. The batch
+    recognizer is not affected either way.
     """
 
     def __init__(self, api_key: str, on_text: Callable[[str, str], None], on_error: Callable[[str], None],
                  languages: list[str] | None = None, keywords: list[str] | None = None,
-                 connect: Callable[[str, str], object] = default_connect):
+                 connect: Callable[[str, str], object] = default_connect, clock: Callable[[], float] = time.monotonic):
         self.api_key = api_key
         self.on_text = on_text
         self.on_error = on_error
         self.languages = languages
         self.keywords = keywords
         self.connect = connect
+        self.clock = clock
         self.socket = None
         self.connecting = False
         self.backlog: list[str] = []
+        self.outbox: deque[str] = deque()
         self.reader: threading.Thread | None = None
         self.lock = threading.Lock()
+        self.ready = threading.Condition(self.lock)
+        self.failures = 0
+        self.retry_at = 0.0
         self.order: list[str] = []
         self.awaiting: list[str] = []
         self.items: dict[str, str] = {}
@@ -129,8 +140,10 @@ class LiveCaptions:
 
     def open_locked(self) -> bool:
         """Start opening the connection in the background, so the audio thread never waits for the network; what is
-        sent meanwhile waits in the backlog."""
+        sent meanwhile waits in the backlog. False while waiting to try again after a failure."""
         if self.socket is None and not self.connecting:
+            if self.clock() < self.retry_at:
+                return False
             self.connecting = True
             threading.Thread(target=self.open, name="live-captions-open", daemon=True).start()
         return True
@@ -151,12 +164,10 @@ class LiveCaptions:
                 threading.Thread(target=self.close_socket, args=(socket,), daemon=True).start()
                 return
             self.socket = socket
+            self.outbox, self.backlog = deque(self.backlog), []
             self.reader = threading.Thread(target=self.read, args=(socket,), name="live-captions", daemon=True)
             self.reader.start()
-            backlog, self.backlog = self.backlog, []
-            for message in backlog:
-                if not self.send_text_locked(message):
-                    return
+            threading.Thread(target=self.send_all, args=(socket,), name="live-captions-send", daemon=True).start()
 
     def send_locked(self, event: dict) -> None:
         message = json.dumps(event)
@@ -164,32 +175,57 @@ class LiveCaptions:
             if len(self.backlog) < MAX_BACKLOG:
                 self.backlog.append(message)
             return
-        self.send_text_locked(message)
+        if len(self.outbox) >= MAX_BACKLOG:
+            self.fail_locked("the connection is too slow")
+            return
+        self.outbox.append(message)
+        self.ready.notify_all()
 
-    def send_text_locked(self, message: str) -> bool:
-        try:
-            self.socket.send(message)
-            return True
-        except Exception as error:
-            self.fail_locked(f"connection lost: {error}")
-            return False
+    def send_all(self, socket) -> None:
+        """The sender thread of one connection: sends what waits in the outbox, in order, until the connection is
+        replaced, lost or closed."""
+        while True:
+            with self.lock:
+                while socket is self.socket and not self.outbox:
+                    self.ready.wait()
+                if socket is not self.socket:
+                    return
+                message = self.outbox.popleft()
+            try:
+                socket.send(message)
+            except Exception as error:
+                with self.lock:
+                    if socket is self.socket:
+                        self.fail_locked(f"connection lost: {error}")
+                return
+
+    def drop_locked(self) -> None:
+        """Forget the connection and every phrase on it; the next phrase opens a new session."""
+        socket, self.socket = self.socket, None
+        self.current, self.sent, self.backlog, self.outbox = None, False, [], deque()
+        self.order, self.awaiting, self.items, self.texts = [], [], {}, {}
+        self.ready.notify_all()
+        if socket is not None:
+            threading.Thread(target=self.close_socket, args=(socket,), daemon=True).start()
 
     def fail_locked(self, reason: str) -> None:
         if self.failed or self.closed:
             return
-        self.failed = True
-        self.current = None
-        self.backlog = []
-        log.warning("live text is off: %s", reason)
-        socket, self.socket = self.socket, None
-        if socket is not None:
-            threading.Thread(target=self.close_socket, args=(socket,), daemon=True).start()
-        self.on_error(f"live text is off: {reason}")
+        self.drop_locked()
+        self.failures += 1
+        if self.failures > len(RETRY_DELAYS_S):
+            self.failed = True
+            log.warning("live text is off: %s", reason)
+            self.on_error(f"live text is off: {reason}")
+            return
+        delay = RETRY_DELAYS_S[self.failures - 1]
+        self.retry_at = self.clock() + delay
+        log.warning("live text paused: %s; trying again in %g s", reason, delay)
 
     def read(self, socket) -> None:
         try:
             for message in socket:
-                self.handle(json.loads(message))
+                self.handle(json.loads(message), socket)
         except Exception as error:
             with self.lock:
                 if socket is self.socket:
@@ -199,21 +235,25 @@ class LiveCaptions:
             if socket is self.socket and not self.closed:
                 # The server ended the session: the phrase going on loses its preview, and the next phrase
                 # opens a new session. Nothing from this one is carried over.
-                self.socket = None
-                self.current, self.sent, self.backlog = None, False, []
-                self.order, self.awaiting, self.items, self.texts = [], [], {}, {}
+                self.drop_locked()
 
-    def handle(self, event: dict) -> None:
+    def handle(self, event: dict, socket=None) -> None:
+        """One event of the server; an event of a connection that was already dropped is ignored."""
         kind = event.get("type")
         if kind == ERROR:
             error = event.get("error") or {}
             if error.get("code") not in IGNORED_ERRORS:
                 with self.lock:
-                    self.fail_locked(str(error.get("message") or error.get("code") or "error"))
+                    if socket is self.socket:
+                        self.fail_locked(str(error.get("message") or error.get("code") or "error"))
             return
         if kind not in (DELTA, COMPLETED, FAILED, COMMITTED):
             return
         with self.lock:
+            if socket is not self.socket:
+                return
+            if kind in (DELTA, COMPLETED):
+                self.failures = 0  # the session works again
             key = self.key_for(event.get("item_id", ""), kind == COMMITTED)
             if key is None:
                 return
@@ -261,8 +301,9 @@ class LiveCaptions:
         with self.lock:
             self.closed = True
             self.current = None
-            self.backlog = []
+            self.backlog, self.outbox = [], deque()
             socket, self.socket = self.socket, None
+            self.ready.notify_all()
         if socket is not None:
             self.close_socket(socket)
 

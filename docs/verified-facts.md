@@ -117,6 +117,17 @@ Timings on Haiku, tiny repo: process start to first event about 1 s; a turn with
 (first text at 4.1 s); the denied-write turn 4.9 s; `ask_once` (new process) 2.9 s; a one-word turn 2.1 s;
 `oneshot` 3.8 s.
 
+### The init event and the wider deny list (2026-12-10)
+- The `system/init` event of a stream-json session lists `tools`, `mcp_servers` and `permissionMode`. With the
+  fork's flags it was `["Bash", "Glob", "Grep", "Read"]`, `[]`, `dontAsk`; with `--tools ""` it was `[]`, `[]`,
+  `default`. It also lists the user's skills and slash commands; without the Skill tool they cannot be used.
+- With the new deny list a Haiku session with the fork's flags read `notes.txt` and was refused on `cert.pem` in
+  the same folder ("File is in a directory that is denied by your permission settings"), so the `//**/*.pem` form
+  works like the `.env` rules.
+- `claude -p --resume <fork id>` without `--fork-session`, in the fork's project folder, continued the same session:
+  the same id, and it still knew what it was told before, also after the process was killed in the middle of an
+  answer (a Haiku probe in a temporary folder, whose session files were then deleted).
+
 ### Deny rules and setting sources (2026-12-05, review fixes)
 
 Checked live on Haiku: a fork of a throwaway base session in a throwaway git repo (two commits), with the engine's

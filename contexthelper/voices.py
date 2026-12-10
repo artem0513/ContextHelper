@@ -157,6 +157,7 @@ class VoiceBook:
         self.names: dict[str, str] = {}
         self.aliases: dict[str, str] = {}
         self.recent: list[tuple[float, np.ndarray]] = []
+        self.created = 0  # voices made so far: keys are never reused, even after two voices were joined
         self.lock = threading.Lock()
 
     def closest(self, vector: np.ndarray) -> tuple[Voice | None, float]:
@@ -177,7 +178,8 @@ class VoiceBook:
                 return voice.key
             if seconds < NEW_VOICE_SECONDS:
                 return ""
-            voice = Voice(f"v{len(self.voices) + 1}", vector.copy())
+            self.created += 1
+            voice = Voice(f"v{self.created}", vector.copy())
             self.voices.append(voice)
             return voice.key
 

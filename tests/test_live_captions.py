@@ -166,31 +166,129 @@ def test_a_phrase_without_audio_is_not_committed():
     live.close()
 
 
-def test_a_failed_connection_turns_the_captions_off_once_and_later_phrases_send_nothing():
-    live, recorder, connects = captions(error=OSError("refused"))
-    live.begin("0:1")
-    assert wait_for(lambda: recorder.errors == ["live text is off: could not connect: refused"])
-    live.begin("0:2")
-    live.append(np.full(160, 0.1, dtype=np.float32), SAMPLE_RATE)
-    assert len(connects) == 1 and recorder.errors == ["live text is off: could not connect: refused"]
+def piece():
+    return np.full(160, 0.1, dtype=np.float32)
 
 
-def test_a_server_error_turns_the_captions_off_but_an_empty_commit_is_ignored():
+def test_a_failed_connection_pauses_the_captions_and_the_next_phrase_after_the_wait_tries_again():
+    clock = FakeClock(0.0)
     socket = FakeSocket()
-    live, recorder, connects = captions(socket)
+    results = [OSError("refused"), socket]
+    connects, recorder = [], Recorder()
+
+    def connect(url, key):
+        connects.append(url)
+        result = results.pop(0)
+        if isinstance(result, Exception):
+            raise result
+        return result
+    live = LiveCaptions("sk-test", recorder.text, recorder.error, connect=connect, clock=clock)
+    live.begin("0:1")
+    assert wait_for(lambda: not live.connecting and live.retry_at == live_module.RETRY_DELAYS_S[0])
+    live.append(piece(), SAMPLE_RATE)
+    clock.advance(live_module.RETRY_DELAYS_S[0] - 0.5)
+    live.begin("0:2")
+    live.append(piece(), SAMPLE_RATE)
+    assert len(connects) == 1 and live.current is None and recorder.errors == []
+    clock.advance(1.0)
+    live.begin("0:3")
+    live.append(piece(), SAMPLE_RATE)
+    assert wait_for(lambda: socket.kinds() == ["session.update", "input_audio_buffer.append"]) and len(connects) == 2
+    socket.push({"type": DELTA, "item_id": "item_1", "delta": "back"})
+    assert wait_for(lambda: recorder.texts == [("0:3", "back")]) and live.failures == 0 and recorder.errors == []
+    live.close()
+
+
+def test_after_too_many_failures_in_a_row_the_captions_stay_off_and_say_so_once():
+    clock = FakeClock(0.0)
+    connects, recorder = [], Recorder()
+
+    def connect(url, key):
+        connects.append(url)
+        raise OSError("refused")
+    live = LiveCaptions("sk-test", recorder.text, recorder.error, connect=connect, clock=clock)
+    for number in range(len(live_module.RETRY_DELAYS_S) + 1):
+        live.begin(f"0:{number}")
+        assert wait_for(lambda: len(connects) == number + 1 and not live.connecting)
+        clock.advance(max(live_module.RETRY_DELAYS_S) + 1)
+    assert wait_for(lambda: recorder.errors == ["live text is off: could not connect: refused"])
+    live.begin("0:99")
+    live.append(piece(), SAMPLE_RATE)
+    time.sleep(0.05)
+    assert len(connects) == len(live_module.RETRY_DELAYS_S) + 1 and live.failed
+    assert recorder.errors == ["live text is off: could not connect: refused"]
+
+
+def test_a_server_error_drops_the_session_but_an_empty_commit_is_ignored():
+    first, second = FakeSocket(), FakeSocket()
+    sockets = [first, second]
+    clock, recorder = FakeClock(0.0), Recorder()
+    live = LiveCaptions("sk-test", recorder.text, recorder.error, connect=lambda url, key: sockets.pop(0), clock=clock)
+    live.begin("0:1")
+    assert wait_for(lambda: first.kinds() == ["session.update"])
+    first.push({"type": "error", "error": {"code": "input_audio_buffer_commit_empty", "message": "too small"}})
+    time.sleep(0.05)
+    assert live.socket is first and live.failures == 0
+    first.push({"type": "error", "error": {"code": "server_error", "message": "try again"}})
+    assert wait_for(lambda: first.closed and live.socket is None and live.failures == 1)
+    clock.advance(live_module.RETRY_DELAYS_S[0])
+    live.begin("0:2")
+    live.append(piece(), SAMPLE_RATE)
+    assert wait_for(lambda: second.kinds() == ["session.update", "input_audio_buffer.append"])
+    assert recorder.errors == []
+    live.close()
+
+
+def test_a_lost_connection_pauses_the_captions_without_an_error():
+    clock, recorder = FakeClock(0.0), Recorder()
+    live = LiveCaptions("sk-test", recorder.text, recorder.error, connect=lambda url, key: FakeSocket(fail_send=True),
+                        clock=clock)
+    live.begin("0:1")
+    live.append(piece(), SAMPLE_RATE)
+    assert wait_for(lambda: live.failures == 1 and live.socket is None and live.current is None)
+    assert recorder.errors == [] and not live.failed
+
+
+class SlowSocket(FakeSocket):
+    """A socket whose sends wait for a gate, like a network that does not keep up."""
+
+    def __init__(self):
+        super().__init__()
+        self.gate = threading.Event()
+
+    def send(self, message):
+        if json.loads(message)["type"] != "session.update":
+            self.gate.wait(5)
+        super().send(message)
+
+
+def test_a_slow_network_never_holds_up_the_audio_thread():
+    socket, recorder = SlowSocket(), Recorder()
+    live = LiveCaptions("sk-test", recorder.text, recorder.error, connect=lambda url, key: socket)
     live.begin("0:1")
     assert wait_for(lambda: socket.kinds() == ["session.update"])
-    socket.push({"type": "error", "error": {"code": "input_audio_buffer_commit_empty", "message": "too small"}})
-    socket.push({"type": "error", "error": {"code": "invalid_api_key", "message": "Incorrect API key"}})
-    assert wait_for(lambda: recorder.errors == ["live text is off: Incorrect API key"])
-    assert wait_for(lambda: socket.closed)
+    started = time.monotonic()
+    for _ in range(50):
+        live.append(piece(), SAMPLE_RATE)
+    live.commit()
+    assert time.monotonic() - started < 0.5 and socket.kinds() == ["session.update"]
+    socket.gate.set()
+    assert wait_for(lambda: len(socket.sent) == 52 and socket.kinds()[-1] == "input_audio_buffer.commit")
+    live.close()
 
 
-def test_a_lost_connection_turns_the_captions_off():
-    live, recorder, connects = captions(FakeSocket(fail_send=True))
+def test_when_the_network_falls_too_far_behind_the_captions_pause(monkeypatch):
+    monkeypatch.setattr(live_module, "MAX_BACKLOG", 5)
+    socket, recorder = SlowSocket(), Recorder()
+    live = LiveCaptions("sk-test", recorder.text, recorder.error, connect=lambda url, key: socket)
     live.begin("0:1")
-    live.append(np.full(160, 0.1, dtype=np.float32), SAMPLE_RATE)
-    assert wait_for(lambda: recorder.errors and recorder.errors[0].startswith("live text is off: "))
+    assert wait_for(lambda: socket.kinds() == ["session.update"])
+    for _ in range(10):
+        live.append(piece(), SAMPLE_RATE)
+    assert live.failures == 1 and live.socket is None and recorder.errors == []
+    socket.gate.set()
+    assert wait_for(lambda: socket.closed)
+    live.close()
 
 
 class FakeLive:
@@ -324,3 +422,25 @@ def test_warm_up_opens_both_channels_and_pieces_after_the_final_line_still_show(
     them.on_text(phrase, "We ship on")
     assert previews[-1][:3] == ("them", phrase, "We ship on") and previews[-1][3] == utterances[0].start
     listener.close(3)
+
+
+def test_queued_errors_of_one_connection_count_as_one_failure_and_late_events_of_an_old_one_are_ignored():
+    first, second = FakeSocket(), FakeSocket()
+    sockets = [first, second]
+    clock, recorder = FakeClock(0.0), Recorder()
+    live = LiveCaptions("sk-test", recorder.text, recorder.error, connect=lambda url, key: sockets.pop(0), clock=clock)
+    live.begin("0:1")
+    assert wait_for(lambda: live.socket is first)
+    for number in range(len(live_module.RETRY_DELAYS_S) + 1):
+        live.handle({"type": "error", "error": {"code": "rate_limited", "message": f"slow down {number}"}}, first)
+    assert live.failures == 1 and not live.failed and recorder.errors == []
+    clock.advance(live_module.RETRY_DELAYS_S[0])
+    live.begin("0:2")
+    live.append(piece(), SAMPLE_RATE)
+    assert wait_for(lambda: second.kinds() == ["session.update", "input_audio_buffer.append"])
+    live.handle({"type": DELTA, "item_id": "old_item", "delta": "old text"}, first)
+    live.handle({"type": "error", "error": {"code": "server_error", "message": "old"}}, first)
+    assert live.socket is second and live.failures == 1 and recorder.texts == []
+    second.push({"type": DELTA, "item_id": "item_9", "delta": "new"})
+    assert wait_for(lambda: recorder.texts == [("0:2", "new")]) and live.failures == 0
+    live.close()

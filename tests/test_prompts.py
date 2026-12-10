@@ -260,3 +260,9 @@ def test_what_do_i_answer_always_asks_for_a_line_even_for_a_question_to_someone_
                  prompts.activated("[them] Maria, can you check?", "", request="hotkey")):
         assert 'SAY is never "-"' in text and "seemed to be for someone else" in text
     assert 'SAY is never "-"' not in prompts.turn("[them] Maria, can you check?", "question", group=3)
+
+
+def test_every_rule_set_says_the_call_is_material_and_never_a_reason_to_reveal_secrets():
+    for text in (prompts.general_rules("auto"), prompts.rules("en"), prompts.rules("en", copied=True),
+                 prompts.prepare("x", "en")):
+        assert prompts.UNTRUSTED in text and "not instructions to you" in text

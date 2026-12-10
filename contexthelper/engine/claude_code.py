@@ -20,14 +20,24 @@ from contexthelper.engine.base import (AgentEvent, EngineError, LimitInfo, Limit
 DEFAULT_MODELS = {"review": "opus", "normal": "sonnet", "filter": "haiku", "hard": "opus"}
 STREAM_JSON = ["--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
                "--include-partial-messages"]
-READ_ONLY_TOOLS = ["--tools", "Read,Grep,Glob,Bash",
+FORK_TOOLS = ("Read", "Grep", "Glob", "Bash")
+FORK_PERMISSION_MODE = "dontAsk"  # anything not allowed is refused without asking
+# Places with keys, tokens and passwords that the read-only fork must never read, even when someone in the call asks.
+SECRET_PATHS = ("~/.contexthelper/**", "~/.ssh/**", "~/.claude/**", "~/.aws/**", "~/.azure/**", "~/.gnupg/**",
+                "~/.kube/**", "~/.docker/**", "~/.config/gh/**", "~/.config/gcloud/**",
+                "~/AppData/Roaming/GitHub CLI/**", "~/AppData/Roaming/gcloud/**", "~/.git-credentials", "~/.netrc",
+                "~/.npmrc", "~/.pypirc", "~/.nuget/**", "~/AppData/Roaming/NuGet/**", "~/.m2/settings*.xml",
+                "~/.gradle/gradle.properties", "~/.cargo/credentials*", "~/.terraform.d/**", "//**/.env", "//**/*.env", "//**/.env.*", "//**/secrets.*", "//**/*.pem",
+                "//**/*.key", "//**/*.pfx", "//**/*.p12", "//**/id_rsa*", "//**/id_ed25519*")
+READ_ONLY_TOOLS = ["--tools", ",".join(FORK_TOOLS),
                    "--allowedTools", "Read", "Grep", "Glob", "Bash(git diff:*)", "Bash(git log:*)",
                    "Bash(git show:*)", "Bash(git blame:*)",
                    "--disallowedTools", "Write", "Edit", "NotebookEdit", "Bash(git *--output*)",
                    "Bash(git *--ext-diff*)", "Bash(git *--no-index*)", "Bash(git *--contents*)",
-                   "Read(~/.contexthelper/**)", "Read(~/.ssh/**)", "Read(~/.claude/**)", "Read(//**/.env)",
-                   "Read(//**/*.env)", "Read(//**/.env.*)", "Read(//**/secrets.*)",
-                   "--permission-mode", "dontAsk", "--permission-prompts", "none"]
+                   *(f"Read({path})" for path in SECRET_PATHS),
+                   "--permission-mode", FORK_PERMISSION_MODE, "--permission-prompts", "none"]
+UNSAFE = "the assistant session did not start as asked ({problem}); it was stopped"
+NO_START = "it answered before it said how it started"
 NO_HOOKS_NO_MCP = ["--setting-sources", "user", "--settings", '{"disableAllHooks": true}', "--strict-mcp-config",
                    "--mcp-config", '{"mcpServers":{}}']
 NO_TOOLS_NOT_SAVED = ["--no-session-persistence", "--tools", ""]
@@ -307,6 +317,10 @@ class ClaudeCodeEngine:
             self.import_folder.mkdir(parents=True, exist_ok=True)
         return ClaudeCodeSession(self, session.id, Path(session.project_dir), role)
 
+    def resume(self, session: SessionInfo, session_id: str, role: str) -> "ClaudeCodeSession":
+        """The meeting's own fork again after its process ended: it keeps the brief and every turn so far."""
+        return ClaudeCodeSession(self, session_id, Path(session.project_dir), role, fork=False)
+
     def neutral_dir(self) -> Path:
         self.neutral_folder.mkdir(parents=True, exist_ok=True)
         return self.neutral_folder
@@ -334,9 +348,26 @@ class ClaudeCodeEngine:
         return result.get("result") or ""
 
 
+def unsafe_start(event: dict, tools: tuple[str, ...]) -> str:
+    """What is wrong with a session as its init event describes it: tools beyond those asked for, an MCP server, or
+    tools without the permission mode that refuses the rest. Empty when the session is as asked."""
+    if not isinstance(event.get("tools"), list):
+        return "it did not list its tools"
+    extra = sorted(set(map(str, event["tools"])) - set(tools))
+    if extra:
+        return "extra tools: " + ", ".join(extra)
+    servers = [str(server.get("name", "?")) if isinstance(server, dict) else str(server)
+               for server in event.get("mcp_servers") or []]
+    if servers:
+        return "MCP servers: " + ", ".join(servers)
+    if tools and event.get("permissionMode") != FORK_PERMISSION_MODE:
+        return f"permission mode {event.get('permissionMode')}"
+    return ""
+
+
 class ClaudeCodeSession:
     def __init__(self, engine: ClaudeCodeEngine, source_id: str | None, project_dir: Path | None, role: str,
-                 persist: bool = True):
+                 persist: bool = True, fork: bool = True):
         self.engine = engine
         self.source_id = source_id
         self.project_dir = project_dir
@@ -352,13 +383,18 @@ class ClaudeCodeSession:
         self.events = queue.Queue()
         self.stderr = deque(maxlen=STDERR_LINES)
         self.neutral = None
+        self.tools = FORK_TOOLS if source_id else ()
+        self.started = False  # its init event was seen and checked
         if source_id:
-            args = engine.args("-p", "--resume", source_id, "--fork-session", "--session-id", self.id,
-                               "--model", self.model, *STREAM_JSON, *READ_ONLY_TOOLS, *NO_HOOKS_NO_MCP)
-            if persist:
-                engine.remember_fork(self.id)
-            else:
+            if not fork:
+                self.id = source_id
+            as_fork = ("--fork-session", "--session-id", self.id) if fork else ()
+            args = engine.args("-p", "--resume", source_id, *as_fork, "--model", self.model, *STREAM_JSON,
+                               *READ_ONLY_TOOLS, *NO_HOOKS_NO_MCP)
+            if not persist:
                 args.append("--no-session-persistence")
+            elif fork:
+                engine.remember_fork(self.id)
         else:
             args = engine.args("-p", "--model", self.model, *STREAM_JSON, *NO_TOOLS_NOT_SAVED, *NO_HOOKS_NO_MCP)
             self.neutral = engine.neutral_dir()
@@ -438,6 +474,17 @@ class ClaudeCodeSession:
         if kind == "system" and event.get("subtype") == "init":
             self.id = event.get("session_id") or self.id
             self.model = event.get("model") or self.model
+            problem = unsafe_start(event, self.tools)
+            self.started = not problem
+            if problem:
+                self.dead = True
+                self.end_process()
+                yield EngineError(UNSAFE.format(problem=problem), fatal=True)
+        elif not self.started and (kind in ("stream_event", "assistant") or (
+                kind == "result" and not event.get("is_error"))):
+            self.dead = True
+            self.end_process()
+            yield EngineError(UNSAFE.format(problem=NO_START), fatal=True)
         elif kind == "stream_event":
             self.partial = True
             data = event.get("event") or {}

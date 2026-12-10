@@ -16,6 +16,9 @@ KEY_CHECK_TIMEOUT_S = 10
 KEY_OK, KEY_REJECTED, KEY_OFFLINE = "ok", "rejected", "offline"
 RETRY_STATUSES = (408, 409, 429, 500, 502, 503, 504)
 RETRY_DELAYS_S = (0.5, 1.5)
+# A phrase is at most 30 s of audio (about 1 MB) and its text usually comes in 1-2 s: a request still open after this
+# is stuck, and its line would come too late to help in the call.
+TIMEOUT_S = 20.0
 MAX_RETRY_AFTER_S = 3.0
 ERROR_TEXT_CHARS = 200
 
@@ -73,7 +76,7 @@ def form_fields(language: str | None, prompt: str | None, keywords: list[str] | 
 class OpenAIRecognizer:
     name = MODEL
 
-    def __init__(self, api_key: str | None = None, timeout: float = 120):
+    def __init__(self, api_key: str | None = None, timeout: float = TIMEOUT_S):
         self.api_key = api_key or get_secret(KEY_NAME)
         if not self.api_key:
             raise RuntimeError(f"{KEY_NAME} is not set (environment or ~/.contexthelper/secrets.env)")

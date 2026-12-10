@@ -38,10 +38,13 @@ def stream(event: dict, parent: str | None = None) -> None:
 
 def turn(number: int, text: str) -> None:
     reply = f"reply {number}: {text}"
-    if number == 1:
+    if number == 1 and mode != "noinit":
         tools = option("--tools").split(",") if option("--tools") else []
+        servers = []
+        if mode == "unsafe":  # a CLI that ignores the flags: more tools and a connected server
+            tools, servers = tools + ["Write", "WebFetch"], [{"name": "github", "status": "connected"}]
         emit({"type": "system", "subtype": "init", "session_id": session_id, "model": "claude-fake-1",
-              "tools": tools, "mcp_servers": [], "permissionMode": "dontAsk"})
+              "tools": tools, "mcp_servers": servers, "permissionMode": "dontAsk"})
     if mode != "nopartial":
         stream({"type": "message_start", "message": {"id": f"msg_{number}", "content": []}})
         stream({"type": "content_block_delta", "index": 0, "delta": {"type": "thinking_delta", "thinking": "hm"}})
@@ -87,7 +90,9 @@ if stdin is not None:
     emit({"type": "result", "subtype": "success", "is_error": mode == "error",
           "result": f"summary of {len(stdin)} chars", "total_cost_usd": 0.01})
     sys.exit(0)
-session_id = option("--session-id") or str(uuid.uuid4())
+# Like the real CLI: a fork gets the id it is given; a resumed session without --fork-session keeps its own id.
+continued = option("--resume") if option("--resume") and "--fork-session" not in sys.argv else None
+session_id = option("--session-id") or continued or str(uuid.uuid4())
 restored = restored_cost()
 for number, line in enumerate(sys.stdin, 1):
     content = json.loads(line)["message"]["content"]

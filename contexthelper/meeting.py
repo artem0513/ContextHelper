@@ -64,6 +64,13 @@ def name_of_folder(folder: str) -> str:
     return folder.split("_", 2)[-1]
 
 
+def timing_text(heard: float | None, first: float | None, total: float) -> str:
+    """How long a turn took: from the end of the last speech to the request, to the first word, to the end."""
+    parts = [f"{heard:.1f} s after speech" if heard is not None else "",
+             f"first word {first:.1f} s" if first is not None else "", f"done {total:.1f} s"]
+    return ", ".join(part for part in parts if part)
+
+
 def day_name(root: Path, when: datetime) -> str:
     """The default name of a new meeting: meetings are numbered from 1 again every day."""
     prefix = f"{when:{FOLDER_DAY}}_"
@@ -147,6 +154,8 @@ class Meeting:
         self.end_lock = threading.Lock()
         self.agent: AgentSession | None = None
         self.rules_sent = False
+        self.resume_id: str | None = None  # the meeting's own fork, to continue after its process ended
+        self.timing = ""  # how long the last turn took, for hints.md
         self.glossary: dict[str, list[str]] = {key: [] for key in prompts.GLOSSARY_KEYS}
         self.mode = self.triggers.mode
         self.processed = 0
@@ -399,6 +408,7 @@ class Meeting:
                 if self.voices_renamed:
                     self.transcript.rewrite()
                 if stopped:
+                    self.resume_id = None  # the summary carries the whole call: a fresh fork is the safer start
                     self.last_agenda_check()
                     text = self.write_summary()
                 else:
@@ -851,9 +861,13 @@ class Meeting:
             self.publish("turn_started", chars=len(text), reason=reason)
             reply = None
             lost = False
+            heard = self.since_speech()
+            started, first = time.monotonic(), None
             try:
                 for event in agent.ask_once(text, role) if role else agent.send(text, images):
                     if isinstance(event, TextDelta):
+                        if first is None:
+                            first = time.monotonic() - started
                         if stream:
                             self.publish("hint_delta", text=event.text, reason=reason)
                     elif isinstance(event, TurnDone):
@@ -867,10 +881,17 @@ class Meeting:
                         lost = lost or event.fatal
             except Exception as error:
                 self.publish("error", message=f"agent: {error}")
+            self.timing = timing_text(heard, first, time.monotonic() - started)
+            log.info("turn %s: %s", reason, self.timing)
             if lost and not role:
+                # A fork that has answered before is saved with the brief and every turn: the next turn continues
+                # it. One that never answered, or a general session (not saved), starts over.
+                resume = agent.id if not self.is_general and agent.turns else None
                 self.drop_agent(agent)
+                self.resume_id = resume
                 self.status("the agent session ended; the next turn " +
-                            ("starts a new one" if self.is_general else "forks it again"))
+                            ("continues it" if resume else "starts a new one" if self.is_general else
+                             "forks it again"))
             if reply is not None and with_rules and not role and agent is self.agent:
                 self.rules_sent = True
             return reply
@@ -881,9 +902,13 @@ class Meeting:
         with self.append_lock:
             if self.discarded:
                 return None
+        resume, self.resume_id = self.resume_id, None
         if self.is_general:
             self.status("starting the assistant")
             agent = self.engine.new_session(self.role)
+        elif resume:
+            self.status("continuing the assistant session")
+            agent = self.engine.resume(self.session_info, resume, self.role)
         else:
             self.status("forking the session")
             agent = self.engine.fork(self.session_info, self.role)
@@ -891,6 +916,7 @@ class Meeting:
             kept = not self.discarded
             if kept:
                 self.agent = agent
+                self.rules_sent = self.rules_sent or bool(resume)  # the continued session already has the rules
         if not kept:
             self.drop_agent(agent)
         return agent if kept else None
@@ -958,8 +984,14 @@ class Meeting:
                 say, lambda text, language, n=hint, s=say: self.say_translated(n, s, text, language), first=True):
             self.say_translated(hint, say, "", self.translation_target)
 
+    def since_speech(self) -> float | None:
+        """Seconds since the last spoken line ended, or None before anyone spoke."""
+        ends = [line.end for line in spoken(self.transcript.utterances())]
+        return max(0.0, self.now() - max(ends)) if ends else None
+
     def log_hint(self, say: str, why: str, source: str, reason: str) -> None:
-        line = f"- [{datetime.now():%H:%M:%S}] ({reason}) SAY: {say or '-'} | WHY: {why} | SOURCE: {source}\n"
+        when = f"; {self.timing}" if self.timing else ""
+        line = f"- [{datetime.now():%H:%M:%S}] ({reason}{when}) SAY: {say or '-'} | WHY: {why} | SOURCE: {source}\n"
         try:
             with (self.folder / HINTS_FILE).open("a", encoding="utf-8") as hints:
                 hints.write(line)

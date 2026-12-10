@@ -25,6 +25,11 @@ def me(text):
     return Utterance("me", text, 0.0, 1.0)
 
 
+def heard(text, clock, speaker="them"):
+    """A line that has just ended, as the clock stands."""
+    return Utterance(speaker, text, clock.t - 1.0, clock.t)
+
+
 def of(actions, kind):
     return [a for a in actions if isinstance(a, kind)]
 
@@ -451,7 +456,7 @@ def test_stay_active_starts_active_sends_on_the_normal_rules_and_never_times_out
     t.on_speech("them", True, 1000.0)
     t.on_speech("them", False, 1002.0)
     clock.t = 1002.5
-    assert t.on_utterance(them("Artem, can you explain gRPC")) == [Alert(ASKED, "Artem")]
+    assert t.on_utterance(heard("Artem, can you explain gRPC", clock)) == [Alert(ASKED, "Artem")]
     assert t.on_tick(1003.0) == [SendTurn("[them] Artem, can you explain gRPC", "question")]
     assert t.turn_finished() == []
     assert t.on_tick(5000.0) == [] and t.mode == ACTIVE
@@ -488,9 +493,10 @@ def test_a_question_that_calls_me_or_the_group_is_still_mine():
     clock.t = 70.0
     t.on_utterance(them("Artem and Maria, both of you joined last week."))
     clock.t = 73.0
-    assert of(t.on_utterance(them("Okay. So do you guys have access to Jira?")), Alert) == [Alert(ASKED, "Artem")]
+    assert of(t.on_utterance(heard("Okay. So do you guys have access to Jira?", clock)), Alert) == [
+        Alert(ASKED, "Artem")]
     clock.t = 140.0
-    assert of(t.on_utterance(them("Тёма, Маша говорит, что готово?")), Alert) == [Alert(ASKED, "Тёма")]
+    assert of(t.on_utterance(heard("Тёма, Маша говорит, что готово?", clock)), Alert) == [Alert(ASKED, "Тёма")]
 
 
 @pytest.mark.parametrize("text", [
@@ -602,3 +608,19 @@ def test_in_a_group_call_the_follow_up_after_a_question_to_me_by_name_gets_a_tur
     clock.t = 28.0
     follow = t.on_utterance(them(LONG))
     assert of(follow + t.on_tick(30.0), SendTurn)[0].reason == "pause"
+
+
+def test_a_question_whose_text_came_late_gets_no_answer_of_its_own_but_goes_with_the_next_turn():
+    t, clock = make()
+    active(t, clock)
+    t.on_speech("them", True, 10.0)
+    t.on_speech("them", False, 12.0)
+    clock.t = 30.0
+    late = Utterance("them", "Artem, why did the deploy fail?", 10.0, 12.0)
+    assert of(t.on_utterance(late), Alert) == [Alert(ASKED, "Artem")]
+    assert t.on_tick(31.0) == []
+    clock.t = 40.0
+    t.on_speech("them", True, 38.0)
+    t.on_speech("them", False, 40.0)
+    turn = of(t.on_utterance(heard("And what do we do now?", clock)) + t.on_tick(41.0), SendTurn)
+    assert turn[0].reason == "question" and "why did the deploy fail" in turn[0].text

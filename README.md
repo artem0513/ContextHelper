@@ -13,7 +13,7 @@ can check its answer against the code.
   session picker, brief, one meeting card (hint, alerts, transcript, usage), global hotkeys, summary to the
   clipboard. Checked end to end with synthesized English and Russian/Ukrainian speech (real VAD,
   `gpt-transcribe` and a Haiku fork: hint 4 s after the question, in the language of the question), real
-  microphone and loopback capture, and the native window. Not yet used on a real call.
+  microphone and loopback capture, and the native window. In use on real calls since 2026-12-09.
   Design: [docs/architecture.md](docs/architecture.md)
 - Step 5, macOS and installers: a Windows installer and a macOS dmg built by GitHub Actions on `v*` tags.
   Install, BlackHole setup on macOS and uninstall: [docs/install.md](docs/install.md)

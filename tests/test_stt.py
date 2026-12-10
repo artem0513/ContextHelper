@@ -234,3 +234,8 @@ def test_a_dropped_connection_is_retried_then_reported(monkeypatch):
     with pytest.raises(RuntimeError, match="no connection: connection reset"):
         recognizer.transcribe(b"x")
     assert len(calls) == 3 and slept == [0.5, 1.5]
+
+
+def test_a_stuck_recognition_request_gives_up_after_twenty_seconds():
+    assert openai_api.TIMEOUT_S == 20.0
+    assert openai_api.OpenAIRecognizer(api_key="test-key").timeout == openai_api.TIMEOUT_S

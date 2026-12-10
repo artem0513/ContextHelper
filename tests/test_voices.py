@@ -111,3 +111,15 @@ def test_a_voice_counts_as_a_person_once_it_has_spoken_a_few_long_phrases():
     book.rename("v2", "Maria")
     book.rename("v1", "Maria")
     assert book.people() == 1
+
+
+def test_a_new_voice_after_two_were_joined_gets_a_label_of_its_own():
+    book = VoiceBook()
+    third = unit(0, 0, 1, 0)
+    fourth = unit(0, 0, 0, 1)
+    assert [book.assign(vector, 2.0) for vector in (A, B, third)] == ["v1", "v2", "v3"]
+    book.rename("v2", "Maria")
+    book.rename("v1", "Maria")
+    assert book.assign(fourth, 2.0) == "v4"
+    book.rename("v4", "Ivan")
+    assert book.label("v3") == "Voice 3" and book.label("v4") == "Ivan" and book.label("v2") == "Maria"
