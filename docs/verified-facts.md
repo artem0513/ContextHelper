@@ -225,3 +225,17 @@ roles mapped to `haiku`) with a general meeting: one typed note, then two Englis
   - A project's own `.codex/config.toml` (an MCP server and `features.shell_tool = false`) was not loaded: with the
     owner's config ignored, the project counts as untrusted ("Untrusted project-local configuration is disabled"),
     and the tool list had neither the server nor the change.
+
+### Codex CLI follow-up (2026-12-11, Windows, CLI 0.174.0-alpha.17)
+
+- `find_codex()` found the Microsoft Store CLI. `codex login status` reported ChatGPT authentication with API key
+  variables removed. Three synthetic, ephemeral starts with the app's elevated read-only profile exited in
+  0.38–0.42 s, before `thread.started`. The CLI reported that the runtime provisioning service was unavailable.
+  `codex doctor --json` reported incomplete or outdated elevated sandbox provisioning, even though the service
+  was running. No model time could be measured, and the failed starts created no test thread to archive.
+  [Upstream Windows provisioning issue](https://github.com/openai/codex/issues/63716).
+- With a stand-in CLI that sends `turn.completed` and stays alive, the median time to receive a completed answer
+  on an already verified thread was 2.28 s in 0.8.0 and 0.07 s after moving process cleanup off the reply path
+  (three trials each). The app still waits for the first rollout before checking its recorded policy.
+- In 0.9.0, activation and the first typed question after passive listening use the bounded earlier transcript
+  in the same live answer request for Codex. The former path waited for a separate summarization process first.

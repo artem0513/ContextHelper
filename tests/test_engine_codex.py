@@ -139,11 +139,27 @@ def test_a_failed_turn_says_why_and_only_a_fork_that_never_started_is_fatal(engi
     assert done is None and errors[0].fatal and "could not reach the model" in errors[0].message
 
 
-def test_a_cli_that_lingers_after_its_answer_is_stopped(engine, repo, monkeypatch):
+def test_a_cli_that_lingers_after_its_answer_is_stopped_in_the_background(engine, repo, monkeypatch):
+    session = engine.fork(base(repo), "review")
+    assert run(session)[1].text == "reply 1: hello"
     monkeypatch.setenv("FAKE_CODEX_MODE", "linger")
-    started = time.monotonic()
-    _, done, _ = run(engine.fork(base(repo), "review"))
-    assert done is not None and time.monotonic() - started < codex.EXIT_WAIT_S + 10
+    subprocesses = []
+    popen = codex.subprocess.Popen
+
+    def capture(*args, **kwargs):
+        process = popen(*args, **kwargs)
+        subprocesses.append(process)
+        return process
+
+    monkeypatch.setattr(codex.subprocess, "Popen", capture)
+    try:
+        _, done, errors = run(session)
+        assert errors == [] and done.text == "reply 2: hello"
+        assert subprocesses[0].poll() is None
+    finally:
+        session.close()
+        session.archiving.join(10)
+    assert subprocesses[0].poll() is not None
 
 
 def test_a_cli_that_goes_quiet_is_stopped_with_a_message(engine, repo, monkeypatch):
@@ -151,6 +167,52 @@ def test_a_cli_that_goes_quiet_is_stopped_with_a_message(engine, repo, monkeypat
     engine.idle_timeout_s = 1
     _, done, errors = run(engine.fork(base(repo), "review"))
     assert done is None and errors[0].message == "codex: codex sent nothing for 1 s" and not errors[0].fatal
+
+
+@pytest.mark.parametrize("method, args", [("send", ()), ("ask_once", ("hard",))])
+def test_closing_a_lazy_fork_prevents_its_cli_from_launching(engine, calls, repo, method, args):
+    session = engine.fork(base(repo), "review")
+    pending = getattr(session, method)("Generate meeting agenda.", *args)
+    session.close()  # cancelled before the worker started iterating the generator
+    try:
+        events = list(pending)
+        assert events == [EngineError("The Codex session was stopped.", fatal=True)]
+        assert calls() == []
+    finally:
+        if session.id:
+            session.close()
+            session.archiving.join(10)
+
+
+def test_cancelling_a_fork_before_process_creation_prevents_its_launch(engine, calls, repo, monkeypatch):
+    session = engine.fork(base(repo), "review")
+    command = session.command
+
+    def cancel_during_setup():
+        session.close()
+        return command()
+
+    monkeypatch.setattr(session, "command", cancel_during_setup)
+    _, done, errors = run(session)
+    assert done is None and errors == [EngineError("The Codex session was stopped.", fatal=True)]
+    assert calls() == []
+
+
+def test_cancelling_during_first_policy_check_does_not_stop_codex(engine, repo, monkeypatch):
+    session = engine.fork(base(repo), "review")
+    verify = engine.unsafe_thread
+
+    def archived_rollout(thread_id):
+        session.close()
+        session.archiving.join(10)
+        engine.session_file(thread_id).unlink()  # the real Codex archive moves this file
+        return verify(thread_id)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(engine, "unsafe_thread", archived_rollout)
+        _, done, errors = run(session)
+    assert done is None and errors == [EngineError("The Codex session was stopped.", fatal=True)]
+    assert run(engine.fork(base(repo), "review"))[1] is not None
 
 
 def test_screenshots_are_named_in_the_text_because_codex_cannot_be_shown_them(engine, calls, repo):
@@ -205,6 +267,28 @@ def test_a_closed_meeting_fork_leaves_the_codex_list_and_comes_back_when_the_mee
     assert errors == [] and done.text == "reply 3: where were we?"
     assert [call["argv"][:2] for call in calls()[-3:]] == [["archive", session.id], ["unarchive", session.id],
                                                              ["exec", "--json"]]
+
+
+def test_closing_while_unarchiving_keeps_the_own_thread_archived(engine, calls, repo, home, monkeypatch):
+    session = engine.fork(base(repo), "review")
+    assert run(session)[1] is not None
+    session.close()
+    session.archiving.join(10)
+    resumed = engine.resume(base(repo), session.id, "review")
+    unarchive = engine.unarchive
+
+    def cancel_during_unarchive(thread_id):
+        resumed.close()
+        if resumed.archiving is not None:
+            resumed.archiving.join(10)
+        unarchive(thread_id)
+
+    monkeypatch.setattr(engine, "unarchive", cancel_during_unarchive)
+    _, done, errors = run(resumed)
+    assert done is None and errors == [EngineError("The Codex session was stopped.", fatal=True)]
+    resumed.archiving.join(10)
+    assert (home / "archived.txt").read_text(encoding="utf-8").split() == [session.id]
+    assert [call["argv"][0] for call in calls()] == ["exec", "archive", "unarchive", "archive"]
 
 
 def write_threads(home: Path, rows: list[tuple]) -> None:

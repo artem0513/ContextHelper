@@ -95,6 +95,9 @@ class Line(QWidget):
         self.who.setProperty("voice", voice)
         self.who.setCursor(Qt.CursorShape.PointingHandCursor if voice else Qt.CursorShape.ArrowCursor)
         self.who.setToolTip(RENAME_TIP if voice else "")
+        font = self.who.font()
+        font.setUnderline(bool(voice))
+        self.who.setFont(font)
         if self.isVisible():
             self.fit_bubble()
 
@@ -223,7 +226,6 @@ class TranscriptPanel(QWidget):
             self.update_count()
             return line
         line = Line(index, speaker, text, clock, start, voice, who)
-        line.rename.connect(self.rename_voice.emit)
         if pending:
             line.set_pending(language)
         line.show_translation(self.translations_on)
@@ -256,6 +258,7 @@ class TranscriptPanel(QWidget):
             self.update_count()
 
     def insert(self, line: Line) -> Line:
+        line.rename.connect(self.rename_voice.emit)
         start = line.start
         position = len(self.lines)
         while position > 0 and self.lines[position - 1].start > start:

@@ -4,12 +4,14 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Callable
 
-from PySide6.QtCore import QItemSelectionModel, QRect, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QItemSelectionModel, QRect, QRectF, QSignalBlocker, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QFontMetrics, QPainter
 from PySide6.QtWidgets import (QCheckBox, QFileDialog, QGridLayout, QLineEdit, QPlainTextEdit, QSizePolicy,
                                QStackedWidget, QStyle, QStyledItemDelegate, QTreeWidget, QTreeWidgetItem, QVBoxLayout,
                                QWidget)
 
+from contexthelper import prompts
+from contexthelper.agenda import AgendaRequest, agenda_item_key
 from contexthelper.config import Settings
 from contexthelper.engine.base import AgentEngine, SessionInfo
 from contexthelper.meeting import day_name
@@ -284,6 +286,9 @@ class StartView(QWidget):
 
         self.agendas: dict[str, list[str]] = {}
         self.agenda_key = ""
+        self.agenda_context = (engine.name, "")
+        self.agenda_request: AgendaRequest | None = None
+        self.generated_agendas: dict[tuple[str, str], dict[str, tuple[str, list[str]]]] = {}
         self.agenda_edit = QPlainTextEdit()
         self.agenda_edit.setPlaceholderText(AGENDA_PLACEHOLDER)
         self.agenda_edit.setToolTip(AGENDA_TIP)
@@ -292,6 +297,12 @@ class StartView(QWidget):
         spacing = self.agenda_edit.fontMetrics().lineSpacing()
         self.agenda_edit.setMinimumHeight(round(spacing * AGENDA_MIN_LINES) + 18)
         self.agenda_edit.setMaximumHeight(round(spacing * AGENDA_LINES) + 18)
+        self.generate_agenda_button = button("Generate agenda", "secondary", "sparkles",
+                                             "Suggest topics for the call and append them to your agenda",
+                                             height=theme.SMALL_HEIGHT)
+        self.generate_agenda_button.clicked.connect(self.generate_agenda)
+        self.agenda_feedback = label("", "caption", "muted", wrap=True)
+        self.agenda_feedback.hide()
         self.answers = Segmented(ANSWERS)
         for value, tip in ANSWER_TIPS.items():
             self.answers.buttons[value].setToolTip(tip)
@@ -322,12 +333,14 @@ class StartView(QWidget):
         form.setColumnStretch(1, 1)
         agenda_label = label("Agenda", tone="muted")
         agenda_label.setContentsMargins(0, 7, 0, 0)
-        for number, (text, field) in enumerate(((agenda_label, self.agenda_edit),
+        editor = column(row(self.agenda_edit, column(self.generate_agenda_button, None)), self.agenda_feedback,
+                        spacing=4)
+        for number, (text, field) in enumerate(((agenda_label, editor),
                                                 ("Answers", row(self.answers, None)),
                                                 ("Audio", row(self.audio, None)),
                                                 (self.me_label, self.me_row), (self.them_label, self.them_row))):
             form.addWidget(label(text, tone="muted") if isinstance(text, str) else text, number, 0,
-                           Qt.AlignmentFlag.AlignTop if field is self.agenda_edit else Qt.AlignmentFlag.AlignVCenter)
+                           Qt.AlignmentFlag.AlignTop if field is editor else Qt.AlignmentFlag.AlignVCenter)
             if isinstance(field, QWidget):
                 form.addWidget(field, number, 1)
             else:
@@ -363,7 +376,8 @@ class StartView(QWidget):
         for first, second in ((self.kind.buttons[GENERAL], self.filter), (self.filter, self.refresh),
                               (self.refresh, self.tree), (self.tree, self.headless),
                               (self.headless, self.agenda_edit),
-                              (self.agenda_edit, self.answers.buttons[FULL]),
+                              (self.agenda_edit, self.generate_agenda_button),
+                              (self.generate_agenda_button, self.answers.buttons[FULL]),
                               (self.answers.buttons[FULL], self.answers.buttons[FAST]),
                               (self.answers.buttons[FAST], self.audio), (self.audio, self.me_file),
                               (self.me_file, self.me_browse), (self.me_browse, self.them_file),
@@ -409,6 +423,11 @@ class StartView(QWidget):
 
     def switch_agenda(self) -> None:
         key = self.agenda_key_now()
+        context = self.engine.name, key
+        if self.agenda_context != context:
+            self.agenda_context = context
+            self.cancel_agenda_generation()
+        self.refresh_agenda_generation()
         if not key or key == self.agenda_key:
             return
         if self.agenda_key:
@@ -420,6 +439,68 @@ class StartView(QWidget):
     def agenda(self) -> list[str]:
         lines = (" ".join(line.split()) for line in self.agenda_edit.toPlainText().splitlines())
         return [line for line in lines if line]
+
+    def agenda_details(self) -> dict[str, tuple[str, list[str]]]:
+        return self.generated_agendas.get(self.agenda_context, {})
+
+    def refresh_agenda_generation(self) -> None:
+        running = self.agenda_request is not None
+        self.generate_agenda_button.setText("Generating agenda…" if running else "Generate agenda")
+        self.generate_agenda_button.setEnabled(bool(self.agenda_context[1]) and not running)
+
+    def generate_agenda(self) -> None:
+        if self.agenda_request is not None or not self.agenda_context[1]:
+            return
+        session = None if self.is_general() else self.selected_session()
+        request = AgendaRequest(self.engine, session, self.role())
+        self.agenda_request = request
+        self.agenda_feedback.hide()
+        self.refresh_agenda_generation()
+        prompt = prompts.agenda_suggest(self.settings.language, bool(session and session.imported),
+                                        general=session is None, meeting=session.title if session else "",
+                                        existing=tuple(self.agenda()))
+        Background(self, lambda: request.run(prompt),
+                   lambda suggestions, error: self.agenda_generated(request, suggestions, error))
+
+    def agenda_generated(self, request: AgendaRequest, suggestions, error) -> None:
+        if request is not self.agenda_request:
+            return
+        self.agenda_request = None
+        self.refresh_agenda_generation()
+        if error is not None:
+            self.agenda_feedback.setText(str(error))
+            self.agenda_feedback.show()
+            return
+        used = {agenda_item_key(text) for text in self.agenda()}
+        added = []
+        details = self.generated_agendas.setdefault(self.agenda_context, {})
+        for text, ask, questions in suggestions:
+            key = agenda_item_key(text)
+            if key not in used:
+                used.add(key)
+                added.append(text)
+                details[text] = (ask, questions)
+        if added:
+            self.agenda_edit.appendPlainText("\n".join(added))
+        else:
+            self.agenda_feedback.setText("No new agenda items.")
+            self.agenda_feedback.show()
+
+    def cancel_agenda_generation(self, *, background: bool = True) -> None:
+        request, self.agenda_request = self.agenda_request, None
+        if request is not None:
+            def close_request() -> None:
+                try:
+                    request.close()
+                except Exception:
+                    log.exception("could not close the agenda request")
+
+            if background:
+                Background(self, close_request, lambda result, error: None)
+            else:
+                close_request()
+        self.agenda_feedback.hide()
+        self.refresh_agenda_generation()
 
     def set_limit(self, text: str) -> None:
         self.limit_text = text
@@ -451,6 +532,7 @@ class StartView(QWidget):
         self.assistant.set_value(name)
         self.models = self.engine_models()
         self.update_model_line()
+        self.switch_agenda()
         return True
 
     def load_sessions(self) -> None:
@@ -503,7 +585,8 @@ class StartView(QWidget):
 
     def fill(self, selected_id: str | None) -> None:
         now = self.now()
-        self.tree.clear()
+        with QSignalBlocker(self.tree):
+            self.tree.clear()
         engines = len({session.engine for session in self.sessions}) > 1
         chosen = None
         for folder, sessions in group_sessions(self.sessions):

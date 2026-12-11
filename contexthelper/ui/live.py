@@ -30,11 +30,8 @@ NO_CONTEXT_TIP = "General meeting: the assistant does not read any working sessi
 CONTEXT_CHARS = 28
 STATUS_WORDS = {"listening", "stopped", "finished", "discarded", "translation on", "translation off"}
 BUSY_TEXT = {"prepare": "Preparing the brief…", "summary": "Writing the summary…",
-             "agenda": "Preparing your questions…", "next": "Finding the next question…",
-             "agenda_suggest": "Making the agenda from the session…"}
-SUGGEST_TEXT = "No agenda yet. The assistant can make one from your working session: blockers, open questions and " \
-               "decisions to confirm."
-SUGGEST_TIP = "Ask the copy of your working session for the points of this call; it takes one answer"
+             "agenda": "Preparing your questions…", "next": "Finding the next question…"}
+SUGGEST_TIP = "Suggest topics for the call and append them to your agenda"
 FINISH_TITLE = "Finish the meeting?"
 FINISH_TEXT = "Listening stops and the summary is written. You cannot go back to this meeting."
 SILENCE_WARNING_S = 15
@@ -46,7 +43,8 @@ FAST_TIP = ("Fast answers, for quick questions like an interview: only questions
 NEXT_TIP = "What should I ask next? The assistant suggests the one question to ask now, to move the call forward"
 ACTION_LABELS = {"next_button": "What to ask next?", "hard": "Strong model", "not_me": "Not for me"}
 ACTION_SPACING = 8
-VOICE_NAME_PROMPT = "Who is this? Every line in this voice gets the name; the same name on two labels joins them."
+VOICE_NAME_PROMPT = "Who is this? Giving two labels the same name joins them."
+VOICE_MEMORY_PROMPT = "ContextHelper saves a voice profile on this device to recognise them in later calls."
 THINKING = "Thinking…"
 IDLE_LISTENING = "Listening… I'll suggest what to say as the call goes."
 IDLE_QUIET = "Not listening. Notes and screenshots still work."
@@ -429,14 +427,13 @@ class LiveView(QWidget):
         for widget in (self.hard, self.not_me):
             widget.setMinimumWidth(1)
 
-        self.suggest_button = button("Agenda from the session", "secondary", "notebook-pen", SUGGEST_TIP,
+        self.suggest_button = button("Generate agenda", "secondary", "notebook-pen", SUGGEST_TIP,
                                      height=theme.SMALL_HEIGHT)
         self.suggest_button.clicked.connect(lambda checked=False: self.suggest_agenda())
+        self.suggest_feedback = label("", "caption", "muted", wrap=True)
+        self.suggest_feedback.hide()
         self.suggest_box = card()
-        self.suggest_box.setLayout(row(label(SUGGEST_TEXT, "caption", "muted", wrap=True), self.suggest_button,
-                                       spacing=12, margins=(16, 8, 10, 8)))
-        self.suggest_button.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
-        self.suggest_box.layout().setStretch(0, 1)
+        self.suggest_box.setLayout(row(self.suggest_button, self.suggest_feedback, None, margins=(10, 8, 10, 8)))
         self.suggesting = False
         self.agenda = AgendaPanel()
         self.agenda.skipped.connect(lambda: self.agenda_action(self.meeting.agenda_skip))
@@ -488,7 +485,8 @@ class LiveView(QWidget):
         layout.addWidget(footer)
         self.transcript.toggle.clicked.connect(lambda checked=False: self.spacer.setVisible(self.transcript.collapsed))
         agenda = self.agenda
-        for first, second in ((self.ask, self.hard), (self.hard, self.not_me), (self.not_me, agenda.answered_button),
+        for first, second in ((self.ask, self.hard), (self.hard, self.not_me), (self.not_me, self.suggest_button),
+                              (self.suggest_button, agenda.answered_button),
                               (agenda.answered_button, agenda.skip_button),
                               (agenda.skip_button, agenda.toggle), (agenda.toggle, self.transcript.toggle),
                               (self.transcript.toggle, self.transcript.copy), (self.transcript.copy,
@@ -531,15 +529,18 @@ class LiveView(QWidget):
                 getattr(self, name).setText("" if compact else label)
 
     def rename_voice(self, voice: str) -> None:
-        if not voice or self.closed:
+        if not voice or self.closed or self.finishing:
             return
-        current = self.meeting.voices.label(voice)
+        current = self.meeting.voices.name(voice)
         name = self.ask_name(current)
-        if name is not None:
+        if name is not None and (current or name.strip()) and not self.closed and not self.finishing:
             self.meeting.rename_voice(voice, name)
 
     def ask_name(self, current: str) -> str | None:
-        name, ok = QInputDialog.getText(self, "Name this voice", VOICE_NAME_PROMPT, text=current)
+        prompt = VOICE_NAME_PROMPT
+        if self.meeting.people is not None:
+            prompt += "\n" + VOICE_MEMORY_PROMPT
+        name, ok = QInputDialog.getText(self, "Name this voice", prompt, text=current)
         return name if ok else None
 
     def set_keys_text(self, text: str, tooltip: str = "") -> None:
@@ -588,9 +589,13 @@ class LiveView(QWidget):
             self.end_turn()
         elif kind == "agenda":
             self.agenda.set_state(data)
-            if self.busy and self.busy_reason in ("agenda", "agenda_suggest"):
+            if self.busy and self.busy_reason == "agenda":
                 self.end_turn()
+        elif kind == "agenda_suggested":
             self.suggesting = False
+            message = data.get("error", "")
+            self.suggest_feedback.setText(message)
+            self.suggest_feedback.setVisible(bool(message))
             self.show_suggest()
         elif kind == "echo":
             self.echo_banner.show_message("info", ECHO_HINT, icon="headphones")
@@ -901,16 +906,16 @@ class LiveView(QWidget):
                                     f"${float(data.get('cost_usd') or 0):.2f}")
 
     def show_suggest(self) -> None:
-        """The offer to make an agenda from the session: only in a meeting on a working session without an agenda."""
-        shown = not (self.meeting.is_general or self.meeting.has_agenda or self.closed or self.finishing)
+        shown = not (self.closed or self.finishing)
         self.suggest_box.setVisible(shown)
+        self.suggest_button.setText("Generating agenda…" if self.suggesting else "Generate agenda")
         self.suggest_button.setEnabled(shown and not self.suggesting and not self.locked)
 
     def suggest_agenda(self) -> None:
         if self.suggesting or self.closed or self.finishing or self.locked:
             return
-        self.suggesting = True
-        self.meeting.suggest_agenda()
+        self.suggest_feedback.hide()
+        self.suggesting = self.meeting.suggest_agenda()
         self.show_suggest()
 
     def prepare(self) -> None:

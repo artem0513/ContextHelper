@@ -4,14 +4,14 @@ import time
 import pytest
 
 from contexthelper import prompts
-from contexthelper.agenda import (ANSWERED, CHECK_EVERY_S, CHECK_WORDS, CURRENT, MARKED, MISSED, OPEN, PARTIAL,
+from contexthelper.agenda import (ANSWERED, CHECK_EVERY_S, CHECK_WORDS, CURRENT, MARKED, MISSED, NO_SUGGESTIONS, OPEN, PARTIAL,
                                   SKIPPED, Agenda, Evaluator, says)
 from contexthelper.engine.base import EngineError
 from contexthelper.events import EventBus
-from contexthelper.meeting import AGENDA_NOT_PREPARED, AGENDA_NOT_SUGGESTED, Meeting
+from contexthelper.meeting import AGENDA_NOT_PREPARED, Meeting
 from contexthelper.transcript import Utterance
 from contexthelper.vad import Segmenter
-from fakes import (BRIEF, CHECK, NOT_YET, SUMMARY, FakeClock, FakeEngine, NullSource, Recorder, ScriptedRecognizer,
+from fakes import (BRIEF, CHECK, NOT_YET, SUGGEST, SUMMARY, FakeClock, FakeEngine, NullSource, Recorder, ScriptedRecognizer,
                    energy, session_info, settings, wait_for)
 
 QUESTIONS = ["When do we freeze the release branch?", "Who owns the database migration?"]
@@ -711,33 +711,91 @@ def test_points_from_the_session_are_added_after_the_written_ones_and_one_become
     assert [(item.id, item.status) for item in written.items] == [(1, SKIPPED), (2, CURRENT)]
 
 
-def test_an_agenda_from_the_session_is_asked_of_the_fork_after_the_brief(tmp_path):
+def test_an_agenda_from_the_session_uses_a_separate_read_only_fork(tmp_path):
     meeting, engine, events, clock = build(tmp_path, agenda=())
     assert not meeting.has_agenda
     meeting.prepare()
     meeting.suggest_agenda()
     assert wait_for(lambda: events.of("agenda") and len(last(events)["items"]) == 2)
-    sent = engine.forks[0].sent
-    assert "cheat sheet" in sent[0] and sent[1].startswith("The owner wants an agenda for this call")
-    assert len(engine.forks) == 1 and meeting.has_agenda
+    assert len(engine.forks) == 2 and meeting.has_agenda
+    main, draft = engine.forks
+    assert draft.closed and draft.source is meeting.session_info
+    assert len(main.sent) == 1 and "cheat sheet" in main.sent[0]
+    assert draft.sent[0].startswith(SUGGEST)
     state = last(events)
     assert [item["text"] for item in state["items"]] == ["PS carrier blocks QA", "PR review"]
     assert state["items"][0]["ask"] == "Felipe, can you set up the PS carrier?" and state["current"] == 1
-    assert [e["reason"] for e in events.of("turn_started")] == ["prepare", "agenda_suggest"]
+    assert [e["reason"] for e in events.of("turn_started")] == ["prepare"]
     meeting.finish()
 
 
-def test_without_points_in_the_answer_the_owner_is_told_and_a_general_meeting_never_asks(tmp_path):
+def test_without_points_in_the_answer_the_owner_is_told(tmp_path):
     meeting, engine, events, clock = build(tmp_path, agenda=())
     engine.replies = [BRIEF, "There is nothing to discuss."]
     meeting.prepare()
     meeting.suggest_agenda()
-    assert wait_for(lambda: {"message": AGENDA_NOT_SUGGESTED} in events.of("error"))
-    assert wait_for(lambda: events.of("agenda")) and last(events)["items"] == [] and not meeting.has_agenda
+    assert wait_for(lambda: {"error": NO_SUGGESTIONS} in events.of("agenda_suggested"))
+    assert not meeting.has_agenda
     meeting.finish()
     meeting.suggest_agenda()
-    general, general_engine, general_events, _ = build(tmp_path, agenda=(), general=True)
-    general.suggest_agenda()
-    time.sleep(TICKS)
-    assert general_engine.calls == [] and general_events.of("agenda") == []
-    general.finish()
+    assert len(engine.forks) == 2  # brief and summary share the main fork
+
+
+def test_general_agenda_generation_keeps_capturing_and_answering_while_the_request_waits(tmp_path):
+    class AgendaEngine(FakeEngine):
+        requested = threading.Event()
+        release = threading.Event()
+
+        def reply(self, text):
+            if text.startswith(SUGGEST):
+                self.requested.set()
+                assert self.release.wait(5)
+            yield from super().reply(text)
+
+    engine = AgendaEngine()
+    meeting, _, events, clock = build(tmp_path, general=True, engine=engine, agenda=["PR review"])
+    meeting.start()
+    try:
+        say(meeting, clock, "them", "We should give QA the release candidate on Thursday.")
+        assert meeting.suggest_agenda()
+        assert engine.requested.wait(5)
+        assert not meeting.suggest_agenda()
+        draft = engine.sessions[0]
+        assert "QA the release candidate on Thursday" in draft.sent[0] and "PR review" in draft.sent[0]
+        assert meeting.listening and "[them " in meeting.transcript.block(meeting.transcript.utterances())
+        say(meeting, clock, "them", "Meanwhile we can start manual testing.")
+        assert meeting.send_note("Which test should I run first?")
+        assert wait_for(lambda: any(session.turns and any("Which test should I run first?" in text
+                                                         for text in session.sent)
+                                   for session in engine.sessions if session is not draft))
+        assert any("manual testing" in row["text"] for row in events.of("utterance"))
+        assert not events.of("agenda_suggested")
+        engine.release.set()
+        assert wait_for(lambda: events.of("agenda_suggested"))
+        assert draft.closed and engine.forks == []
+        assert [item["text"] for item in last(events)["items"]] == ["PR review", "PS carrier blocks QA"]
+    finally:
+        engine.release.set()
+        meeting.discard()
+
+
+def test_discard_closes_a_pending_agenda_fork_and_ignores_a_late_result(tmp_path):
+    meeting, engine, events, _ = build(tmp_path, agenda=())
+    engine.hold.clear()
+    finalized = threading.Event()
+    try:
+        assert meeting.suggest_agenda() and engine.turn_started.wait(5)
+        draft = engine.forks[0]
+        close = draft.close
+
+        def remember_close():
+            if draft.closed:
+                finalized.set()
+            close()
+
+        draft.close = remember_close
+        assert not draft.closed and meeting.discard() and draft.closed
+    finally:
+        engine.hold.set()
+    assert finalized.wait(5)
+    assert not meeting.has_agenda and not events.of("agenda_suggested")

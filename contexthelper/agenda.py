@@ -4,7 +4,7 @@ from typing import Callable
 
 from contexthelper import prompts
 from contexthelper.echo import normalized, similarity
-from contexthelper.engine.base import AgentEngine, AgentSession, EngineError, TurnDone
+from contexthelper.engine.base import AgentEngine, AgentSession, EngineError, SessionInfo, TurnDone
 from contexthelper.transcript import ME, THEM, Utterance
 
 OPEN, CURRENT, PARTIAL, ANSWERED, SKIPPED, MISSED = "open", "current", "partial", "answered", "skipped", "missed"
@@ -19,6 +19,57 @@ TURNS_PER_SESSION = 20
 CHECK_WORDS = 20  # the agenda is checked again only after this many new spoken words...
 CHECK_EVERY_S = 45.0  # ...and at most this often, unless the question the owner asked has just been answered
 CHECK_OVERLAP = 2  # lines before the new part that a check also reads, so it sees what an answer replies to
+NO_SUGGESTIONS = "Could not generate an agenda: the assistant returned no points."
+
+
+def agenda_item_key(text: str) -> str:
+    return " ".join(text.split()).casefold()
+
+
+class AgendaRequest:
+    """Run one cancellable agenda request with the engine's normal checks for a read-only fork."""
+
+    def __init__(self, engine: AgentEngine, session: SessionInfo | None, role: str):
+        self.engine, self.session, self.role = engine, session, role
+        self.lock = threading.Lock()
+        self.agent: AgentSession | None = None
+        self.closed = False
+
+    def run(self, prompt: str) -> list[tuple[str, str, list[str]]]:
+        if self.closed:
+            return []
+        agent = self.engine.fork(self.session, self.role) if self.session else self.engine.new_session(self.role)
+        with self.lock:
+            kept = not self.closed
+            if kept:
+                self.agent = agent
+        if not kept:
+            agent.close()
+            return []
+        reply = ""
+        try:
+            for event in agent.send(prompt):
+                if self.closed:
+                    return []
+                if isinstance(event, EngineError):
+                    raise RuntimeError(event.message)
+                if isinstance(event, TurnDone):
+                    reply = event.text
+        finally:
+            with self.lock:
+                self.closed, self.agent = True, None
+            agent.close()
+        suggestions = prompts.parse_suggested(reply)
+        if not suggestions:
+            raise RuntimeError(NO_SUGGESTIONS)
+        return suggestions
+
+    def close(self) -> None:
+        with self.lock:
+            self.closed = True
+            agent, self.agent = self.agent, None
+        if agent is not None:
+            agent.close()
 
 
 @dataclass
@@ -56,7 +107,7 @@ class Agenda:
     """The owner's agenda for a call. A check of the call marks each item covered, partly covered (with the
     questions still open) or not discussed yet; at the end an item nobody talked about is missed."""
 
-    def __init__(self, texts: list[str] | tuple = ()):
+    def __init__(self, texts: list[str] | tuple = (), details: dict[str, tuple[str, list[str]]] | None = None):
         lines = [" ".join(text.split()) for text in texts]
         self.items = [Item(number, text, text, [text], [text])
                       for number, text in enumerate((t for t in lines if t), 1)]
@@ -69,6 +120,12 @@ class Agenda:
         self.checked_at: float | None = None
         self.changes = 0
         self.last_me: Utterance | None = None
+        self.ready: set[int] = set()
+        if details:
+            prepared = [item for item in self.items if item.text in details]
+            ids = [item.id for item in prepared]
+            self.prepared([details[item.text] for item in prepared], ids)
+            self.ready.update(ids)
         self.advance()
 
     def payload(self) -> dict:
@@ -78,23 +135,31 @@ class Agenda:
     def item(self, item_id: int) -> Item | None:
         return next((item for item in self.items if item.id == item_id), None)
 
-    def add(self, suggested: list[tuple[str, str, list[str]]]) -> None:
-        """New items, made from the working session: text, the line to say and the questions that cover it."""
+    def add(self, suggested: list[tuple[str, str, list[str]]]) -> int:
+        """Append new topics without changing existing items, and return the number added."""
         number = max((item.id for item in self.items), default=0)
+        used = {agenda_item_key(item.text) for item in self.items}
+        added = 0
         for text, ask, questions in suggested:
             text = " ".join(text.split())
-            if not text:
+            key = agenda_item_key(text)
+            if not key or key in used:
                 continue
+            used.add(key)
             number += 1
+            added += 1
             questions = list(questions) or [text]
             self.items.append(Item(number, text, ask or text, questions, list(questions)))
+            self.ready.add(number)
         self.advance()
+        return added
 
     def unfinished(self) -> list[Item]:
         return [item for item in self.items if item.status in UNFINISHED]
 
-    def prepared(self, results: list[tuple[str, list[str]]]) -> None:
-        for item, (ask, questions) in zip(self.items, results):
+    def prepared(self, results: list[tuple[str, list[str]]], ids: list[int] | None = None) -> None:
+        items = self.items if ids is None else [item for item in self.items if item.id in ids]
+        for item, (ask, questions) in zip(items, results):
             item.ask = ask or item.text
             if questions:
                 item.questions = list(questions)

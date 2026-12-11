@@ -85,8 +85,10 @@ Design: [docs/ui-design.md](docs/ui-design.md).
      assistant's sessions; the choice is the same as the assistant in Settings and is kept for the next start.
      With Codex:
      - The list is the Codex app's own thread list (threads you started in the app or in `codex`).
-     - Each answer is one `codex exec` run, so it takes about 5–7 s, and about 20 s when it reads files; the
-       first fork of a meeting can take longer. Claude streams its answer and is faster.
+     - In the initial Windows measurements, a short answer took about 5–7 s, and an answer that read files took
+       about 20 s. ContextHelper shows a completed answer while the previous CLI process exits. Coming out of
+       passive mode uses one Codex request for the answer and its earlier context.
+       [Measurements](docs/verified-facts.md#codex-cli-follow-up-2026-12-11-windows-cli-01740-alpha17).
      - The fork is read-only: your Codex config, MCP servers, plugins, connectors, browser, computer use,
        image generation, subagents and web search are off; it writes nothing and has no network. On Windows
        its commands run as Codex's own sandbox users, so they read the project and folders every user may
@@ -108,7 +110,8 @@ Design: [docs/ui-design.md](docs/ui-design.md).
 
    **Agenda** (optional): what you want to go through, one item per line, questions or topics, for example
    the blockers you want to clear in an interview. The window keeps the agenda of each working session (and one
-   for General).
+   for General). **Generate agenda** adds suggestions to what you wrote. For My work the selected session supplies
+   context. For General you can enter your topics first.
 
    There is no name to type: a meeting is "Meeting 1", "Meeting 2" (numbered per day) while it runs, and the
    summary at the end names it by what it was about; its folder gets that name too. Choose the answers (**Full**: answers, comments and next steps; **Fast**: for
@@ -186,11 +189,9 @@ Design: [docs/ui-design.md](docs/ui-design.md).
      is not checked again, and the checks never add questions of their own. When the call ends, one last check
      reads the end of the call, and items nobody talked about get a red ✗. The summary screen shows the agenda
      with the open questions under partly covered and not discussed items, and `summary.md` gets an Agenda
-     section. The hint can steer you back to an open item. In a meeting on your working session without an agenda,
-     **Agenda from the session** asks the copy of that session for the points of this call (blockers, open
-     questions, decisions to confirm, what to report; at most six): the checklist in the session's language, the
-     line to say in the language of the call. The mini window shows the line to ask when there is no
-     line to say.
+     section. The hint can steer you back to an open item. **Generate agenda** adds up to six points from the
+     current call and, in My work, the selected working session. Listening and answers continue during generation.
+     The mini window shows the line to ask when there is no line to say.
    - **Translate** (English to Russian or Ukrainian; the "RU"/"UA" pill next to it picks the language, and
      `translate_to` in the settings is the default): each English line of the other side and the English SAY line
      get a tinted "RU" or "UA" block under them ("Translating…" while it runs). A separate cheap assistant session

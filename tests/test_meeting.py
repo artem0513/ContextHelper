@@ -159,6 +159,29 @@ def test_activation_sends_the_recent_window_and_a_summary_of_the_passive_part(tm
     meeting.finish()
 
 
+@pytest.mark.parametrize("request_kind", ["activate", "note"])
+def test_codex_uses_one_turn_for_an_answer_after_passive_listening(tmp_path, request_kind):
+    meeting, engine, events, clock = build(tmp_path)
+    engine.name = "codex"
+    try:
+        meeting.prepare()
+        meeting.start()
+        say(meeting, clock, "them", "We agreed to ship on Friday", after=400)
+        say(meeting, clock, "them", "Release notes are ready", after=5)
+        if request_kind == "note":
+            assert meeting.send_note("What did we agree?")
+        else:
+            meeting.toggle_active()
+        assert wait_for(lambda: len(events.of("hint")) == 1)
+        assert not any(call[0] == "oneshot" for call in engine.calls)
+        assert len(sends(engine)) == 2  # brief, then the live answer
+        assert "Earlier transcript" in sends(engine)[1]
+        assert "We agreed to ship on Friday" in sends(engine)[1]
+        assert "Release notes are ready" in sends(engine)[1]
+    finally:
+        meeting.finish()
+
+
 def test_finish_writes_the_summary_from_the_fork_only(tmp_path):
     meeting, engine, events, clock = build(tmp_path)
     original = copy.deepcopy(meeting.session_info)

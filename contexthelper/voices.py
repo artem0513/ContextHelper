@@ -345,6 +345,11 @@ class VoiceBook:
             key = self.aliases[key]
         return key
 
+    def name(self, key: str) -> str:
+        """The name to edit, or an empty field for a voice known only by its numbered label."""
+        with self.lock:
+            return self.names.get(self.resolve(key), "")
+
     def label(self, key: str) -> str:
         if not key:
             return ""

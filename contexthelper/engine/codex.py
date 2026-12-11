@@ -81,6 +81,7 @@ ERROR_CHARS = 500
 NO_IMAGES = ("[The owner attached {count} screenshot(s), but Codex cannot be shown images here: answer from the text "
              "and say in WHY that the screenshot was not seen.]\n\n")
 STOPPED = "Codex was stopped for this run of the app: a session was not read-only as asked ({problem})."
+SESSION_STOPPED = "The Codex session was stopped."
 
 
 def home_secrets() -> list[str]:
@@ -466,11 +467,15 @@ class CodexSession:
         self.id = self.thread or ""
         self.persist = persist
         self.resumed = not fork and source_id is not None  # may have been archived when its meeting ended
+        self.unarchiving = False
         self.timeout_s = timeout_s or engine.idle_timeout_s
         self.turns = 0
         self.dead = False
+        self.closed = False
+        self.lifecycle = threading.Lock()
         self.checked = not persist  # a thread that is not saved leaves no file to check
         self.process: subprocess.Popen | None = None
+        self.cleanup: threading.Thread | None = None
         self.archiving: threading.Thread | None = None
         self.children: list[CodexSession] = []
 
@@ -486,28 +491,45 @@ class CodexSession:
         return args + ["-"]
 
     def ready(self) -> None:
-        if self.resumed:
+        if self.cleanup is not None:
+            self.cleanup.join()
+            self.cleanup = None
+        with self.lifecycle:
+            if self.closed or not self.resumed:
+                return
             self.resumed = False
+            self.unarchiving = True
+        try:
             self.engine.unarchive(self.thread)
+        finally:
+            with self.lifecycle:
+                self.unarchiving = False
+            if self.closed:
+                self.close()
 
     def send(self, text: str, images: list[bytes] | tuple = ()) -> Iterator[AgentEvent]:
         if self.engine.stopped:
             yield EngineError(STOPPED.format(problem=self.engine.stopped), fatal=True)
             return
-        if self.dead:
-            yield EngineError("The Codex session was stopped.", fatal=True)
+        if self.dead or self.closed:
+            yield EngineError(SESSION_STOPPED, fatal=True)
             return
         if images:
             text = NO_IMAGES.format(count=len(images)) + text
         self.ready()
         try:
-            process = subprocess.Popen(self.command(), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                       stderr=subprocess.PIPE, encoding="utf-8", errors="replace",
-                                       creationflags=NO_WINDOW, env=codex_env())
+            command = self.command()
+            with self.lifecycle:
+                process = None if self.closed else subprocess.Popen(
+                    command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                    encoding="utf-8", errors="replace", creationflags=NO_WINDOW, env=codex_env())
+                self.process = process
         except OSError as error:
             yield EngineError(f"codex could not start: {error}", fatal=True)
             return
-        self.process = process
+        if process is None:
+            yield EngineError(SESSION_STOPPED, fatal=True)
+            return
         events: queue.Queue = queue.Queue()
         stderr: deque[str] = deque(maxlen=STDERR_LINES)
         threading.Thread(target=self.read_stdout, args=(process, events), daemon=True).start()
@@ -543,20 +565,39 @@ class CodexSession:
                 break
             elif kind == "error":
                 failure = str(event.get("message") or "error")
-        self.finish(process)
+        if self.closed:
+            self.finish(process)
+            self.close()
+            yield EngineError(SESSION_STOPPED, fatal=True)
+            return
         if usage is None:
+            self.finish(process)
             stderr_reader.join(READER_WAIT_S)
             detail = failure or " | ".join(stderr)[-ERROR_CHARS:] or f"exit code {process.returncode}"
             yield EngineError(f"codex: {detail}", fatal=not self.thread)
             return
+        problem = ""
         if not self.checked:
+            # A fresh fork's rollout can still contain only the source history until Codex flushes this turn.
+            self.finish(process)
             problem = self.engine.unsafe_thread(self.thread)
-            if problem:
+        with self.lifecycle:
+            cancelled = self.closed
+            if not cancelled and problem:
                 self.dead = True
                 self.engine.stop_all(problem)
-                yield EngineError(STOPPED.format(problem=problem), fatal=True)
-                return
-            self.checked = True
+            elif not cancelled:
+                if self.checked:
+                    # The answer is complete. Reap the CLI off the response path before reusing its thread.
+                    self.cleanup = threading.Thread(target=self.finish, args=(process,), daemon=False)
+                    self.cleanup.start()
+                self.checked = True
+        if cancelled:
+            yield EngineError(SESSION_STOPPED, fatal=True)
+            return
+        if problem:
+            yield EngineError(STOPPED.format(problem=problem), fatal=True)
+            return
         self.turns += 1
         if answer:
             yield TextDelta(answer)
@@ -587,20 +628,34 @@ class CodexSession:
         self.process = None
 
     def ask_once(self, text: str, role: str, images: list[bytes] | tuple = ()) -> Iterator[AgentEvent]:
-        self.ready()
-        source = self.thread or self.source_id
-        child = CodexSession(self.engine, source, self.project_dir, role, persist=False)
-        self.children.append(child)
+        if not self.closed:
+            self.ready()
+        with self.lifecycle:
+            child = None
+            if not self.closed:
+                source = self.thread or self.source_id
+                child = CodexSession(self.engine, source, self.project_dir, role, persist=False)
+                self.children.append(child)
+        if child is None:
+            yield EngineError(SESSION_STOPPED, fatal=True)
+            return
         try:
             yield from child.send(text, images)
         finally:
-            self.children.remove(child)
+            with self.lifecycle:
+                self.children.remove(child)
 
     def close(self) -> None:
-        for child in list(self.children):
+        with self.lifecycle:
+            self.closed = True
+            process, cleanup = self.process, self.cleanup
+            children = list(self.children)
+        for child in children:
             child.close()
-        process = self.process
-        if process is not None:
+        if cleanup is not None:
+            cleanup.join()
+        elif process is not None:
             stop_tree(process)
-        if self.thread and self.persist:
-            self.archiving = self.engine.archive(self.thread)
+        with self.lifecycle:
+            if self.thread and self.persist and self.archiving is None and not self.unarchiving:
+                self.archiving = self.engine.archive(self.thread)

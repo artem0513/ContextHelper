@@ -14,7 +14,7 @@ from typing import Callable
 import numpy as np
 
 from contexthelper import prompts
-from contexthelper.agenda import Agenda, Evaluator
+from contexthelper.agenda import Agenda, AgendaRequest, Evaluator
 from contexthelper.audio_source import AudioSource
 from contexthelper.config import Settings
 from contexthelper.decisions import log_path
@@ -42,7 +42,6 @@ ECHO_HINT_DROPS = 3
 ECHO_FOUND = "the microphone hears the call: lines it repeats are removed"
 NO_SPEECH = "No speech was recorded."
 AGENDA_NOT_PREPARED = "Could not prepare your questions: they stay as you wrote them"
-AGENDA_NOT_SUGGESTED = "Could not make an agenda from the session: the answer named no points"
 MAX_CHECK_CHARS = 12000
 BAD_FILENAME = re.compile(r'[<>:"/\\|?*\x00-\x1f]+')
 MAX_SAME_NAME = 999  # meetings of the same minute and name get -2, -3, ... after the name
@@ -124,7 +123,7 @@ class Meeting:
                  source: AudioSource, session: SessionInfo | None, name: str, role: str = "normal",
                  language: str = "auto", color: str | None = None, clock: Callable[[], float] = time.monotonic,
                  segmenter_factory: Callable[[], Segmenter] | None = None, agenda: list[str] | tuple = (),
-                 fast: bool = False):
+                 fast: bool = False, agenda_details: dict[str, tuple[str, list[str]]] | None = None):
         self.settings = settings
         self.bus = bus
         self.engine = engine
@@ -162,8 +161,9 @@ class Meeting:
         self.translator = Translator(engine, settings.translate_to, self.on_error, JOIN_S)
         self.echo = EchoFilter(settings)
         self.echo_lock = threading.Lock()
-        self.agenda = Agenda(agenda)
+        self.agenda = Agenda(agenda, agenda_details)
         self.agenda_lock = threading.Lock()
+        self.agenda_request: AgendaRequest | None = None
         self.evaluator = Evaluator(engine, self.on_error, JOIN_S)
         self.translations: dict[int, str] = {}
         self.say_translation: dict | None = None
@@ -281,16 +281,17 @@ class Meeting:
         return True
 
     def prepare_agenda(self) -> None:
-        if not self.has_agenda:
-            return
         with self.agenda_lock:
-            questions = [item.text for item in self.agenda.items]
+            pending = [item for item in self.agenda.items if item.id not in self.agenda.ready]
+        if not pending:
+            return
+        questions = [item.text for item in pending]
         self.status("preparing your questions")
         reply = self.converse(prompts.agenda_prepare(questions, self.language, self.is_general, self.is_copy), "agenda",
                               stream=False, rules=self.is_general)
         with self.agenda_lock:
             if reply is not None:
-                self.agenda.prepared(prompts.parse_agenda(reply, len(questions)))
+                self.agenda.prepared(prompts.parse_agenda(reply, len(questions)), [item.id for item in pending])
         if reply is None and not self.discarded:
             self.publish("error", message=AGENDA_NOT_PREPARED)
         self.publish_agenda()
@@ -411,22 +412,44 @@ class Meeting:
         self.status("recorded as not for me")
         return True
 
-    def suggest_agenda(self) -> None:
-        """Ask the working session for an agenda of this call: blockers, open questions, decisions to confirm."""
-        if self.finished or self.is_general:
-            return
-        self.ensure_threads()
-        self.jobs.put(("suggest", self.suggest_job))
+    def suggest_agenda(self) -> bool:
+        """Start a manual agenda request without waiting for the assistant's hint queue."""
+        with self.agenda_lock:
+            if self.finished or self.agenda_request is not None:
+                return False
+            request = AgendaRequest(self.engine, self.session_info, self.role)
+            self.agenda_request = request
+            current = tuple(item.text for item in self.agenda.items)
+        threading.Thread(target=self.suggest_job, args=(request, current), name=f"agenda-draft-{self.id}",
+                         daemon=True).start()
+        return True
 
-    def suggest_job(self) -> None:
-        reply = self.converse(prompts.agenda_suggest(self.language, self.is_copy), "agenda_suggest", stream=False)
-        found = prompts.parse_suggested(reply or "")
-        if found:
-            with self.agenda_lock:
-                self.agenda.add(found)
-        elif reply is not None and not self.discarded:
-            self.publish("error", message=AGENDA_NOT_SUGGESTED)
-        self.publish_agenda()
+    def suggest_job(self, request: AgendaRequest, current: tuple[str, ...]) -> None:
+        try:
+            heard = self.transcript.block(spoken(self.transcript.last_seconds(self.settings.active_context_s)))
+            prompt = prompts.agenda_suggest(self.language, self.is_copy, general=self.is_general,
+                                            meeting=self.name, existing=current, context=heard[-MAX_CHECK_CHARS:])
+            found = request.run(prompt)
+            error = ""
+        except Exception as failure:
+            found, error = [], str(failure)
+        with self.agenda_lock:
+            if self.finished or self.agenda_request is not request:
+                return
+            self.agenda_request = None
+            added = self.agenda.add(found)
+        if added:
+            self.publish_agenda()
+        self.publish("agenda_suggested", error=error or ("" if added else "No new agenda items."))
+
+    def cancel_agenda(self) -> None:
+        with self.agenda_lock:
+            request, self.agenda_request = self.agenda_request, None
+        if request is not None:
+            try:
+                request.close()
+            except Exception:
+                log.exception("could not close the agenda request")
 
     def ask_hard(self) -> None:
         if self.finished:
@@ -440,6 +463,7 @@ class Meeting:
                 return None
             self.finished = True
             self.stop()
+            self.cancel_agenda()
             if not self.listener.close(DRAIN_S):
                 self.publish("error", message="recognition did not finish in time; the summary may miss the last words")
             text = None
@@ -518,6 +542,7 @@ class Meeting:
                     self.discarded = True
                 self.finished = True
                 self.stop()
+                self.cancel_agenda()
                 self.listener.close(0)
                 self.flush_echo()
                 self.stop_threads()
@@ -902,22 +927,25 @@ class Meeting:
     def activation_job(self, block: str, passive: str, request: str = "") -> None:
         block = "\n".join(part for part in (self.carry, block) if part)
         self.carry = ""
-        summary = self.summarize(passive)
+        inline = self.engine.name == "codex"
+        earlier = passive if inline else self.summarize(passive)
         self.last_turn_text = block
         reason = request if request in prompts.REQUESTS else "activated"
-        reply = self.converse(prompts.activated(block, summary, self.agenda_note(), request, self.fast,
-                                                self.voices.people()), reason)
+        reply = self.converse(prompts.activated(block, earlier, self.agenda_note(), request, self.fast,
+                                                self.voices.people(), earlier_is_transcript=inline), reason)
         if reply is not None:
             self.publish_hint(reply, reason)
 
     def note_job(self, block: str, passive: str, notes: list[tuple[str, list[bytes]]]) -> None:
         block = "\n".join(part for part in (self.carry, block) if part)
         self.carry = ""
-        summary = self.summarize(passive)
+        inline = self.engine.name == "codex"
+        earlier = passive if inline else self.summarize(passive)
         note = "\n".join(text for text, _ in notes if text)
         images = [image for _, shots in notes for image in shots]
         self.last_turn_text = "\n".join(part for part in (block, note) if part)
-        reply = self.converse(prompts.manual(note, len(images), block, summary, not self.reads_code, self.agenda_note()),
+        reply = self.converse(prompts.manual(note, len(images), block, earlier, not self.reads_code, self.agenda_note(),
+                                             earlier_is_transcript=inline),
                               "manual", images=images)
         if reply is not None:
             self.publish_hint(reply, "manual")

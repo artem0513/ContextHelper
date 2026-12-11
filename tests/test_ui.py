@@ -1388,6 +1388,54 @@ def test_saved_agendas_keep_the_sessions_used_last(tmp_path):
     assert len(saved) == MAX_SAVED_AGENDAS and list(saved)[-1] == "a1" and "old0" not in saved
 
 
+def test_starts_listening_with_an_agenda_generated_on_the_start_screen(tmp_path):
+    engine = FakeEngine()
+    window = make_window(tmp_path, engine=engine)
+    view = window.start_view
+    view.generate_agenda_button.click()
+    assert view.primary.isEnabled()
+    assert pump(lambda: view.agenda() == ["PS carrier blocks QA", "PR review"])
+    assert len(engine.forks) == 1 and engine.forks[0].closed
+    assert engine.forks[0].source.id == view.selected_session().id
+    view.primary.click()
+    assert window.meeting.listening and pump(lambda: window.live.prepared)
+    assert len(engine.forks) == 2 and len(engine.forks[1].sent) == 1  # only the brief
+    assert window.meeting.agenda_state()["items"][0]["ask"] == "Felipe, can you set up the PS carrier?"
+    end(window)
+
+
+def test_start_agenda_generation_does_not_overwrite_edits_or_follow_a_source_switch(tmp_path):
+    engine = FakeEngine()
+    view = StartView(config(tmp_path), engine, now=lambda: NOW)
+    view.sessions_loaded(SESSIONS, None)
+    engine.hold.clear()
+    try:
+        view.generate_agenda_button.click()
+        assert engine.turn_started.wait(5)
+        assert not view.generate_agenda_button.isEnabled() and view.primary.isEnabled()
+        view.agenda_edit.setPlainText("I added this while it was generating\nPR review")
+        view.fill(view.selected_session().id)
+        assert not view.generate_agenda_button.isEnabled()
+    finally:
+        engine.hold.set()
+    assert pump(lambda: view.generate_agenda_button.isEnabled())
+    assert view.agenda() == ["I added this while it was generating", "PR review", "PS carrier blocks QA"]
+    engine.turn_started.clear()
+    engine.hold.clear()
+    try:
+        view.generate_agenda_button.click()
+        assert engine.turn_started.wait(5)
+        view.kind.set_value(GENERAL)
+        view.agenda_edit.setPlainText("A general topic")
+        assert view.generate_agenda_button.isEnabled()
+    finally:
+        engine.hold.set()
+    assert pump(lambda: engine.forks[-1].closed)
+    pump(timeout=0.1)
+    assert view.agenda() == ["A general topic"]
+    assert view.saved_agendas()["a1"] == ["I added this while it was generating", "PR review", "PS carrier blocks QA"]
+
+
 def test_the_window_starts_a_general_meeting_with_an_agenda_and_prepares_it(tmp_path):
     engine = FakeEngine()
     window = make_window(tmp_path, engine=engine)
@@ -1646,11 +1694,51 @@ def test_a_voice_label_names_every_line_of_that_voice_when_clicked(tmp_path):
     asked = []
     live.ask_name = lambda current: asked.append(current) or "Santiago"
     QTest.mouseClick(first.who, Qt.MouseButton.LeftButton)
-    assert asked == ["Voice 1"]
+    assert asked == [""]
     live.handle(event(meeting, "voices", labels=meeting.voices.labels()))
     assert first.who.text() == second.who.text() == "Santiago" and mine.who.text() == "Me"
     QTest.mouseClick(mine.who, Qt.MouseButton.LeftButton)
-    assert asked == ["Voice 1"]
+    assert asked == [""]
+
+
+def test_a_named_live_caption_follows_the_voice_into_a_later_meeting(tmp_path):
+    meeting = make_meeting(tmp_path)
+    live = LiveView(meeting)
+    meeting.bus.subscribe(live.handle)
+    other, named = np.eye(8)[:2]
+    meeting.commit(Utterance("them", "Hello", 0.0, 3.0, vector=other))
+    meeting.on_preview("them", "p2", "The checklist", 4.0)
+    line = live.transcript.previews["p2"]
+    assert not line.who.font().underline()
+    meeting.commit(Utterance("them", "The checklist is ready", 4.0, 7.0, "p2", vector=named))
+    assert live.transcript.lines[1] is line and line.who.text() == "Voice 2"
+    assert line.who.font().underline()
+
+    live.ask_name = lambda current: "Santiago"
+    QTest.mouseClick(line.who, Qt.MouseButton.LeftButton)
+    assert line.who.text() == "Santiago"
+    assert People(meeting.settings.people_file).names() == ["Santiago"]
+
+    later = make_meeting(tmp_path / "later", people_file=meeting.settings.people_file)
+    later_live = LiveView(later)
+    later.bus.subscribe(later_live.handle)
+    later.commit(Utterance("them", "New topic", 0.0, 3.0, vector=named))
+    later.commit(Utterance("them", "Checking in", 4.0, 7.0, vector=other))
+    later.commit(Utterance("them", "Two things to discuss", 8.0, 11.0, vector=named))
+    later.commit(Utterance("them", "Let's begin", 12.0, 15.0, vector=other))
+    assert [(item.voice, item.who.text()) for item in later_live.transcript.lines] == [
+        ("v1", "Santiago"), ("v2", "Voice 2"), ("v1", "Santiago"), ("v2", "Voice 2")]
+
+
+def test_accepting_the_name_dialog_without_entering_a_name_keeps_the_voice_anonymous(tmp_path):
+    meeting = make_meeting(tmp_path)
+    live = LiveView(meeting)
+    meeting.bus.subscribe(live.handle)
+    meeting.commit(Utterance("them", "First topic", 0.0, 3.0, vector=np.eye(8)[0]))
+    live.ask_name = lambda current: current
+    QTest.mouseClick(live.transcript.lines[0].who, Qt.MouseButton.LeftButton)
+    assert not meeting.settings.people_file.exists()
+    assert live.transcript.lines[0].who.text() == "Voice 1"
 
 
 class FakeUpdater:
@@ -1931,30 +2019,32 @@ def test_saved_voices_are_listed_and_can_be_forgotten_after_a_confirmation(tmp_p
     assert not empty.rows and not empty.empty.isHidden()
 
 
-def test_a_meeting_on_a_session_without_an_agenda_offers_one_from_the_session(tmp_path):
+def test_generating_an_agenda_has_its_own_state_in_the_live_view(tmp_path):
     meeting = Meeting(config(tmp_path), EventBus(), FakeEngine(), ScriptedRecognizer(), NullSource(),
                       session_info(tmp_path / "work"), "Release sync", "review", "en")
     asked = []
-    meeting.suggest_agenda = lambda: asked.append(True)
+    meeting.suggest_agenda = lambda: asked.append(True) or True
     live = LiveView(meeting)
     assert not live.suggest_box.isHidden() and live.suggest_button.isEnabled()
-    assert live.suggest_button.text() == "Agenda from the session"
+    assert live.suggest_button.text() == "Generate agenda"
     live.suggest_button.click()
     live.suggest_button.click()
     assert asked == [True] and not live.suggest_button.isEnabled()
-    live.handle(event(meeting, "turn_started", chars=100, reason="agenda_suggest"))
-    assert live.hero.status.full_text == "Making the agenda from the session…"
+    assert live.suggest_button.text() == "Generating agenda…" and not live.busy
+    live.handle(event(meeting, "turn_started", chars=100, reason="manual"))
     meeting.agenda.add([("PS carrier", "Can you set it up?", ["When?"])])
     live.handle(event(meeting, "agenda", **meeting.agenda_state()))
-    assert live.suggest_box.isHidden() and not live.agenda.isHidden() and not live.busy
+    assert not live.suggest_button.isEnabled() and not live.agenda.isHidden() and live.busy
+    live.handle(event(meeting, "agenda_suggested", error=""))
+    assert live.suggest_button.isEnabled() and live.busy
     meeting.discard()
 
 
-def test_no_offer_in_a_general_meeting_or_with_an_agenda_and_none_while_locked(tmp_path):
+def test_generation_is_available_in_general_meetings_and_with_an_existing_agenda(tmp_path):
     general = LiveView(make_meeting(tmp_path, general=True))
-    assert general.suggest_box.isHidden()
+    assert not general.suggest_box.isHidden() and general.suggest_button.isEnabled()
     with_agenda = LiveView(agenda_meeting(tmp_path / "agenda"))
-    assert with_agenda.suggest_box.isHidden()
+    assert not with_agenda.suggest_box.isHidden() and with_agenda.suggest_button.isEnabled()
     meeting = Meeting(config(tmp_path / "work"), EventBus(), FakeEngine(), ScriptedRecognizer(), NullSource(),
                       session_info(tmp_path / "work"), "Release sync", "review", "en")
     live = LiveView(meeting)

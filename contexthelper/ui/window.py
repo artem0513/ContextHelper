@@ -77,6 +77,7 @@ class Choices:
     prepare: bool
     agenda: list[str] = field(default_factory=list)
     fast: bool = False
+    agenda_details: dict[str, tuple[str, list[str]]] = field(default_factory=dict)
 
 
 def beep() -> None:
@@ -443,7 +444,8 @@ class MainWindow(QMainWindow):
             return None
         agenda = view.agenda()
         return Choices(general, session, view.meeting_name(), view.role(general), view.wav_files(),
-                       (prepare and not general) or (general and bool(agenda)), agenda, view.fast())
+                       (prepare and not general) or (general and bool(agenda)), agenda, view.fast(),
+                       view.agenda_details() if general == view.is_general() else {})
 
     def make_source(self, wav) -> AudioSource:
         if wav is None:
@@ -460,7 +462,7 @@ class MainWindow(QMainWindow):
         source = self.make_source(choices.wav)
         return Meeting(self.settings, self.bus, self.engine, self.recognizer, source, choices.session,
                        choices.name, choices.role, self.settings.language, agenda=choices.agenda,
-                       fast=choices.fast)
+                       fast=choices.fast, agenda_details=choices.agenda_details)
 
     def fast_changed(self, on: bool) -> None:
         if self.choices is not None:
@@ -481,6 +483,7 @@ class MainWindow(QMainWindow):
             return
         self.start_view.say("")
         if self.launch(choices):
+            self.start_view.cancel_agenda_generation()
             self.remember(**self.start_view.choices())
 
     def launch(self, choices: Choices, notice: str = "") -> bool:
@@ -731,6 +734,9 @@ class MainWindow(QMainWindow):
         if self.closing and self.running():
             event.ignore()
             return
+        self.start_view.cancel_agenda_generation(background=False)
+        if self.live is not None:
+            self.live.meeting.cancel_agenda()
         self.mini.close()
         self.hotkeys.unregister_all()
         QApplication.instance().removeNativeEventFilter(self.hotkeys)
