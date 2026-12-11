@@ -56,8 +56,8 @@ On the first start a setup window opens before the main window. It asks for thre
    API key. The window checks that the CLI is installed and signed in with the subscription, and links to the
    install guide if it is not. Codex is found on the PATH, or inside the Codex app (also the one from the
    Microsoft Store).
-3. Your names, as people say them on calls (for example `Alex, Алекс, Саша`). The "you are being asked"
-   alert uses them.
+3. Your name, in the spelling you use (for example `Artem` or `Артем`). ContextHelper adds familiar spellings
+   and short forms for the "you are being asked" alert.
 
 The setup window opens again at each start until an assistant is chosen and an OpenAI key is found. To change
 the key, the assistant or the names later, press **Settings** at the top of the start screen (or Settings… in
@@ -114,10 +114,9 @@ Design: [docs/ui-design.md](docs/ui-design.md).
    context. For General you can enter your topics first.
 
    There is no name to type: a meeting is "Meeting 1", "Meeting 2" (numbered per day) while it runs, and the
-   summary at the end names it by what it was about; its folder gets that name too. Choose the answers (**Full**: answers, comments and next steps; **Fast**: for
-   quick questions such as an interview, see below) and the audio (system sound + microphone; on macOS the
-   system sound comes from BlackHole, see [docs/install.md](docs/install.md)). The window remembers these
-   choices. There is no model to choose: My work always uses the strong model, a general meeting the normal one
+   summary at the end names it by what it was about, and its folder gets that name too. Choose the audio source
+   (system sound + microphone, with BlackHole for system sound on macOS). The window remembers the source.
+   My work uses the strong model, and a general meeting uses the normal one
    (the line at the bottom names it).
    **Prepare & start** starts listening and prepares a short brief from the fork at the same time, and then
    turns each agenda item into a line you can say plus one to three questions that together cover it;
@@ -134,7 +133,8 @@ Design: [docs/ui-design.md](docs/ui-design.md).
    banner: you are being asked. Click the banner or the card when you have seen the line.
    - The assistant helps drive the call: it answers when you are asked, suggests a short comment when you can add
      something, gives the next point when you pause while explaining, and suggests the next question or step when
-     a topic winds down. Every line it suggested is also kept in `hints.md` in the meeting folder.
+     a topic winds down. Use the previous and next hint controls to revisit answers during the meeting. New
+     suggestions keep arriving while you read an earlier one. Every suggestion is also saved in `hints.md`.
    - **Group calls**: the assistant knows your names (`my_names` in the settings) and, from the voice labels, how
      many people are on the other side. With two or more it stays quiet unless you are called by name, someone
      replies to what you just said, or you ask it; it does not answer questions the others put to each other,
@@ -143,10 +143,6 @@ Design: [docs/ui-design.md](docs/ui-design.md).
      always gives a line. A pause in the
      others' talk gets a turn only within a minute after you spoke or were named, so nothing waits behind turns
      about other people's talk.
-   - **Fast** (the pill in the top bar, also on the start screen): for a quick run of questions, such as an
-     interview. Only questions get an answer (a request like "tell me about …" or "explain …" counts as one), it
-     goes out half a second after the question instead of a second, and SAY is the direct answer in at most 12
-     words. Comments, next points and long-talk turns are off until you switch it off.
    - **What do I answer?** asks now, **What to ask next?** asks for the one question to ask now (an open
      agenda question if one fits), **Strong model** asks the strong model once, **Not for me** clears the
      alert and notes a false alarm. The **Passive / Active** pill in the top bar switches the mode.

@@ -2,6 +2,7 @@ import json
 from dataclasses import dataclass, field, fields
 from pathlib import Path
 
+from contexthelper.names import clean_variants, distinct_names, local_variants, name_key, plausible_name, tidy_name
 from contexthelper.prompts import TRANSLATION_LANGUAGES
 
 HOME = Path.home() / ".contexthelper"
@@ -34,6 +35,7 @@ def default_hotkeys() -> dict[str, str]:
 class Settings:
     engine: str = ""
     my_names: list[str] = field(default_factory=default_names)
+    name_variants: dict[str, list[str]] = field(default_factory=dict)
     topics: list[str] = field(default_factory=list)
     pause_s: float = 1.7
     question_pause_s: float = 1.0
@@ -100,6 +102,22 @@ class Settings:
             if not getattr(settings, name) >= 0:
                 raise ValueError(f"{path}: {name}: expected a number of seconds, 0 or more")
         return settings
+
+    def address_names(self) -> list[str]:
+        if len(self.my_names) != 1:
+            return distinct_names(self.my_names)
+        name = self.my_names[0]
+        cached = clean_variants(self.name_variants.get(name_key(name))) or []
+        return distinct_names([name, *local_variants(name), *cached])
+
+    def name_to_expand(self) -> str:
+        if len(self.my_names) != 1:
+            return ""
+        name = tidy_name(self.my_names[0])
+        if plausible_name(name) and not local_variants(name) and clean_variants(
+                self.name_variants.get(name_key(name))) is None:
+            return name
+        return ""
 
     def models(self, engine: str) -> dict[str, str]:
         return dict(self.roles.get(engine, {}))

@@ -35,7 +35,7 @@ from contexthelper.ui.hotkeys import WM_HOTKEY, GlobalHotkeys
 from contexthelper.ui.icon import CANVAS, app_icon, icon_image
 from contexthelper.ui.live import (IDLE_LISTENING, NORMAL, NOTHING, THINKING, LiveView, limit_text, usage_chip,
                                    usage_text)
-from contexthelper.ui.start import (COUNT_ROLE, ENGINE_ROLE, FAST, FULL, GENERAL, MAX_SAVED_AGENDAS, NO_SESSION,
+from contexthelper.ui.start import (COUNT_ROLE, ENGINE_ROLE, GENERAL, MAX_SAVED_AGENDAS, NO_SESSION,
                                     PATH_ROLE, PREPARE_TEXT, TIME_ROLE, StartView, friendly_time, group_sessions)
 from contexthelper.ui.summary import SummaryView
 from contexthelper.ui.window import GLOBAL_ONLY_ON_WINDOWS, MainWindow, transcript_name
@@ -433,7 +433,6 @@ def test_flow_start_live_summary_and_back(tmp_path):
     assert window.stack.currentWidget() is view and view.tree.topLevelItemCount() == 1
     assert view.selected_session().id == "work-session" and view.meeting_name() == "Meeting 1"
     assert view.primary.text() == PREPARE_TEXT and not view.secondary.isHidden()
-    assert view.answers.value() == FULL
     view.audio.setCurrentIndex(view.audio.findData("files"))
     view.me_file.setText(str(me))
     view.them_file.setText(str(them))
@@ -473,20 +472,20 @@ def test_flow_start_live_summary_and_back(tmp_path):
     window.live.meeting.discard()
 
 
-def test_saved_choices_are_restored(tmp_path):
-    window = make_window(tmp_path)
+def test_saved_fast_choice_is_ignored_and_only_full_answers_are_available(tmp_path):
+    window = make_window(tmp_path, ui_state={"kind": "general", "fast": True})
     view = window.start_view
-    view.answers.set_value(FAST)
-    view.kind.set_value(GENERAL)
+    assert view.is_general() and not hasattr(view, "answers")
     view.primary.click()
-    assert window.meeting.fast and window.live.fast.isChecked()
-    assert window.settings.ui_state == {"kind": "general", "fast": True, "audio": "system",
+    assert pump(lambda: window.live is not None and window.meeting.listening)
+    assert not hasattr(window.live, "fast")
+    assert window.settings.ui_state == {"kind": "general", "audio": "system",
                                         "session": "work-session", "agendas": {}}
     saved = json.loads(window.settings.path.read_text(encoding="utf-8"))["ui_state"]
-    assert saved["kind"] == "general"
+    assert "fast" not in saved
     end(window)
     again = make_window(tmp_path, ui_state=saved)
-    assert again.start_view.kind.value() == GENERAL and again.start_view.answers.value() == FAST
+    assert again.start_view.kind.value() == GENERAL
     assert again.start_view.audio.currentData() == "system"
 
 
@@ -501,7 +500,7 @@ def test_general_meeting_needs_no_session_and_skips_the_brief(tmp_path):
     view.primary.click()
     live = window.live
     assert live.meeting.is_general and live.meeting.session_info is None and live.meeting.name == "Meeting 1"
-    assert live.meeting.role == "normal" and not live.meeting.fast
+    assert live.meeting.role == "normal"
     assert not live.preparing and not live.brief_action.isVisible() and live.meeting.listening
     assert live.mode_pill.text() == "Active"
     window.summary_meeting = None
@@ -751,12 +750,10 @@ def test_the_remembered_session_is_selected(tmp_path):
     view = StartView(config(tmp_path), FakeEngine(), now=lambda: NOW)
     view.restore({"kind": "work", "fast": True, "audio": "files", "session": "b1"})
     view.sessions_loaded(SESSIONS, None)
-    assert view.selected_session().id == "b1" and view.answers.value() == FAST
+    assert view.selected_session().id == "b1"
     assert view.audio.currentData() == "files" and not view.me_row.isHidden()
     view.restore({"kind": "bogus", "fast": 3, "mode": "review", "audio": None, "session": 5})
-    assert view.kind.value() == "work" and view.answers.value() == FAST
-    view.restore({"fast": False})
-    assert view.answers.value() == FULL
+    assert view.kind.value() == "work" and view.selected_session().id == "b1"
 
 
 def test_session_filter_expands_matching_projects_and_selects_a_match(tmp_path):
@@ -1480,8 +1477,7 @@ def test_my_work_uses_the_strong_model_and_a_general_meeting_the_normal_one(tmp_
     view.kind.set_value(GENERAL)
     assert view.role() == "normal" and view.model_line.text() == "Model: sonnet"
     assert view.role(general=False) == "review" and view.role(general=True) == "normal"
-    assert not hasattr(view, "mode") and view.answers.buttons[FAST].text() == "Fast"
-    assert "interview" in view.answers.buttons[FAST].toolTip()
+    assert not hasattr(view, "mode")
 
 
 def test_meetings_are_numbered_per_day_until_their_summary_names_them(tmp_path):
@@ -1814,40 +1810,6 @@ def test_update_waits_until_the_meeting_is_finished(tmp_path):
     window.begin(False)
     window.update_now()
     assert "Finish the meeting first" in window.start_view.update_banner.text.text() and updater.started == []
-    end(window)
-
-
-def test_the_fast_switch_in_the_call_changes_the_meeting_and_is_remembered(tmp_path):
-    window = make_window(tmp_path)
-    view = window.start_view
-    view.secondary.click()
-    live, meeting = window.live, window.meeting
-    assert not live.fast.isChecked() and not meeting.fast and "interview" in live.fast.toolTip()
-    live.fast.click()
-    assert meeting.fast and live.fast.isChecked() and view.answers.value() == FAST
-    assert window.settings.ui_state["fast"] is True
-    live.fast.click()
-    assert not meeting.fast and view.answers.value() == FULL and window.settings.ui_state["fast"] is False
-    live.set_controls(False)
-    assert not live.fast.isEnabled()
-    live.set_controls(True)
-    live.finishing = True
-    live.fast.click()
-    assert not live.fast.isChecked() and not meeting.fast
-    live.finishing = False
-    end(window)
-
-
-def test_start_over_keeps_the_fast_choice_made_during_the_call(tmp_path):
-    window = make_window(tmp_path)
-    window.start_view.secondary.click()
-    window.live.fast.click()
-    assert window.choices.fast
-    window.confirm_start_over = lambda: True
-    first = window.meeting
-    window.start_over()
-    assert pump(lambda: window.meeting is not None and window.meeting is not first)
-    assert window.meeting.fast and window.live.fast.isChecked()
     end(window)
 
 

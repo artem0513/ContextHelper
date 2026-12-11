@@ -513,29 +513,10 @@ def test_telling_words_in_the_middle_of_a_statement_are_not_a_question(text):
     assert not is_question(text)
 
 
-def test_fast_answers_go_to_questions_only_and_sooner():
-    t, clock = make()
-    t.fast = True
-    active(t, clock)
-    t.on_speech("them", True, 10.0)
-    t.on_speech("them", False, 12.0)
-    clock.t = 12.2
-    assert t.on_utterance(them("Can you explain this")) == []
-    assert t.on_tick(12.4) == []
-    assert t.on_tick(12.5) == [SendTurn("[them] Can you explain this", "question")]
-    t.turn_finished()
-    t.on_speech("them", True, 20.0)
-    clock.t = 30.0
-    t.on_utterance(them(LONG))
-    t.on_speech("them", False, 30.0)
-    assert t.on_tick(40.0) == [] and t.on_tick(100.0) == []
-    t.on_speech("me", True, 101.0)
-    clock.t = 105.0
-    t.on_utterance(me(LONG))
-    t.on_speech("me", False, 105.0)
-    assert t.on_tick(120.0) == []
-    t.fast = False
-    assert of(t.on_tick(121.0), SendTurn)[0].reason == "pause"
+@pytest.mark.parametrize(("name", "text"), [("小慧", "小慧，你怎么看？"), ("ليلى", "ليلى، ما رأيك؟")])
+def test_questions_addressed_to_the_owner_accept_local_question_marks(name, text):
+    triggers, _ = make(my_names=[name])
+    assert Alert(ASKED, name) in triggers.on_utterance(them(text))
 
 
 def test_in_a_group_call_a_pause_gets_a_turn_only_soon_after_the_owner_spoke_or_was_named():
@@ -573,12 +554,10 @@ def test_in_a_group_call_a_question_still_goes_to_the_assistant():
     assert t.on_tick(13.5) == [SendTurn("[them] What do we do with the failed invoices?", "question")]
 
 
-@pytest.mark.parametrize("group, fast", [(True, False), (False, True)])
-def test_talk_that_gets_no_turn_of_its_own_keeps_only_the_recent_part(group, fast):
+def test_group_talk_that_gets_no_turn_of_its_own_keeps_only_the_recent_part():
     clock = FakeClock(0.0)
     t = Triggers(Settings(topics=TOPICS, my_names=NAMES, active_context_s=150.0), clock,
-                 people=lambda: 3 if group else 1)
-    t.fast = fast
+                 people=lambda: 3)
     active(t, clock)
     for start in range(100, 400, 20):
         clock.t = float(start + 5)

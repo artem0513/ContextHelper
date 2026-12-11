@@ -16,6 +16,7 @@ from contexthelper.ui.agenda_view import AgendaPanel
 from contexthelper.ui.background import Background
 from contexthelper.ui.composer import Composer, image_files
 from contexthelper.ui.dialogs import ConfirmDialog
+from contexthelper.ui.hint_history import Hint, HintNavigation
 from contexthelper.ui.transcript_view import TranscriptPanel
 from contexthelper.ui.widgets import (LANGUAGE_CODES, Banner, Dot, ElidedLabel, IconLabel, LinesLabel, Stripe,
                                       TranslationBlock, bar, button, card, chip, icon_button, label, row, set_chip,
@@ -38,8 +39,6 @@ SILENCE_WARNING_S = 15
 SILENCE_TEXT = "Nobody has spoken for {quiet}. The meeting finishes in {left} s."
 KEEP_LISTENING = "Keep listening"
 AUTO_FINISHED = "The meeting finished by itself after {quiet} of silence."
-FAST_TIP = ("Fast answers, for quick questions like an interview: only questions get an answer, a short one, sent "
-            "sooner. Turn it off for full answers with comments and next steps.")
 NEXT_TIP = "What should I ask next? The assistant suggests the one question to ask now, to move the call forward"
 ACTION_LABELS = {"next_button": "What to ask next?", "hard": "Strong model", "not_me": "Not for me"}
 ACTION_SPACING = 8
@@ -226,6 +225,7 @@ class HeroCard(QFrame):
         self.footer.setLayout(row(self.why, self.source_box, spacing=12))
         self.footer.layout().setStretch(0, 1)
         self.footer.hide()
+        self.hint_navigation = HintNavigation()
         layout = QVBoxLayout(self)
         layout.setContentsMargins(*CARD_MARGINS)
         layout.setSpacing(10)
@@ -234,6 +234,7 @@ class HeroCard(QFrame):
         layout.addWidget(self.line)
         layout.addWidget(self.translation)
         layout.addWidget(self.footer)
+        layout.addWidget(self.hint_navigation, alignment=Qt.AlignmentFlag.AlignRight)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
 
@@ -267,7 +268,6 @@ class LiveView(QWidget):
     mini_clicked = Signal()
     action_clicked = Signal(str)
     target_changed = Signal(str)
-    fast_changed = Signal(bool)
 
     def __init__(self, meeting: Meeting, keys: dict[str, str] | None = None, parent=None):
         super().__init__(parent)
@@ -283,13 +283,9 @@ class LiveView(QWidget):
         self.busy = False
         self.busy_reason = ""
         self.stream = ""
-        self.say = ""
-        self.why = ""
-        self.source = ""
-        self.hint_id = None
-        self.say_translation = ""
-        self.say_language = meeting.translation_target
-        self.say_pending = False
+        self.hints: list[Hint] = []
+        self.hint_index: int | None = None
+        self.empty_hint = Hint(language=meeting.translation_target)
         self.preparing = False
         self.prepared = False
         self.finishing = False
@@ -346,11 +342,6 @@ class LiveView(QWidget):
         self.context.setToolTip(self.context_tip())
         self.timer = label("00:00", "body", "muted")
         self.timer.setToolTip("Time since the meeting started")
-        self.fast = button("Fast", "pill", "zap", FAST_TIP, height=theme.SMALL_HEIGHT, tone="muted")
-        self.fast.setCheckable(True)
-        self.fast.setChecked(self.meeting.fast)
-        self.fast.toggled.connect(self.fast_toggled)
-        self.show_fast()
         self.translate = button("Translate", "pill", "languages", height=theme.SMALL_HEIGHT, tone="muted")
         self.translate.setCheckable(True)
         self.translate.toggled.connect(self.translate_toggled)
@@ -387,7 +378,7 @@ class LiveView(QWidget):
         self.menu_button.clicked.connect(self.open_menu)
         top = bar("top")
         top.setLayout(row(self.dot, self.state_label, label("·", "body", "muted"), self.name,
-                          label("·", "body", "muted"), self.timer, self.context, None, self.fast,
+                          label("·", "body", "muted"), self.timer, self.context, None,
                           row(self.translate, self.language, spacing=2),
                           self.mode_pill, self.mini, self.menu_button, spacing=8, margins=(24, 10, 16, 10)))
 
@@ -403,6 +394,8 @@ class LiveView(QWidget):
         self.echo_banner = Banner()
         self.hero = HeroCard()
         self.hero.clicked.connect(self.acknowledge)
+        self.hero.hint_navigation.moved.connect(self.move_hint)
+        self.hero.hint_navigation.latest_clicked.connect(self.latest_hint)
 
         self.ask = KeyButton("What do I answer?", "tonal", "message-circle-question", self.keys.get("ask_now", ""),
                              self.tip("Ask the assistant for a line now", "ask_now"))
@@ -495,8 +488,7 @@ class LiveView(QWidget):
                                                                            self.composer.shot_button),
                               (self.composer.shot_button, self.composer.attach_button),
                               (self.composer.attach_button, self.composer.send_button),
-                              (self.composer.send_button, self.finish_button), (self.finish_button, self.fast),
-                              (self.fast, self.translate),
+                              (self.composer.send_button, self.finish_button), (self.finish_button, self.translate),
                               (self.translate, self.language), (self.language, self.mode_pill),
                               (self.mode_pill, self.mini),
                               (self.mini, self.menu_button)):
@@ -643,26 +635,18 @@ class LiveView(QWidget):
         return self.meeting.translation_enabled and (wanted if queued is None else bool(queued))
 
     def hint_translated(self, data: dict) -> None:
-        if data.get("id") != self.hint_id:
-            return
-        self.say_translation = data.get("text", "")
-        self.say_language = data.get("language") or self.say_language
-        self.say_pending = False
-        self.update_hero()
+        hint = next((hint for hint in reversed(self.hints) if hint.id == data.get("id")
+                     and hint.say == data.get("source", hint.say)), None)
+        if hint is not None:
+            hint.translation = data.get("text", "")
+            hint.language = data.get("language") or hint.language
+            hint.pending = False
+            if hint is self.current_hint:
+                self.update_hero()
 
-    def fast_toggled(self, on: bool) -> None:
-        if self.closed or self.finishing:
-            self.fast.blockSignals(True)
-            self.fast.setChecked(self.meeting.fast)
-            self.fast.blockSignals(False)
-            return
-        self.meeting.set_fast(on)
-        self.show_fast()
-        self.fast_changed.emit(on)
-        self.changed.emit()
-
-    def show_fast(self) -> None:
-        self.fast.setIcon(theme.icon("zap", "accent_text" if self.fast.isChecked() else "muted"))
+    def clear_hint_pending(self) -> None:
+        for hint in self.hints:
+            hint.pending = False
 
     def translate_toggled(self, on: bool) -> None:
         if self.closed or self.finishing:
@@ -672,7 +656,7 @@ class LiveView(QWidget):
             return
         if not on:
             self.transcript.clear_pending()
-            self.say_pending = False
+            self.clear_hint_pending()
         self.set_translation_shown(on)
         self.changed.emit()
 
@@ -684,7 +668,7 @@ class LiveView(QWidget):
             self.show_target()
             return
         self.transcript.clear_pending()
-        self.say_pending = False
+        self.clear_hint_pending()
         self.show_target()
         self.update_hero()
         self.target_changed.emit(code)
@@ -793,18 +777,66 @@ class LiveView(QWidget):
             self.hero.status.set_text("")
         self.update_hero()
 
+    @property
+    def current_hint(self) -> Hint:
+        if not self.hints:
+            return self.empty_hint
+        return self.hints[-1 if self.hint_index is None else self.hint_index]
+
+    @property
+    def browsing_hint(self) -> bool:
+        return self.hint_index is not None
+
+    @property
+    def say(self) -> str:
+        return self.current_hint.say
+
+    @property
+    def source(self) -> str:
+        return self.current_hint.source
+
+    @property
+    def hint_id(self) -> int | None:
+        return self.current_hint.id
+
+    @property
+    def say_pending(self) -> bool:
+        return self.current_hint.pending
+
+    def newest_hint_position(self) -> int:
+        return len(self.hints) - 1 + bool(self.busy and self.streamed())
+
+    def move_hint(self, steps: int) -> None:
+        if self.locked or self.closed or self.finishing or not self.hints:
+            return
+        newest = self.newest_hint_position()
+        current = newest if self.hint_index is None else self.hint_index
+        position = min(newest, max(0, current + steps))
+        self.hint_index = position if position < newest else None
+        self.update_hero()
+        self.changed.emit()
+
+    def latest_hint(self) -> None:
+        if self.locked or self.closed or self.finishing:
+            return
+        self.hint_index = None
+        self.update_hero()
+        self.changed.emit()
+
+    def update_hint_navigation(self, navigation: HintNavigation) -> None:
+        newest = self.newest_hint_position()
+        current = newest if self.hint_index is None else self.hint_index
+        navigation.show_position(len(self.hints), current, newest, self.browsing_hint,
+                                 not (self.locked or self.closed or self.finishing))
+
     def show_hint(self, data: dict) -> None:
-        if not (data.get("say") or "").strip() and data.get("reason") not in ASKED_FOR:
+        say = (data.get("say") or "").strip()
+        if not say and data.get("reason") not in ASKED_FOR:
             self.end_turn()  # nothing for the owner on a turn they did not ask for: the screen stays as it was
             return
-        self.say = (data.get("say") or "").strip()
-        self.why = (data.get("why") or "").strip()
-        self.source = data.get("source") or ""
-        self.hint_id = data.get("id")
-        self.say_translation = ""
-        self.say_language = self.meeting.translation_target
-        self.say_pending = self.translating(data, bool(self.say) and mostly_latin(self.say, SAY_WORDS))
-        self.hero.reason.setVisible(data.get("reason") == "hard")
+        self.hints.append(Hint(data.get("id"), say, (data.get("why") or "").strip(), data.get("source") or "",
+                               data.get("reason") or "", language=self.meeting.translation_target,
+                               pending=self.translating(data, bool(say) and mostly_latin(say, SAY_WORDS))))
         self.end_turn()
         if self.state != NORMAL:
             self.hint_after_alert = True
@@ -822,45 +854,45 @@ class LiveView(QWidget):
 
     def update_hero(self) -> None:
         hero = self.hero
-        preview = self.streamed() if self.busy else ""
+        hint = self.current_hint
+        waiting = self.busy and not self.browsing_hint
+        preview = self.streamed() if waiting else ""
         hero.stripe.set_running(self.busy)
         if preview:
             hero.line.set_text(preview, "hero", "muted")
-        elif self.say:
-            hero.line.set_text(self.say, "hero", "muted" if self.busy else "text")
-        elif self.hint_id is not None:
+        elif hint.say:
+            hero.line.set_text(hint.say, "hero", "muted" if waiting else "text")
+        elif hint.id is not None:
             hero.line.set_text(NOTHING, "subtitle", "muted")
         else:
             hero.line.set_text(self.idle_text(), "subtitle", "muted")
-        set_tone(hero.say, "accent" if self.say and not self.busy else "muted")
-        hero.why.set_text(self.why)
-        hero.set_source(self.source if self.say or self.why else "")
-        hero.footer.setVisible(bool(self.why) or hero.source_box.isVisible())
-        shown = self.translate.isChecked() and bool(self.say) and not preview
-        hero.translation.set_language(self.say_language)
-        if shown and self.say_translation:
-            hero.translation.set_text(self.say_translation)
-        elif shown and self.say_pending:
+        set_tone(hero.say, "accent" if hint.say and not waiting else "muted")
+        hero.reason.setVisible(hint.reason == "hard")
+        hero.why.set_text(hint.why)
+        hero.set_source(hint.source if hint.say or hint.why else "")
+        hero.footer.setVisible(bool(hint.why) or hero.source_box.isVisible())
+        shown = self.translate.isChecked() and bool(hint.say) and not preview
+        hero.translation.set_language(hint.language)
+        if shown and hint.pending and not hint.translation:
             hero.translation.set_pending()
         else:
-            hero.translation.set_text(self.say_translation)
-        hero.translation.setVisible(shown and bool(self.say_translation or self.say_pending))
+            hero.translation.set_text(hint.translation)
+        hero.translation.setVisible(shown and bool(hint.translation or hint.pending))
+        self.update_hint_navigation(hero.hint_navigation)
         hero.fit()
 
     def line(self) -> str:
-        if self.busy or not self.say:
-            return self.streamed() or ""
-        return self.say
+        return self.streamed() if self.busy and not self.browsing_hint else self.say
 
     def ask_line(self) -> str:
-        return "" if self.busy or self.say else self.agenda.line_text()
+        return "" if self.busy or self.say or self.browsing_hint else self.agenda.line_text()
 
     def show_error(self, message: str) -> None:
         kind, text = human_error(message)
         self.error_kind = kind
         if kind == TRANSLATION_ERROR:
             self.transcript.clear_pending()
-            self.say_pending = False
+            self.clear_hint_pending()
             self.update_hero()
         action = {AGENT_ERROR: "Ask again", PREPARE_ERROR: "Try again"}.get(kind, "")
         self.notice.show_message("danger", text, action)
@@ -972,9 +1004,10 @@ class LiveView(QWidget):
     def set_controls(self, enabled: bool) -> None:
         self.locked = not enabled
         for widget in (self.ask, self.next_button, self.hard, self.not_me, self.finish_button, self.mode_pill,
-                       self.fast, self.translate, self.language, self.suggest_button):
+                       self.translate, self.language, self.suggest_button):
             widget.setEnabled(enabled)
         self.agenda.set_enabled(enabled)
+        self.update_hint_navigation(self.hero.hint_navigation)
         self.start_over_action.setEnabled(enabled)
         self.show_suggest()
         self.composer.set_enabled(enabled)

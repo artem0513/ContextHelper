@@ -123,7 +123,7 @@ class Meeting:
                  source: AudioSource, session: SessionInfo | None, name: str, role: str = "normal",
                  language: str = "auto", color: str | None = None, clock: Callable[[], float] = time.monotonic,
                  segmenter_factory: Callable[[], Segmenter] | None = None, agenda: list[str] | tuple = (),
-                 fast: bool = False, agenda_details: dict[str, tuple[str, list[str]]] | None = None):
+                 agenda_details: dict[str, tuple[str, list[str]]] | None = None):
         self.settings = settings
         self.bus = bus
         self.engine = engine
@@ -149,11 +149,9 @@ class Meeting:
                                      f"{name} ({started:%Y-%m-%d %H:%M})", self.voices.label)
         self.triggers = Triggers(settings, self.now, format_block=self.transcript.block, stay_active=self.is_general,
                                  people=self.voices.people)
-        self.fast = fast
-        self.triggers.fast = fast
         live = settings.live_text and hasattr(recognizer, "live_captions")
         self.listener = Listener(recognizer, self.on_utterance, self.on_speech, self.on_error, segmenter_factory,
-                                 self.now, self.language, settings.my_names,
+                                 self.now, self.language, settings.address_names(),
                                  live_factory=recognizer.live_captions if live else None,
                                  on_preview=self.on_preview if live else None, on_preview_end=self.on_preview_end,
                                  on_live_error=self.status,
@@ -178,6 +176,7 @@ class Meeting:
         self.end_lock = threading.Lock()
         self.agent: AgentSession | None = None
         self.rules_sent = False
+        self.rules_names: list[str] = []
         self.resume_id: str | None = None  # the meeting's own fork, to continue after its process ended
         self.timing = ""  # how long the last turn took, for hints.md
         self.glossary: dict[str, list[str]] = {key: [] for key in prompts.GLOSSARY_KEYS}
@@ -259,12 +258,14 @@ class Meeting:
             self.prepare_agenda()
             return not self.discarded
         self.status("preparing the brief")
+        names = self.settings.address_names()
         reply = self.converse(prompts.prepare(self.name, self.language, self.decision_log(), self.is_copy,
-                                              self.settings.my_names), "prepare",
+                                              names), "prepare",
                               stream=False, rules=False)
         if reply is None:
             return False
         self.rules_sent = True
+        self.rules_names = names
         self.glossary = prompts.parse_glossary(reply)
         brief = prompts.without_glossary(reply)
         with self.file_lock:
@@ -309,6 +310,11 @@ class Meeting:
         self.listener.warm_up()
         self.status("listening")
 
+    def refresh_names(self) -> None:
+        if not self.finished:
+            self.listener.set_keywords(self.keywords())
+            self.post(("names", self.settings.address_names()))
+
     def stop(self) -> None:
         if not self.listening:
             return
@@ -337,14 +343,6 @@ class Meeting:
 
     def toggle_active(self) -> None:
         self.post(("toggle",))
-
-    def set_fast(self, on: bool) -> None:
-        """Fast answers: short answers to questions only, sent sooner after the question."""
-        if self.finished or on == self.fast:
-            return
-        self.fast = on
-        self.post(("fast", on))
-        self.status("fast answers on" if on else "fast answers off")
 
     def send_note(self, text: str, images: list[bytes] | tuple = ()) -> bool:
         text = text.strip()
@@ -756,12 +754,12 @@ class Meeting:
             self.apply(self.triggers.on_note())
         elif kind == "toggle":
             self.apply(self.triggers.on_toggle_active())
-        elif kind == "fast":
-            self.triggers.fast = item[1]
         elif kind == "turn_done":
             self.apply(self.triggers.turn_finished())
         elif kind == "topics":
             self.triggers.set_topics(item[1])
+        elif kind == "names":
+            self.triggers.set_names(item[1])
         elif kind == "agenda":
             self.agenda_action(item[1], item[2])
         elif kind == "checked":
@@ -920,7 +918,7 @@ class Meeting:
             self.status(f"skipped by the filter ({reason})")
             return
         self.last_turn_text = text
-        reply = self.converse(prompts.turn(text, reason, self.agenda_note(), self.fast, self.voices.people()), reason)
+        reply = self.converse(prompts.turn(text, reason, self.agenda_note(), group=self.voices.people()), reason)
         if reply is not None:
             self.publish_hint(reply, reason)
 
@@ -931,8 +929,8 @@ class Meeting:
         earlier = passive if inline else self.summarize(passive)
         self.last_turn_text = block
         reason = request if request in prompts.REQUESTS else "activated"
-        reply = self.converse(prompts.activated(block, earlier, self.agenda_note(), request, self.fast,
-                                                self.voices.people(), earlier_is_transcript=inline), reason)
+        reply = self.converse(prompts.activated(block, earlier, self.agenda_note(), request, group=self.voices.people(),
+                                                earlier_is_transcript=inline), reason)
         if reply is not None:
             self.publish_hint(reply, reason)
 
@@ -971,7 +969,8 @@ class Meeting:
 
     def relevant(self, text: str) -> bool:
         try:
-            answer = self.engine.oneshot(prompts.filter_check(text, self.settings.my_names, self.topics()), "filter")
+            answer = self.engine.oneshot(prompts.filter_check(text, self.settings.address_names(), self.topics()),
+                                         "filter")
         except Exception as error:
             self.publish("error", message=f"filter: {error}")
             return True
@@ -987,9 +986,11 @@ class Meeting:
                 return None
             if agent is None:
                 return None
-            with_rules = rules and (not self.rules_sent or (role is not None and self.is_general))
+            names = self.settings.address_names()
+            with_rules = rules and (not self.rules_sent or names != self.rules_names
+                                    or (role is not None and self.is_general))
             if with_rules:
-                text = self.meeting_rules() + "\n\n" + text
+                text = self.meeting_rules(names) + "\n\n" + text
             self.publish("turn_started", chars=len(text), reason=reason)
             reply = None
             lost = False
@@ -1026,6 +1027,7 @@ class Meeting:
                              "forks it again"))
             if reply is not None and with_rules and not role and agent is self.agent:
                 self.rules_sent = True
+                self.rules_names = names
             return reply
 
     def ensure_agent(self) -> AgentSession | None:
@@ -1053,10 +1055,12 @@ class Meeting:
             self.drop_agent(agent)
         return agent if kept else None
 
-    def meeting_rules(self) -> str:
+    def meeting_rules(self, names: list[str] | None = None) -> str:
+        if names is None:
+            names = self.settings.address_names()
         if self.is_general:
-            return prompts.general_rules(self.language, self.settings.my_names)
-        return prompts.rules(self.language, self.decision_log(), self.is_copy, self.settings.my_names)
+            return prompts.general_rules(self.language, names)
+        return prompts.rules(self.language, self.decision_log(), self.is_copy, names)
 
     def drop_agent(self, agent: AgentSession | None) -> None:
         if agent is None:
@@ -1154,5 +1158,5 @@ class Meeting:
         return list(dict.fromkeys(self.settings.topics + self.glossary["tickets"] + self.glossary["terms"]))
 
     def keywords(self) -> list[str]:
-        return (self.settings.my_names + self.glossary["names"] + self.glossary["tickets"]
+        return (self.settings.address_names() + self.glossary["names"] + self.glossary["tickets"]
                 + self.glossary["terms"])

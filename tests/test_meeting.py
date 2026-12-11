@@ -1349,36 +1349,7 @@ def test_the_rules_carry_my_names_and_a_group_call_is_named_in_the_turn(tmp_path
     sent = engine.sessions[0].sent[0]
     assert "The others call the owner Artem, Артем, Артём or Тёма." in sent
     assert "This is a group call: 3 people on the other side so far." in sent
-    assert prompts.FAST_ANSWER not in sent
     meeting.finish()
-
-
-def test_fast_answers_can_be_switched_on_and_off_during_the_call(tmp_path):
-    meeting, engine, events, clock = build(tmp_path, general=True)
-    meeting.start()
-    meeting.set_fast(True)
-    assert meeting.fast and wait_for(lambda: meeting.triggers.fast)
-    assert {"text": "fast answers on"} in events.of("status")
-    say(meeting, clock, "them", "Can you explain the retry?")
-    assert wait_for(lambda: events.of("hint"))
-    assert prompts.FAST_ANSWER in engine.sessions[0].sent[-1]
-    say(meeting, clock, "them", LONG, after=5)
-    time.sleep(TICKS)
-    assert len(events.of("hint")) == 1
-    meeting.set_fast(False)
-    assert wait_for(lambda: not meeting.triggers.fast)
-    assert wait_for(lambda: len(events.of("hint")) == 2)
-    assert prompts.FAST_ANSWER not in engine.sessions[0].sent[-1]
-    meeting.finish()
-    meeting.set_fast(True)
-    assert not meeting.fast
-
-
-def test_a_meeting_can_start_with_fast_answers(tmp_path):
-    meeting = Meeting(settings(tmp_path), EventBus(), FakeEngine(), ScriptedRecognizer(), NullSource(), None, "Quick",
-                      "normal", "en", clock=FakeClock(), fast=True)
-    assert meeting.fast and meeting.triggers.fast
-    meeting.discard()
 
 
 def test_after_a_dead_fork_the_summary_is_written_on_a_fresh_fork(tmp_path):

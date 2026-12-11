@@ -98,9 +98,10 @@ Before the main window opens, a setup window asks for three things.
    and version. It also asks `claude auth status` whether you are signed in with a Claude subscription. This
    does not start a model. If `claude` is missing, the window links to the Claude Code install guide. Install
    it, sign in by running `claude` once in a terminal, then press **Check again**.
-3. **Your names.** The names people call you on calls, separated by commas. Add every spelling and short
-   form you hear, for example `Alex, Алекс, Саша`. The red "You are being asked" alert uses them. Names
-   that are already in `settings.json` are filled in.
+3. **Your name.** Enter it once in the spelling you use, for example `Artem` or `Артем`. ContextHelper uses
+   familiar spellings and nicknames for the red "You are being asked" alert. For names it does not recognize,
+   it can ask an assistant for variants in the background using the entered name alone. It saves the result
+   on this computer and keeps any names you entered in an earlier version.
 
 **Finish** saves the key to `secrets.env` and keeps the other lines of that file. On macOS the file is then
 readable only by you. The assistant goes to `settings.json` as `engine`, and the names as `my_names`. The

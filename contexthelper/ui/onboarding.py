@@ -16,7 +16,7 @@ from contexthelper.ui.widgets import Banner, button, label, set_tone
 from contexthelper.ui.window import APP_NAME
 
 KEYS_URL = "https://platform.openai.com/api-keys"
-NAMES_EXAMPLE = "e.g. Alex, Алекс, Саша"
+NAMES_EXAMPLE = "e.g. Artem or Артем"
 CHECKING = "Checking…"
 LATER = "coming later"
 WIZARD_SIZE = (640, 520)
@@ -210,15 +210,16 @@ class AgentPage(QWizardPage):
 class NamesPage(QWizardPage):
     def __init__(self, names: list[str]):
         super().__init__()
-        intro = plain_label("The names people call you on calls, separated by commas. Add every spelling and short "
-                            "form, in each language of your calls.")
-        self.field = QLineEdit(", ".join(names))
+        self.saved_names = list(names)
+        intro = plain_label("Enter your given name once, in any language. ContextHelper adds common spellings "
+                            "and nicknames so it can tell when people address you.")
+        self.field = QLineEdit(names[0] if names else "")
         self.field.setFixedHeight(theme.BUTTON_HEIGHT)
         self.field.setPlaceholderText(NAMES_EXAMPLE)
         why = plain_label("When someone says one of these names and asks a question, the line card turns red and a "
                           "banner says \"You are being asked\".", "muted")
         layout = QVBoxLayout(self)
-        page_header(layout, "Your names", 3)
+        page_header(layout, "Your name", 3)
         layout.addWidget(intro)
         layout.addSpacing(GAP)
         layout.addWidget(self.field)
@@ -226,7 +227,8 @@ class NamesPage(QWizardPage):
         layout.addStretch(1)
 
     def names(self) -> list[str]:
-        return parse_names(self.field.text())
+        entered = parse_names(self.field.text())
+        return self.saved_names if entered == self.saved_names[:1] else entered
 
 
 class OnboardingWizard(QWizard):

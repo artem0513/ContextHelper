@@ -23,9 +23,6 @@ DRIVE = """- Help the owner drive the call, not only answer questions. When some
 - In a group call (a message says so, or you see more than one other voice or name), the owner is one of several listeners: reply "SAY: -" unless the owner is called by name, someone answers or questions what the owner just said, or the owner asked you for an answer. Stay quiet when the others talk among themselves, when a question goes to someone else or to the room and another person takes it, during a talk or a presentation, and at a presenter's check such as "Does that make sense?" or "Any questions?".
 - Nothing needs saying when the others only confirm, agree, thank or promise to do something: reply "SAY: -".
 - Reply "SAY: -" with WHY and SOURCE as usual only when the owner should stay quiet right now: someone else is in the middle of a thought, the question was for someone else, or the owner has just asked something and waits for the answer."""
-FAST_ANSWER = ('Fast mode: SAY is only the direct answer to the question just put to the owner, at most 12 words, the key '
-               'words first, no preamble; WHY at most 8 words. Answer from what you already know; use a tool only if '
-               'you cannot answer without it. If nobody asked the owner anything, reply "SAY: -".')
 GROUP_NOTE = "This is a group call: {count} people on the other side so far."
 GLOSSARY_KEYS = ("names", "tickets", "terms")
 GENERAL_SOURCE = "general"
@@ -155,19 +152,15 @@ def with_agenda(text: str, agenda: str) -> str:
     return f"{agenda}\n\n{text}" if agenda else text
 
 
-def answer_line(fast: bool = False) -> str:
-    return f"{ANSWER} {FAST_ANSWER}" if fast else ANSWER
-
-
 def group_line(group: int) -> str:
     return GROUP_NOTE.format(count=group) + "\n" if group >= GROUP_CALL else ""
 
 
-def turn(transcript_block: str, reason: str, agenda: str = "", fast: bool = False, group: int = 0) -> str:
+def turn(transcript_block: str, reason: str, agenda: str = "", group: int = 0) -> str:
     why = REASONS.get(reason, reason)
     body = transcript_block.strip() or "(no new speech)"
     return (f"{group_line(group)}New transcript since the last message ({why}):\n{body}\n\n"
-            f"{with_agenda(answer_line(fast), agenda)}")
+            f"{with_agenda(ANSWER, agenda)}")
 
 
 def earlier_context(text: str, verbatim: bool) -> str:
@@ -176,13 +169,13 @@ def earlier_context(text: str, verbatim: bool) -> str:
     return f"{title}:\n{text.strip() or '(nothing earlier)'}"
 
 
-def activated(context_block: str, passive_summary: str, agenda: str = "", request: str = "", fast: bool = False,
-              group: int = 0, *, earlier_is_transcript: bool = False) -> str:
+def activated(context_block: str, passive_summary: str, agenda: str = "", request: str = "", group: int = 0,
+              *, earlier_is_transcript: bool = False) -> str:
     if request in REQUESTS:
-        answer = f"The owner asked for this answer: {REASONS[request]}. {answer_line(fast)}"
+        answer = f"The owner asked for this answer: {REASONS[request]}. {ANSWER}"
     else:
         answer = ('Answer in the language of the conversation, in the SAY/WHY/SOURCE format ("SAY: -" if the owner '
-                  'does not need to say anything yet).' + (f" {FAST_ANSWER}" if fast else ""))
+                  'does not need to say anything yet).')
     return f"""You are now following the call live: the owner's name or topic came up, the owner started talking, or the owner switched you on.
 {group_line(group)}
 {earlier_context(passive_summary, earlier_is_transcript)}

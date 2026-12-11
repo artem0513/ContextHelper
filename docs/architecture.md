@@ -364,15 +364,8 @@ lists, no decorative dashes, no stacked hedges, no jargon the others did not use
   still go to the assistant. Every hint turn then starts with "This is a group call: N people on the other side so
   far.", and the meeting rules (which name the owner by `my_names`) tell the assistant to reply "SAY: -" in a group
   call unless the owner is called by name, someone answers or questions what the owner just said, or the owner
-  asked for an answer. Talk that gets no turn of its own (in a group call while the owner is not involved, and with
-  fast answers) builds up for the next turn, but only its last `active_context_s` seconds are kept, so a long talk
-  never becomes one huge turn.
-- **Fast answers** (`Meeting.set_fast`, the Fast pill and the start screen's Answers): only questions and the
-  owner's own requests start a turn (no pause, long-talk or "my pause" turns), the question pause is at most 0.5 s
-  (`FAST_QUESTION_PAUSE_S`), and the turn asks for SAY as the direct answer in at most 12 words, from what the
-  assistant already knows. The model and its thinking stay the same: the CLI did not turn thinking off for these
-  models (`--effort low`, `alwaysThinkingEnabled: false`, `MAX_THINKING_TOKENS=0` and a `set_max_thinking_tokens`
-  control request all still thought on a hard question, 2026-12-10).
+  asked for an answer. Talk that gets no turn of its own in a group call builds up for the next turn. The
+  buffer keeps its last `active_context_s` seconds.
 - Each turn carries all text built up since the previous one. While a turn runs, text keeps building up.
 - Every transcript block sent to the assistant (hint turns, the activation context, the hard question, the agenda
   check, the summary) lists its lines in time order by their start, like `transcript_text()` and the live window's

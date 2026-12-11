@@ -15,6 +15,7 @@ from contexthelper.config import Settings
 from contexthelper.engine.base import AgentEngine, SessionInfo
 from contexthelper.events import Event, EventBus
 from contexthelper.meeting import BAD_FILENAME, Meeting
+from contexthelper.names import generate_variants, name_key
 from contexthelper.prompts import TRANSLATION_LANGUAGES
 from contexthelper.stt.base import Recognizer
 from contexthelper.triggers import ASKED
@@ -27,7 +28,7 @@ from contexthelper.ui.icon import app_icon
 from contexthelper.ui.live import HOTKEY_ACTIONS, NORMAL, SOURCE_LABELS, LiveView, limit_text
 from contexthelper.ui.agenda_view import ASK
 from contexthelper.ui.mini import MiniPrompter
-from contexthelper.ui.start import FAST, FULL, NO_SESSION, StartView
+from contexthelper.ui.start import NO_SESSION, StartView
 from contexthelper.ui.summary import SummaryView
 from contexthelper.version import VERSION
 
@@ -76,7 +77,6 @@ class Choices:
     wav: tuple[Path | None, Path | None] | None
     prepare: bool
     agenda: list[str] = field(default_factory=list)
-    fast: bool = False
     agenda_details: dict[str, tuple[str, list[str]]] = field(default_factory=dict)
 
 
@@ -124,6 +124,7 @@ class MainWindow(QMainWindow):
         self.settings = settings
         self.bus = bus
         self.open_settings = open_settings
+        self.name_requests: set[str] = set()
         self.recognizer: Recognizer | None = None
         self.problem = ""
         self.live: LiveView | None = None
@@ -164,6 +165,10 @@ class MainWindow(QMainWindow):
 
         self.mini = MiniPrompter()
         self.mini.open_main.connect(self.answer_alert)
+        self.mini.hint_navigation.moved.connect(
+            lambda steps: self.live is not None and self.live.move_hint(steps))
+        self.mini.hint_navigation.latest_clicked.connect(
+            lambda: self.live is not None and self.live.latest_hint())
         self.mini.moved.connect(lambda point: self.remember(mini=[point.x(), point.y()]))
         self.mini.closed.connect(lambda: self.live is not None and self.live.mini.setChecked(False))
 
@@ -200,6 +205,8 @@ class MainWindow(QMainWindow):
         self.update_timer.timeout.connect(self.check_for_update)
         self.update_timer.start()
         self.check_for_update(automatic=True)
+        if self.open_settings is not None:
+            self.expand_name()
         self.start_view.tree.setFocus()
 
     def check_for_update(self, automatic: bool = False) -> None:
@@ -353,6 +360,34 @@ class MainWindow(QMainWindow):
         result = self.open_settings(self)
         if result is not None:
             self.set_recognizer(*result)
+            if self.meeting is not None:
+                self.meeting.refresh_names()
+            self.expand_name()
+
+    def expand_name(self) -> None:
+        name = self.settings.name_to_expand()
+        key = name_key(name)
+        if not name or key in self.name_requests:
+            return
+        self.name_requests.add(key)
+        # A small standalone request only needs the entered name. Prefer Codex if both CLIs are available.
+        selected = self.engine
+        engine = self.start_view.engines.get("codex") or selected
+        Background(self, lambda: generate_variants(engine, name, fallback=selected),
+                   lambda variants, error: self.names_ready(key, variants, error))
+
+    def names_ready(self, key: str, variants: list[str] | None, error: Exception | None) -> None:
+        self.name_requests.discard(key)
+        if error is not None or variants is None:
+            return
+        current = name_key(self.settings.name_to_expand()) == key
+        self.settings.name_variants[key] = variants
+        try:
+            self.settings.save_fields("name_variants")
+        except (OSError, ValueError):
+            log.warning("could not save name variants")
+        if current and self.meeting is not None:
+            self.meeting.refresh_names()
 
     def register_hotkeys(self) -> None:
         working, problems = [], []
@@ -444,7 +479,7 @@ class MainWindow(QMainWindow):
             return None
         agenda = view.agenda()
         return Choices(general, session, view.meeting_name(), view.role(general), view.wav_files(),
-                       (prepare and not general) or (general and bool(agenda)), agenda, view.fast(),
+                       (prepare and not general) or (general and bool(agenda)), agenda,
                        view.agenda_details() if general == view.is_general() else {})
 
     def make_source(self, wav) -> AudioSource:
@@ -462,13 +497,7 @@ class MainWindow(QMainWindow):
         source = self.make_source(choices.wav)
         return Meeting(self.settings, self.bus, self.engine, self.recognizer, source, choices.session,
                        choices.name, choices.role, self.settings.language, agenda=choices.agenda,
-                       fast=choices.fast, agenda_details=choices.agenda_details)
-
-    def fast_changed(self, on: bool) -> None:
-        if self.choices is not None:
-            self.choices = replace(self.choices, fast=on)
-        self.start_view.answers.set_value(FAST if on else FULL)
-        self.remember(fast=on)
+                       agenda_details=choices.agenda_details)
 
     def translation_target(self) -> str:
         saved = self.settings.ui_state.get("translate_to")
@@ -523,7 +552,6 @@ class MainWindow(QMainWindow):
         live.action_clicked.connect(self.live_action)
         live.translate.toggled.connect(lambda on: self.remember(translate=on))
         live.target_changed.connect(lambda code: self.remember(translate_to=code))
-        live.fast_changed.connect(self.fast_changed)
         live.on_top_action.setChecked(bool(self.windowFlags() & Qt.WindowType.WindowStaysOnTopHint))
         self.live = live
         self.stack.addWidget(live)
@@ -696,7 +724,8 @@ class MainWindow(QMainWindow):
             line = live.line()
             source = SOURCE_LABELS.get(live.source, "") if live.say else ""
             self.mini.show_line(line or live.hero.line.text, source, state, live.meeting.listening,
-                                not line or live.busy)
+                                not line or (live.busy and not live.browsing_hint))
+        live.update_hint_navigation(self.mini.hint_navigation)
         live.mini.setChecked(self.mini.isVisible())
 
     def set_on_top(self, on: bool) -> None:
@@ -704,6 +733,7 @@ class MainWindow(QMainWindow):
         self.show()
 
     def remember(self, **values) -> None:
+        self.settings.ui_state.pop("fast", None)
         self.settings.ui_state.update(values)
         try:
             self.settings.save_fields("ui_state")

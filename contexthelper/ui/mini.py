@@ -4,6 +4,7 @@ from PySide6.QtWidgets import QApplication, QVBoxLayout, QWidget
 
 from contexthelper.triggers import ASKED, ATTENTION
 from contexthelper.ui import theme
+from contexthelper.ui.hint_history import HintNavigation
 from contexthelper.ui.widgets import Dot, LinesLabel, chip, icon_button, label, row
 
 MINI_SIZE = QSize(440, 130)
@@ -36,6 +37,7 @@ class MiniPrompter(QWidget):
         self.say = label(SAY, "label", "accent")
         self.source = chip("", "neutral")
         self.source.hide()
+        self.hint_navigation = HintNavigation(compact=True)
         self.close_button = icon_button("x", "Close the mini prompter (Esc)", 24, "muted")
         self.close_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.close_button.clicked.connect(lambda checked=False: self.close())
@@ -44,7 +46,8 @@ class MiniPrompter(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(18, 10, 10, 14)
         layout.setSpacing(6)
-        layout.addLayout(row(self.dot, self.say, None, self.source, self.close_button, spacing=8))
+        layout.addLayout(row(self.dot, self.say, None, self.source, self.hint_navigation, self.close_button,
+                             spacing=8))
         layout.addWidget(self.line, 1)
         self.line.setContentsMargins(0, 0, 8, 0)
         self.escape = QShortcut(QKeySequence(Qt.Key.Key_Escape), self)

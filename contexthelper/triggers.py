@@ -13,7 +13,6 @@ ME_TALK_WORDS = 3
 MIN_TERM_CHARS = 3
 IMMEDIATE_ACTIVATION = ("hotkey", "next", "toggle")
 OWNER_RECENT_S = 60.0  # in a group call a pause gets an answer only this soon after the owner spoke or was named
-FAST_QUESTION_PAUSE_S = 0.5  # fast answers: how long they must be quiet after a question
 # A question whose text came this long after it was said (recognition was slow) gets no answer of its own: the talk
 # has moved on. It still raises "you are being asked" and goes with the next turn as context.
 STALE_QUESTION_S = 15.0
@@ -42,7 +41,7 @@ QUESTION_WORDS = (
     r"|почему|зачем|как(?!\s+(?:раз|бы|будто|и|всегда|обычно|правило|минимум)(?!\w))|что\s+если|а\s+если|разве"
     r"|неужели|чому|навіщо|як(?!\s+(?:і|завжди|правило)(?!\w))|що\s+якщо|а\s+якщо|чи|хіба"
     r"|расскажи(?:те)?|объясни(?:те)?|опиши(?:те)?|поясни(?:те)?|розкажи(?:ть)?|розкажіть|поясніть|опишіть")
-QUESTION = re.compile(rf"\?|(?<!\w)ли(?!\w)|(?:^|[.!?,;:—–])\s*{FILLERS}(?:{QUESTION_WORDS})(?![\w-])", re.I)
+QUESTION = re.compile(rf"[?？؟]|(?<!\w)ли(?!\w)|(?:^|[.!?,;:—–])\s*{FILLERS}(?:{QUESTION_WORDS})(?![\w-])", re.I)
 NOT_QUESTION = re.compile(r"(?<!\w)так\s+как(?!\w)", re.I)
 # Someone addressed by name: a capitalized word with a comma at the start of a sentence ("Surya, could you ...") or
 # after a comma at the end of the line ("... how about you, Artem?").
@@ -172,11 +171,10 @@ class Triggers:
         self.settings = settings
         self.clock = clock
         self.people = people
-        self.fast = False
         self.last_me: float | None = None
         self.last_named: float | None = None
         self.format_block = format_block or plain_block
-        self.names = compile_names(settings.my_names)
+        self.names = compile_names(settings.address_names())
         self.topics: list[tuple[str, re.Pattern]] = []
         self.set_topics(settings.topics if topics is None else topics)
         self.stay_active = stay_active
@@ -198,6 +196,12 @@ class Triggers:
         self.topic_seen: tuple[str, float, int] | None = None
         self.alerted: dict[str, float] = {}
 
+    def set_names(self, names: list[str]) -> None:
+        self.names = compile_names(names)
+        if self.name_seen is not None and not any(
+                name.casefold() == self.name_seen[0].casefold() for name, _ in self.names):
+            self.name_seen = None
+
     def set_topics(self, topics: list[str]) -> None:
         self.topics = compile_topics(topics)
 
@@ -215,7 +219,7 @@ class Triggers:
         if self.mode == ACTIVE:
             self.pending.append(utterance)
             self.question = self.question or (speaker != ME and question and fresh)
-            if self.fast or (self.people() >= GROUP_CALL and not self.involved(now)):
+            if self.people() >= GROUP_CALL and not self.involved(now):
                 # Talk that gets no turn of its own builds up; only the recent part goes with the next turn.
                 since = now - self.settings.active_context_s
                 self.pending = [line for line in self.pending if line.end >= since]
@@ -345,10 +349,6 @@ class Triggers:
         start = self.run_start if self.last_sent is None else max(self.run_start, self.last_sent)
         return bool(in_run) and now - start >= self.settings.monologue_s
 
-    def question_pause(self) -> float:
-        pause = self.settings.question_pause_s
-        return min(pause, FAST_QUESTION_PAUSE_S) if self.fast else pause
-
     def involved(self, now: float) -> bool:
         """In a group call: the owner spoke, or was named or their topic came up, not long ago."""
         return any(at is not None and now - at <= OWNER_RECENT_S for at in (self.last_me, self.last_named))
@@ -360,16 +360,14 @@ class Triggers:
             return self.ask
         words = sum(word_count(u.text) for u in self.pending if u.speaker != ME)
         if words:
-            if self.question and self.them_quiet(now, self.question_pause()):
+            if self.question and self.them_quiet(now, self.settings.question_pause_s):
                 return "question"
-            if self.fast or (self.people() >= GROUP_CALL and not self.involved(now)):
-                return None  # fast answers go to questions only; in a group a pause is for those who spoke
+            if self.people() >= GROUP_CALL and not self.involved(now):
+                return None  # in a group a pause is for those who spoke
             if words >= self.settings.min_words and self.them_quiet(now, self.settings.pause_s):
                 return "pause"
             if self.monologue(now):
                 return "monologue"
-        if self.fast:
-            return None
         mine = sum(word_count(u.text) for u in self.pending if u.speaker == ME)
         if (mine >= self.settings.my_min_words and self.quiet(ME, now, self.settings.my_pause_s)
                 and self.them_quiet(now, self.settings.my_pause_s)):
@@ -381,7 +379,7 @@ class Triggers:
             return []
         if self.activation is not None:
             if (self.ask or self.note or self.activation in IMMEDIATE_ACTIVATION
-                    or self.them_quiet(now, self.question_pause()) or self.monologue(now)):
+                    or self.them_quiet(now, self.settings.question_pause_s) or self.monologue(now)):
                 return [self.dispatch(ActivatedContext(self.activation), now)]
             return []
         reason = self.turn_reason(now)

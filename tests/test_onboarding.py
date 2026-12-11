@@ -208,7 +208,7 @@ def test_names_are_prefilled_and_saved_with_the_engine_and_the_rest_of_the_file_
     path.write_text(json.dumps({"my_names": ["Old", "Старый"], "pause_s": 2.5}), encoding="utf-8")
     config = Settings.load(path)
     wizard = make_wizard(home, config)
-    assert wizard.names_page.field.text() == "Old, Старый"
+    assert wizard.names_page.field.text() == "Old"
     assert wizard.names_page.field.placeholderText().startswith("e.g. ")
     to_page(wizard, wizard.names_page)
     wizard.names_page.field.setText("Alex, Алекс,  , Alex,Саша ")
@@ -216,6 +216,14 @@ def test_names_are_prefilled_and_saved_with_the_engine_and_the_rest_of_the_file_
     assert config.engine == "fake" and config.my_names == ["Alex", "Алекс", "Саша"]
     saved = json.loads(path.read_text(encoding="utf-8"))
     assert saved == {"my_names": ["Alex", "Алекс", "Саша"], "pause_s": 2.5, "engine": "fake"}
+
+
+def test_saving_without_editing_the_name_keeps_previous_manual_spellings(home):
+    settings = Settings(path=home / "settings.json", my_names=["Alex", "Алекс", "Саша"])
+    wizard = make_wizard(home, settings)
+    to_page(wizard, wizard.names_page)
+    finish(wizard)
+    assert Settings.load(settings.path).my_names == ["Alex", "Алекс", "Саша"]
 
 
 def test_cancel_saves_nothing(home):

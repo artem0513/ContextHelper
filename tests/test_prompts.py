@@ -187,7 +187,7 @@ def test_prompts_are_engine_neutral():
              prompts.agenda_prepare(["a"], "en", True),
              prompts.agenda_coverage([{"id": 1, "text": "a", "status": "partial", "answer": "b", "left": ["c"]}], "d"),
              prompts.agenda_status("a", ["b"], ["c"]), prompts.summary("a", [{"text": "a", "status": "open"}]),
-             prompts.turn("a", "question", fast=True, group=3), prompts.activated("a", "b", fast=True, group=2)]
+             prompts.turn("a", "question", group=3), prompts.activated("a", "b", group=2)]
     for text in texts:
         assert not re.search(r"cl" r"aude|co" r"dex|op" r"us|son" r"net|hai" r"ku|--\w", text, re.I)
 
@@ -243,16 +243,6 @@ def test_a_group_call_is_named_in_the_turn_and_the_rules_say_when_to_stay_quiet(
     assert "group call" not in prompts.turn("[them] a", "question", group=1)
     assert "group call" not in prompts.turn("[them] a", "question")
     assert "This is a group call: 2 people" in prompts.activated("[them] a", "", group=2)
-
-
-def test_fast_answers_ask_for_a_short_answer_to_the_question_only():
-    fast = prompts.turn("[them] a?", "question", fast=True)
-    assert fast.endswith(f"{prompts.ANSWER} {prompts.FAST_ANSWER}") and "at most 12 words" in fast
-    assert 'If nobody asked the owner anything, reply "SAY: -"' in fast and "use a tool only if" in fast
-    assert prompts.FAST_ANSWER not in prompts.turn("[them] a?", "question")
-    assert prompts.FAST_ANSWER in prompts.activated("[them] a", "", fast=True)
-    assert prompts.FAST_ANSWER in prompts.activated("[them] a", "", request="hotkey", fast=True)
-    assert prompts.FAST_ANSWER not in prompts.activated("[them] a", "", request="hotkey")
 
 
 def test_what_do_i_answer_always_asks_for_a_line_even_for_a_question_to_someone_else():

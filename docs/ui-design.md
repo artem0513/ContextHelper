@@ -39,15 +39,14 @@ References: live-suggestion overlays (Cluely, Final Round AI) for the floating p
 - **Agenda**: a plain text field, "What to go through: questions or topics, one per line (optional)", 3 lines high (2 when the
   window is small), for My work and General. The text is remembered per working session (General has its own) in
   `ui_state`; picking another session shows that session's agenda.
-- Answers as a segmented control: **Full** (default) / **Fast** (lightning icon; for quick questions such as an
-  interview). There is no model choice: My work uses the strong model, General the normal one.
+- My work uses the strong model, and General uses the normal one.
 - Audio as a drop-down: "System sound + microphone" or "Test with WAV files…" (the file fields appear only then).
 - Bottom bar: primary **Prepare & start** (prepares the brief and the agenda, then starts listening), secondary
   **Start without context** (starts a General meeting at once: no session is forked, the same day-numbered
   name, the agenda you typed is kept). For General the button is
   **Start**; with an agenda it prepares the questions in one turn. A muted line names the model and the
   subscription limit when known.
-- The last choices (kind, fast, audio, session, agendas) are remembered.
+- The last choices (kind, audio, session, agendas) are remembered.
 
 ### 2. Live
 - The top bar shows which context the assistant uses: a chip "Context: <session>" (tooltip: the session and
@@ -79,8 +78,8 @@ References: live-suggestion overlays (Cluely, Final Round AI) for the floating p
 - Echo hint: when the microphone keeps hearing the call (three repeated lines removed), an info banner with a
   headphones icon says "Your microphone hears the call. Duplicates are removed; headphones give cleaner results."
   It shows once per meeting; × hides it.
-- **Fast** pill in the top bar (lightning icon, before Translate): checked means fast answers; switching it
-  changes the running meeting and the start screen's choice.
+- Previous and next hint controls step through answers in the current call. A new hint adds to the history
+  while the selected earlier answer remains visible. The latest control returns to live suggestions.
 - In a meeting on a working session with no agenda, a slim card in its place: "No agenda yet. The assistant can make
   one from your working session: blockers, open questions and decisions to confirm." (caption, muted) and the
   button **Agenda from the session** (notebook icon). While it works the card's button is off and the hero says

@@ -25,13 +25,9 @@ log = logging.getLogger(__name__)
 
 WORK, GENERAL = "work", "general"
 REVIEW, NORMAL = "review", "normal"  # the model roles: the strong model for my work, the normal one otherwise
-FULL, FAST = "full", "fast"
 SYSTEM, FILES = "system", "files"
 KINDS = [(WORK, "My work", "code-xml"), (GENERAL, "General", "globe")]
 ENGINE_TIP = "The assistant that forks your session and answers: each runs on its own subscription"
-ANSWERS = [(FULL, "Full", None), (FAST, "Fast", "zap")]
-ANSWER_TIPS = {FULL: "The assistant answers questions, adds comments and suggests the next step",
-               FAST: "For quick questions, like an interview: only questions get an answer, a short one, sent sooner"}
 AUDIO = [(SYSTEM, "System sound + microphone"), (FILES, "Test with WAV files…")]
 LOADING = "Loading sessions…"
 PREPARE_TEXT = "Prepare && start"
@@ -303,9 +299,6 @@ class StartView(QWidget):
         self.generate_agenda_button.clicked.connect(self.generate_agenda)
         self.agenda_feedback = label("", "caption", "muted", wrap=True)
         self.agenda_feedback.hide()
-        self.answers = Segmented(ANSWERS)
-        for value, tip in ANSWER_TIPS.items():
-            self.answers.buttons[value].setToolTip(tip)
         self.audio = ComboBox()
         for value, text in AUDIO:
             self.audio.addItem(text, value)
@@ -336,7 +329,6 @@ class StartView(QWidget):
         editor = column(row(self.agenda_edit, column(self.generate_agenda_button, None)), self.agenda_feedback,
                         spacing=4)
         for number, (text, field) in enumerate(((agenda_label, editor),
-                                                ("Answers", row(self.answers, None)),
                                                 ("Audio", row(self.audio, None)),
                                                 (self.me_label, self.me_row), (self.them_label, self.them_row))):
             form.addWidget(label(text, tone="muted") if isinstance(text, str) else text, number, 0,
@@ -377,9 +369,7 @@ class StartView(QWidget):
                               (self.refresh, self.tree), (self.tree, self.headless),
                               (self.headless, self.agenda_edit),
                               (self.agenda_edit, self.generate_agenda_button),
-                              (self.generate_agenda_button, self.answers.buttons[FULL]),
-                              (self.answers.buttons[FULL], self.answers.buttons[FAST]),
-                              (self.answers.buttons[FAST], self.audio), (self.audio, self.me_file),
+                              (self.generate_agenda_button, self.audio), (self.audio, self.me_file),
                               (self.me_file, self.me_browse), (self.me_browse, self.them_file),
                               (self.them_file, self.them_browse), (self.them_browse, self.secondary),
                               (self.secondary, self.primary)):
@@ -670,9 +660,6 @@ class StartView(QWidget):
     def role(self, general: bool | None = None) -> str:
         return NORMAL if (self.is_general() if general is None else general) else REVIEW
 
-    def fast(self) -> bool:
-        return self.answers.value() == FAST
-
     def wav_files(self) -> tuple[Path | None, Path | None] | None:
         if self.audio.currentData() != FILES:
             return None
@@ -702,7 +689,7 @@ class StartView(QWidget):
 
     def choices(self) -> dict:
         session = self.selected_session()
-        return {"kind": self.kind.value(), "fast": self.fast(), "audio": self.audio.currentData(),
+        return {"kind": self.kind.value(), "audio": self.audio.currentData(),
                 "session": session.id if session else self.wanted_session, "agendas": self.saved_agendas()}
 
     def restore(self, saved: dict) -> None:
@@ -713,8 +700,6 @@ class StartView(QWidget):
             self.agenda_key = ""
         if saved.get("kind") in (WORK, GENERAL):
             self.kind.set_value(saved["kind"])
-        if isinstance(saved.get("fast"), bool):
-            self.answers.set_value(FAST if saved["fast"] else FULL)
         index = self.audio.findData(saved.get("audio"))
         if index >= 0:
             self.audio.setCurrentIndex(index)
