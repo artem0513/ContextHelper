@@ -1,13 +1,11 @@
 """Codex: the Codex CLI on the owner's ChatGPT subscription.
 
-Each turn is one `codex exec` process: the first one forks the working session (`exec fork`), the next ones continue
-that fork (`exec resume`). Every process is hardened the same way: the owner's Codex config is not loaded (so none of
-their MCP servers, plugins or hooks), nor rules files; connectors, plugins, the browser, computer use, image
-generation, subagents, memories and web search are off; a permission profile lets commands read the disk but not the
-places that hold keys, write nothing and reach no network; approvals are never asked, so anything else is refused.
-A session without a working session (a general meeting, translation, checks) gets no tool that runs anything.
-After a session's first turn the policy its session file records is checked before the answer is shown; a policy
-that is not as asked stops Codex for the rest of the app's run."""
+A live session keeps one local app-server and streams the final answer after verifying its recorded turn policy.
+App-server must prove the requested file, network, approval and tool configuration before it receives a prompt.
+One-off requests and configurations that cannot be verified use isolated `codex exec` with user config and rules
+disabled. Both paths use the same permission profile and turn off connectors, plugins, browsers, computer use,
+image generation, subagents, memories and web search. General meetings, translation and checks run without tools.
+A recorded policy that violates the requested restrictions stops Codex for the rest of the app's run."""
 import json
 import logging
 import os
@@ -27,6 +25,7 @@ from typing import Iterator
 from contexthelper.engine.base import AgentEvent, EngineError, SessionInfo, TextDelta, TurnDone, Usage
 from contexthelper.engine.claude_code import (NEUTRAL_DIR, NO_WINDOW, SECRET_PATHS, SESSION_LIMIT, TITLE_CHARS,
                                               stop_tree)
+from contexthelper.engine.codex_rpc import RpcError, RpcPipe, ServerRequest
 
 log = logging.getLogger(__name__)
 
@@ -82,6 +81,17 @@ NO_IMAGES = ("[The owner attached {count} screenshot(s), but Codex cannot be sho
              "and say in WHY that the screenshot was not seen.]\n\n")
 STOPPED = "Codex was stopped for this run of the app: a session was not read-only as asked ({problem})."
 SESSION_STOPPED = "The Codex session was stopped."
+SERVER_CONFIG = {"notify": [], "model_provider": "openai", "allow_login_shell": False,
+                 "forced_login_method": "chatgpt"}
+SERVER_DISABLED = ("skill_mcp_dependency_install", "shell_snapshot")
+STREAM_USER_SETTINGS = {"model", "model_reasoning_effort", "service_tier", "projects", "desktop", "computer_use",
+                        "memories", "features", "marketplaces", "mcp_servers", "plugins", "notify", "windows"}
+CONFIG_NAME = re.compile(r"[A-Za-z0-9_-]+")
+NO_TURN_POLICY = "no policy was recorded"
+
+
+class UnsafeServer(RpcError):
+    pass
 
 
 def home_secrets() -> list[str]:
@@ -186,6 +196,57 @@ def owner_config(home: Path) -> dict:
         return {}
 
 
+def path_is_absent(path: Path) -> bool:
+    try:
+        path.lstat()
+    except FileNotFoundError:
+        return True
+    return False
+
+
+def streamable_config(home: Path, folder: Path) -> dict | None:
+    """App-server cannot skip user config and rules. Use it only with settings we can override and verify."""
+    try:
+        if not path_is_absent(home / "environments.toml"):
+            return None
+        rules = home / "rules"
+        if not path_is_absent(rules) and any(path.suffix.lower() == ".rules" for path in rules.iterdir()):
+            return None
+        folder = folder.resolve(strict=True)
+        config_home = home.resolve()
+        if any(not path_is_absent(parent / ".codex" / filename)
+               for parent in (folder, *folder.parents) if parent / ".codex" != config_home
+               for filename in ("config.toml", "rules")):
+            return None
+        if not path_is_absent(folder / "config.toml"):
+            return None
+        path = home / "config.toml"
+        if path.is_symlink():
+            return None
+        config = {} if path_is_absent(path) else tomllib.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if set(config) - STREAM_USER_SETTINGS:
+        return None
+    features = config.get("features", {})
+    servers = config.get("mcp_servers", {})
+    if not isinstance(features, dict) or not isinstance(servers, dict):
+        return None
+    if any(value is not False and name not in OFF_FEATURES + RUN_FEATURES + SERVER_DISABLED
+           for name, value in features.items()):
+        return None
+    if not all(CONFIG_NAME.fullmatch(name) and isinstance(value, dict) for name, value in servers.items()):
+        return None
+    if not isinstance(config.get("windows", {}), dict) or set(config.get("windows", {})) - {"sandbox"}:
+        return None
+    return config
+
+
+def without_nulls(settings: dict) -> dict:
+    return {key: without_nulls(value) if isinstance(value, dict) else value
+            for key, value in settings.items() if value is not None}
+
+
 def rollout_start(path: Path) -> tuple[str, str, str, str] | None:
     """A Codex session file's id, folder, source and first request."""
     meta = None
@@ -277,7 +338,11 @@ class CodexEngine:
 
     def exec_args(self, folder: Path, model: str, effort: str, project: Path | None) -> list[str]:
         args = [*self.cli(), "exec", "--json", "--ignore-user-config", "--ignore-rules", "--skip-git-repo-check",
-                "-C", str(folder), "-c", f"approval_policy={toml_string(APPROVAL)}", "-c", 'web_search="disabled"',
+                "-C", str(folder), *self.policy_args(model, effort, project)]
+        return args
+
+    def policy_args(self, model: str, effort: str, project: Path | None) -> list[str]:
+        args = ["-c", f"approval_policy={toml_string(APPROVAL)}", "-c", 'web_search="disabled"',
                 "-c", f"model_reasoning_effort={toml_string(effort)}", "-c", NO_SUBAGENTS,
                 *permission_profile(project)]
         if WINDOWS:
@@ -287,6 +352,19 @@ class CodexEngine:
         if model:
             args += ["-m", model]
         for feature in OFF_FEATURES + (() if project else RUN_FEATURES):
+            args += ["--disable", feature]
+        return args
+
+    def server_args(self, folder: Path, effort: str, project: Path | None) -> list[str] | None:
+        config = streamable_config(self.home, folder)
+        if config is None:
+            return None
+        args = [*self.cli(), "app-server", "--stdio", *self.policy_args("", effort, project)]
+        for key, value in SERVER_CONFIG.items():
+            args += ["-c", f"{key}={json.dumps(value)}"]
+        for name in config.get("mcp_servers", {}):
+            args += ["-c", f"mcp_servers.{name}.enabled=false"]
+        for feature in SERVER_DISABLED:
             args += ["--disable", feature]
         return args
 
@@ -376,7 +454,7 @@ class CodexEngine:
     def sync_imports(self) -> list[SessionInfo]:
         return []  # sessions from another computer are Claude Code transcripts
 
-    def unsafe_thread(self, thread_id: str) -> str:
+    def unsafe_thread(self, thread_id: str, turn_id: str | None = None) -> str:
         """Check a thread's last recorded policy; empty when it is read-only as asked."""
         path = self.session_file(thread_id)
         if path is None:
@@ -392,10 +470,12 @@ class CodexEngine:
                     except ValueError:
                         continue
                     if record.get("type") == "turn_context" and isinstance(record.get("payload"), dict):
-                        context = record["payload"]
+                        payload = record["payload"]
+                        if turn_id is None or turn_id == payload.get("turn_id"):
+                            context = payload
         except OSError as error:
             return f"its session file could not be read: {error}"
-        return unsafe_policy(context) if context is not None else "no policy was recorded"
+        return unsafe_policy(context) if context is not None else NO_TURN_POLICY
 
     def stop_all(self, problem: str) -> None:
         self.stopped = problem
@@ -427,18 +507,19 @@ class CodexEngine:
             log.info("could not unarchive %s: %s", thread_id, error)
 
     def fork(self, session: SessionInfo, role: str) -> "CodexSession":
-        return CodexSession(self, session.id, Path(session.project_dir), role)
+        return StreamingCodexSession(self, session.id, Path(session.project_dir), role)
 
     def resume(self, session: SessionInfo, session_id: str, role: str) -> "CodexSession":
         """The meeting's own fork again: it keeps the brief and every turn so far."""
-        return CodexSession(self, session_id, Path(session.project_dir), role, fork=False)
+        return StreamingCodexSession(self, session_id, Path(session.project_dir), role, fork=False)
 
     def neutral_dir(self) -> Path:
         self.neutral_folder.mkdir(parents=True, exist_ok=True)
         return self.neutral_folder
 
     def new_session(self, role: str) -> "CodexSession":
-        return CodexSession(self, None, None, role)
+        session_class = CodexSession if role == "filter" else StreamingCodexSession
+        return session_class(self, None, None, role)
 
     def oneshot(self, prompt: str, role: str) -> str:
         session = CodexSession(self, None, None, role, persist=False, timeout_s=ONESHOT_TIMEOUT_S)
@@ -659,3 +740,241 @@ class CodexSession:
         with self.lifecycle:
             if self.thread and self.persist and self.archiving is None and not self.unarchiving:
                 self.archiving = self.engine.archive(self.thread)
+
+
+class StreamingCodexSession(CodexSession):
+    """Keep one private app-server per live session. Use isolated exec if the server cannot be verified."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.rpc: RpcPipe | None = None
+        self.shutdown_lock = threading.Lock()
+        self.use_exec = False
+        self.stream_config: dict | None = None
+        self.tokens = {}
+
+    def send(self, text: str, images: list[bytes] | tuple = ()) -> Iterator[AgentEvent]:
+        if self.use_exec or self.engine.stopped or self.closed or self.dead:
+            yield from super().send(text, images)
+            return
+        folder = self.project_dir or self.engine.neutral_dir()
+        try:
+            if self.rpc is None:
+                self.ready()
+                self.open_server(folder)
+            if streamable_config(self.engine.home, folder) != self.stream_config:
+                raise RpcError("Codex configuration changed")
+        except (OSError, RpcError) as error:
+            self.stop_server()
+            if self.closed:
+                super().close()  # a thread/started notification can have arrived during cancellation
+                yield EngineError(SESSION_STOPPED, fatal=True)
+                return
+            if isinstance(error, (UnsafeServer, ServerRequest)):
+                self.engine.stop_all(str(error))
+                yield EngineError(STOPPED.format(problem=error), fatal=True)
+                return
+            self.use_exec = True
+            log.info("using isolated codex exec (%s)", error)
+            yield from super().send(text, images)
+            return
+        if images:
+            text = NO_IMAGES.format(count=len(images)) + text
+        try:
+            yield from self.stream_turn(text)
+        except (OSError, RpcError) as error:
+            self.stop_server()
+            if isinstance(error, (UnsafeServer, ServerRequest)) and not self.closed:
+                self.engine.stop_all(str(error))
+                yield EngineError(STOPPED.format(problem=error), fatal=True)
+            else:
+                detail = SESSION_STOPPED if self.closed else f"codex: {error}"
+                yield EngineError(detail, fatal=True)
+
+    def open_server(self, folder: Path) -> None:
+        self.stream_config = streamable_config(self.engine.home, folder)
+        command = self.engine.server_args(folder, self.effort, self.project_dir)
+        if self.stream_config is None or command is None:
+            raise RpcError("user or project configuration requires isolation")
+        env = {name: value for name, value in codex_env().items()
+               if not name.startswith(("CODEX_EXEC_SERVER_", "OPENAI_FEDERATION_", "OPENAI_IDENTITY_",
+                                       "OPENAI_WORKLOAD_"))}
+        env["CODEX_INTERNAL_APP_SERVER_REMOTE_CONTROL_DISABLED"] = "1"
+        env["CODEX_HOME"] = str(self.engine.home)
+        with self.lifecycle:
+            if self.closed:
+                raise RpcError(SESSION_STOPPED)
+            self.process = subprocess.Popen(command, cwd=folder, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                            stderr=subprocess.PIPE, encoding="utf-8", errors="replace",
+                                            creationflags=NO_WINDOW, env=env)
+            rpc = self.rpc = RpcPipe(self.process, self.timeout_s)
+        rpc.request("initialize", {"clientInfo": {"name": "contexthelper", "version": "1"},
+                                   "capabilities": {"experimentalApi": True}})
+        rpc.write({"method": "initialized"})
+        exported = rpc.request("config/read", {"cwd": str(folder), "includeLayers": True})
+        self.verify_config(exported)
+        if streamable_config(self.engine.home, folder) != self.stream_config:
+            raise RpcError("Codex configuration changed during startup")
+        params = {"cwd": str(folder), "permissions": PROFILE, "approvalPolicy": APPROVAL}
+        if self.model:
+            params["model"] = self.model
+        if self.thread:
+            method = "thread/resume"
+            params.update(threadId=self.thread, excludeTurns=True)
+        elif self.forking:
+            method = "thread/fork"
+            params.update(threadId=self.source_id, excludeTurns=True)
+        else:
+            method = "thread/start"
+        if method != "thread/resume":
+            params["ephemeral"] = not self.persist
+        result = rpc.request(method, params, self.track_started)
+        thread = (result.get("thread") or {}).get("id")
+        if not isinstance(thread, str) or not re.fullmatch(r"[a-fA-F0-9-]{36}", thread):
+            raise RpcError("app-server did not return a thread ID")
+        if (self.thread and thread != self.thread) or (self.forking and thread == self.source_id):
+            raise UnsafeServer("app-server returned a different thread than requested")
+        self.record_thread(thread)
+        if self.closed:
+            self.close()
+            raise RpcError(SESSION_STOPPED)
+        policy = result.get("sandbox") or {}
+        if (result.get("approvalPolicy") != APPROVAL or policy.get("type") != "readOnly"
+                or policy.get("networkAccess") is not False
+                or (result.get("activePermissionProfile") or {}).get("id") != PROFILE
+                or result.get("modelProvider") != "openai"):
+            raise UnsafeServer("app-server did not confirm the requested read-only profile")
+        self.model = result.get("model") or self.model
+
+    def track_started(self, event: dict) -> None:
+        if self.thread is not None or event.get("method") != "thread/started":
+            return
+        thread = (event.get("params") or {}).get("thread") or {}
+        thread_id = thread.get("id")
+        # A newly started private server has no other threads. Still verify the parent on a fork.
+        if (isinstance(thread_id, str) and re.fullmatch(r"[a-fA-F0-9-]{36}", thread_id)
+                and thread_id != self.source_id and thread.get("forkedFromId") == self.source_id):
+            self.record_thread(thread_id)
+
+    def record_thread(self, thread_id: str) -> None:
+        if self.thread is None:
+            self.thread = self.id = thread_id
+            if self.persist:
+                self.engine.remember_thread(thread_id)
+
+    def verify_config(self, exported: dict) -> None:
+        config = exported.get("config") or {}
+        expected = SERVER_CONFIG | {"approval_policy": APPROVAL, "web_search": "disabled",
+                                    "default_permissions": PROFILE}
+        layers = exported.get("layers")
+        if not isinstance(layers, list):
+            raise RpcError("app-server did not identify its configuration layers")
+        sources = [layer.get("name") or {} for layer in layers]
+        if any(source.get("type") not in {"sessionFlags", "user", "system"} for source in sources):
+            raise RpcError("app-server has an unexpected configuration layer")
+        if sum(source.get("type") == "sessionFlags" for source in sources) != 1:
+            raise RpcError("app-server did not identify its startup overrides")
+        user_sources = [source for source in sources if source.get("type") == "user"]
+        user_file = self.engine.home / "config.toml"
+        if (len(user_sources) > 1 or any(
+                not isinstance(source.get("file"), str) or source.get("profile") is not None
+                or Path(clean_folder(source["file"])).resolve() != user_file.resolve()
+                for source in user_sources)
+                or (not user_sources and not path_is_absent(user_file))):
+            raise RpcError("app-server uses a different user configuration")
+        if any(config.get(name) != value for name, value in expected.items()):
+            raise RpcError("app-server did not apply the requested configuration")
+        entries = permission_profile(self.project_dir)[1::2]
+        permissions = tomllib.loads("\n".join(entries))["permissions"][PROFILE]
+        effective = (config.get("permissions") or {}).get(PROFILE)
+        if not isinstance(effective, dict) or without_nulls(effective) != permissions:
+            raise RpcError("app-server did not apply the requested file and network restrictions")
+        features = config.get("features") or {}
+        disabled = OFF_FEATURES + SERVER_DISABLED + (() if self.project_dir else RUN_FEATURES)
+        if (any(features.get(name) is not False for name in disabled)
+                or (config.get("agents") or {}).get("enabled") is not False
+                or any(server.get("enabled") is not False for server in (config.get("mcp_servers") or {}).values())
+                or (WINDOWS and (config.get("windows") or {}).get("sandbox") != WINDOWS_SANDBOX)):
+            raise RpcError("app-server did not disable all configured tools and integrations")
+
+    def stream_turn(self, text: str) -> Iterator[AgentEvent]:
+        rpc = self.rpc
+        if rpc is None or self.closed:
+            raise RpcError(SESSION_STOPPED)
+        result = rpc.request("turn/start", {"threadId": self.thread, "approvalPolicy": APPROVAL,
+                                           "permissions": PROFILE, "effort": self.effort,
+                                           "input": [{"type": "text", "text": text}]})
+        turn_id = (result.get("turn") or {}).get("id")
+        if not turn_id:
+            raise RpcError("app-server did not return a turn ID")
+        answer, streamed = "", ""
+        answer_id = None
+        pending = []
+        before, total = self.tokens, self.tokens
+        checked = not self.persist
+        while not self.closed:
+            event = rpc.notification()
+            method, data = event.get("method"), event.get("params") or {}
+            if data.get("threadId") != self.thread:
+                continue
+            turn = data.get("turn") or {}
+            if (data.get("turnId") or turn.get("id")) != turn_id:
+                continue
+            item = data.get("item") or {}
+            if method == "item/started" and item.get("type") == "agentMessage" and item.get("phase") == "final_answer":
+                answer_id = item.get("id")
+            elif method == "item/agentMessage/delta" and answer_id and data.get("itemId") == answer_id:
+                if data.get("delta"):
+                    pending.append(data["delta"])
+            elif method == "item/completed" and item.get("type") == "agentMessage" and item.get("phase") in (
+                    None, "final_answer"):
+                answer = item.get("text") or ""
+            elif method == "thread/tokenUsage/updated":
+                total = (data.get("tokenUsage") or {}).get("total") or total
+            done = method == "turn/completed"
+            if done and turn.get("status") != "completed":
+                self.tokens = total
+                yield EngineError(f"codex: {(turn.get('error') or {}).get('message') or turn.get('status')}")
+                return
+            if (pending or done) and not checked:
+                problem = self.engine.unsafe_thread(self.thread, turn_id)
+                if problem and (done or problem not in (NO_TURN_POLICY, "its session file was not found")):
+                    if self.closed:
+                        break
+                    raise UnsafeServer(problem)
+                checked = not problem
+            if pending and checked:
+                for delta in pending:
+                    streamed += delta
+                    yield TextDelta(delta)
+                pending.clear()
+            if done:
+                self.tokens = total
+                self.turns += 1
+                if answer.startswith(streamed) and answer[len(streamed):]:
+                    yield TextDelta(answer[len(streamed):])
+                used = {key: max(0, int(total.get(key, 0) - before.get(key, 0)))
+                        for key in ("inputTokens", "cachedInputTokens", "outputTokens")}
+                yield TurnDone(answer or streamed, Usage(
+                    input_tokens=max(0, used["inputTokens"] - used["cachedInputTokens"]),
+                    output_tokens=used["outputTokens"], cache_read_tokens=used["cachedInputTokens"],
+                    model=self.model))
+                return
+        yield EngineError(SESSION_STOPPED, fatal=True)
+
+    def stop_server(self) -> None:
+        with self.shutdown_lock:
+            with self.lifecycle:
+                rpc, self.rpc = self.rpc, None
+            if rpc is not None:
+                try:
+                    rpc.process.stdin.close()
+                except (OSError, ValueError):
+                    pass
+                self.finish(rpc.process)
+
+    def close(self) -> None:
+        with self.lifecycle:
+            self.closed = True
+        self.stop_server()
+        super().close()

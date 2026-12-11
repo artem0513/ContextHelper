@@ -235,12 +235,13 @@ with Keep listening.
   `fork()` calls it first, so a meeting starts from the newest copy. The meeting then sends rules without code
   steps (`prompts.COPY_NOTE`: answer from the conversation, source `log` or `none`), and notes and "Ask the strong
   model" use the no-code wording.
-- Codex (`engine/codex.py`, `label` "Codex"; Claude's is "Claude", for the start screen's switch): each turn is one
-  `codex exec --json` process. The first forks the working session (`exec fork <id> -`), the next ones continue
-  it (`exec resume <id> -`); `new_session` starts a thread in the empty assistant folder, `ask_once` and `oneshot`
-  are `--ephemeral`. Every thread the app saves is kept in `~/.contexthelper/codex-threads.txt` and never listed.
-  Every run gets: `--ignore-user-config` and `--ignore-rules` (none of the owner's MCP servers, plugins, hooks or
-  rules), `--disable` for connectors, plugins, browser, computer use, image generation, multi-agent, hooks, goals,
+- Codex (`engine/codex.py`): each live session can keep a private local `codex app-server` process and submit
+  turns on its stdio pipe. The server must confirm the effective configuration and thread permissions before it
+  receives any meeting text. User rules, project configuration and settings the app cannot verify select isolated
+  `codex exec --json` with `--ignore-user-config` and `--ignore-rules`. That path uses `exec fork` once and
+  `exec resume` for later turns. `new_session` starts a thread in the empty assistant folder, and `ask_once` and
+  `oneshot` use `exec --ephemeral`. The app tracks its own saved thread IDs in `~/.contexthelper/codex-threads.txt`.
+  Both paths use `--disable` for connectors, plugins, browser, computer use, image generation, multi-agent, hooks, goals,
   memories and tool suggestions, `agents.enabled=false` (no subagent tools), `approval_policy="never"`,
   `web_search="disabled"`, the Windows sandbox `elevated` (the only mode the profile was measured in, whatever the
   owner's config says), and the permission profile `contexthelper`: read `:root`; deny the home folders and files
@@ -256,11 +257,10 @@ with Keep listening.
   config and passed on. The API variables (`OPENAI_API_KEY`, `CODEX_API_KEY`, ...) are removed from its
   environment, also for the setup check: subscription only. The CLI is found on the PATH, in the Store package
   (the newest version the registry names) or in the macOS app, and found again when the one used before is gone.
-  The answer is the turn's last `agent_message` (earlier ones say what it is about to do), sent as one `TextDelta`
-  and `TurnDone` with the usage. After the first turn of a saved thread, its session file's last `turn_context`
-  must say approvals never, sandbox read-only, the `contexthelper` profile, network restricted and no write entry;
-  otherwise the answer is not shown and the engine refuses every later run until the app restarts. A CLI still
-  running 2 s after `turn.completed` is stopped. A failed turn is fatal only when no thread was made. Screenshots
+  The persistent process sends `TextDelta` events for the final-answer item after the current turn's rollout
+  confirms approvals never, read-only filesystem, the `contexthelper` profile and restricted network. It ends
+  with `TurnDone` and usage. Isolated exec checks the first saved turn before showing its final message and stops
+  a lingering process after 2 seconds. A policy violation stops Codex until the app restarts. Screenshots
   cannot be shown to Codex here, so the text says how many were attached. `close()` stops a running one-off
   question and archives the thread (`codex archive`), so the meeting's threads stay out of the owner's Codex list;
   `resume` waits for that archive and unarchives first. `list_sessions` reads the thread list the Codex app shows

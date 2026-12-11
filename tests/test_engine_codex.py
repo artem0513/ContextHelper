@@ -32,10 +32,11 @@ def home(tmp_path, monkeypatch):
 
 
 @pytest.fixture
-def engine(tmp_path, home):
+def engine(tmp_path, home, monkeypatch):
     made = CodexEngine(models={"review": "gpt-strong", "normal": "gpt-quick"}, executable="unused", codex_home=home,
                        own_threads=tmp_path / "codex-threads.txt", neutral_dir=tmp_path / "assistant")
     made.command = [sys.executable, str(FAKE)]
+    monkeypatch.setattr(made, "server_args", lambda *args: None)
     return made
 
 

@@ -239,3 +239,17 @@ roles mapped to `haiku`) with a general meeting: one typed note, then two Englis
   (three trials each). The app still waits for the first rollout before checking its recorded policy.
 - In 0.9.0, activation and the first typed question after passive listening use the bounded earlier transcript
   in the same live answer request for Codex. The former path waited for a separate summarization process first.
+
+### Persistent Codex app-server (2026-12-11)
+
+- The Microsoft Store binary from `find_codex()` (CLI 0.174.0-alpha.17) provided incremental
+  `item/agentMessage/delta` notifications through a private app-server stdio pipe. The final message had
+  `phase=final_answer`. ContextHelper displays those fragments after validating the exact turn in the rollout.
+- In the ordinary Windows desktop environment, using disposable forks of the same synthetic session (three
+  trials each), the median time to the first fragment was 4.41 s for a fresh persistent fork, 1.37 s for its
+  second turn and 4.11 s via the previous isolated exec path. Median time to the complete answer was 4.61,
+  1.59 and 4.11 s respectively. The persistent process returned 13 text fragments on these short requests.
+- The standalone app-server rejects the exec-only `--ignore-user-config` and `--ignore-rules` flags.
+  ContextHelper checks rules and configuration before starting the process, disables user MCP servers and
+  notifications, and verifies the effective configuration and thread permissions before submitting meeting
+  text. The isolated exec path remains available when the app-server configuration cannot be verified.

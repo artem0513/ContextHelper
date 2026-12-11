@@ -85,11 +85,11 @@ Design: [docs/ui-design.md](docs/ui-design.md).
      assistant's sessions; the choice is the same as the assistant in Settings and is kept for the next start.
      With Codex:
      - The list is the Codex app's own thread list (threads you started in the app or in `codex`).
-     - In the initial Windows measurements, a short answer took about 5–7 s, and an answer that read files took
-       about 20 s. ContextHelper shows a completed answer while the previous CLI process exits. Coming out of
-       passive mode uses one Codex request for the answer and its earlier context.
-       [Measurements](docs/verified-facts.md#codex-cli-follow-up-2026-12-11-windows-cli-01740-alpha17).
-     - The fork is read-only: your Codex config, MCP servers, plugins, connectors, browser, computer use,
+     - The live fork can keep one local Codex process between questions and show the answer as text arrives.
+       On Windows the first streamed fragment in a follow-up took 1.37 s at the median in a short benchmark.
+       When the app cannot verify isolation for the persistent process, it uses isolated `codex exec`.
+       [Measurements](docs/verified-facts.md#persistent-codex-app-server-2026-12-11).
+     - The fork is read-only. MCP servers, plugins, connectors, browser, computer use,
        image generation, subagents and web search are off; it writes nothing and has no network. On Windows
        its commands run as Codex's own sandbox users, so they read the project and folders every user may
        read, not your home folder. The places with keys are blocked (the Claude fork's list: `~/.ssh`,
@@ -100,8 +100,8 @@ Design: [docs/ui-design.md](docs/ui-design.md).
        14–24 s slower.
      - A general meeting, translation and the agenda checks get no tool at all: what people say in the call
        cannot make them read a file.
-     - After its first answer the app checks the policy Codex recorded for it. If it is not as asked, the
-       answer is not shown and Codex is not run again until the app restarts.
+     - The app checks the policy Codex recorded before it displays text. The persistent process checks each turn.
+       A policy violation stops the session and prevents further Codex requests until the app restarts.
      - Codex cannot be shown screenshots here: a screenshot is mentioned in the text, and the answer says it
        was not seen.
      - The meeting's threads are archived when the meeting ends, so they stay out of your Codex thread list.
