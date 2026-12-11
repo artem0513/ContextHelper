@@ -1,8 +1,4 @@
-"""Live captions: speech is streamed to OpenAI gpt-live-transcribe while a phrase is still going on.
-
-The text is only a preview on screen. The final text of each phrase still comes from the batch recognizer, and only
-that text reaches the assistant. Facts checked with a live session are in docs/verified-facts.md.
-"""
+"""Stream speech to OpenAI gpt-live-transcribe for previews and confirmed final text."""
 import base64
 import json
 import logging
@@ -18,9 +14,10 @@ log = logging.getLogger(__name__)
 URL = "wss://api.openai.com/v1/realtime?intent=transcription"
 MODEL = "gpt-live-transcribe"
 RATE = 24000  # the Realtime API takes raw 16-bit little-endian mono PCM at 24 kHz
-DELAY = "minimal"  # the earliest partial text; the preview is replaced by the batch text anyway
+DELAY = "minimal"  # the earliest partial text
 OPEN_TIMEOUT_S = 10.0
 MAX_BACKLOG = 600  # events waiting to be sent: about a minute of audio in the listener's pieces
+MAX_CONFIRMED = 64  # recent acknowledged items, including completed ones for duplicate detection
 RETRY_DELAYS_S = (2.0, 5.0, 15.0, 30.0, 60.0)  # waits after failures in a row; after one more the captions stay off
 CLOSE_TIMEOUT_S = 2.0
 FULL_SCALE = 32767
@@ -29,8 +26,7 @@ COMPLETED = "conversation.item.input_audio_transcription.completed"
 FAILED = "conversation.item.input_audio_transcription.failed"
 COMMITTED = "input_audio_buffer.committed"
 ERROR = "error"
-# A commit with too little audio is refused; the phrase then simply keeps its preview until the batch text comes.
-IGNORED_ERRORS = ("input_audio_buffer_commit_empty",)
+EMPTY_COMMIT = "input_audio_buffer_commit_empty"
 
 
 def pcm24k(audio: np.ndarray, rate: int) -> bytes:
@@ -62,7 +58,8 @@ class LiveCaptions:
 
     begin(key) starts a phrase, append() streams its audio, commit() ends it. on_text(key, text) gets the text of
     the phrase so far after each piece. Items are matched to phrases in the order the phrases began, because
-    pieces of text can arrive before the server confirms the commit. Audio goes out on a sender thread, so a slow
+    pieces of text can arrive before the server confirms the commit. on_final(key, text) receives completed text
+    only after the server has acknowledged that phrase's commit. Audio goes out on a sender thread, so a slow
     network never holds up the audio thread. After a failure the phrases going on lose their preview, and a new
     session opens with the next phrase after a wait (RETRY_DELAYS_S); text from the server resets the count. After
     more failures in a row than there are waits, the captions stay off and on_error is called once. The batch
@@ -71,9 +68,11 @@ class LiveCaptions:
 
     def __init__(self, api_key: str, on_text: Callable[[str, str], None], on_error: Callable[[str], None],
                  languages: list[str] | None = None, keywords: list[str] | None = None,
-                 connect: Callable[[str, str], object] = default_connect, clock: Callable[[], float] = time.monotonic):
+                 connect: Callable[[str, str], object] = default_connect, clock: Callable[[], float] = time.monotonic,
+                 *, on_final: Callable[[str, str], None] | None = None):
         self.api_key = api_key
         self.on_text = on_text
+        self.on_final = on_final
         self.on_error = on_error
         self.languages = languages
         self.keywords = keywords
@@ -92,6 +91,9 @@ class LiveCaptions:
         self.awaiting: list[str] = []
         self.items: dict[str, str] = {}
         self.texts: dict[str, str] = {}
+        self.pending_commits: deque[str] | None = deque()
+        self.confirmed: dict[str, str | None] = {}
+        self.last_committed: str | None = None
         self.current: str | None = None
         self.sent = False
         self.failed = False
@@ -132,6 +134,8 @@ class LiveCaptions:
             return
         if self.sent and not self.failed:
             self.awaiting.append(self.current)
+            if self.on_final is not None and self.pending_commits is not None:
+                self.pending_commits.append(self.current)
             self.send_locked({"type": "input_audio_buffer.commit"})
         elif self.current in self.order:
             self.order.remove(self.current)
@@ -160,6 +164,10 @@ class LiveCaptions:
         log.info("live text: connected")
         with self.lock:
             self.connecting = False
+            if self.pending_commits is None:
+                self.fail_locked("the connection is too slow")
+                threading.Thread(target=self.close_socket, args=(socket,), daemon=True).start()
+                return
             if self.failed or self.closed:
                 threading.Thread(target=self.close_socket, args=(socket,), daemon=True).start()
                 return
@@ -174,6 +182,8 @@ class LiveCaptions:
         if self.socket is None:
             if len(self.backlog) < MAX_BACKLOG:
                 self.backlog.append(message)
+            else:
+                self.pending_commits = None  # The buffered audio or commits have a gap.
             return
         if len(self.outbox) >= MAX_BACKLOG:
             self.fail_locked("the connection is too slow")
@@ -204,6 +214,7 @@ class LiveCaptions:
         socket, self.socket = self.socket, None
         self.current, self.sent, self.backlog, self.outbox = None, False, [], deque()
         self.order, self.awaiting, self.items, self.texts = [], [], {}, {}
+        self.pending_commits, self.confirmed, self.last_committed = deque(), {}, None
         self.ready.notify_all()
         if socket is not None:
             threading.Thread(target=self.close_socket, args=(socket,), daemon=True).start()
@@ -242,10 +253,15 @@ class LiveCaptions:
         kind = event.get("type")
         if kind == ERROR:
             error = event.get("error") or {}
-            if error.get("code") not in IGNORED_ERRORS:
-                with self.lock:
-                    if socket is self.socket:
-                        self.fail_locked(str(error.get("message") or error.get("code") or "error"))
+            with self.lock:
+                if socket is not self.socket:
+                    return
+                if error.get("code") == EMPTY_COMMIT:
+                    if self.pending_commits:
+                        # The rejected buffer may still contain audio. Resume with a fresh buffer next phrase.
+                        self.drop_locked()
+                else:
+                    self.fail_locked(str(error.get("message") or error.get("code") or "error"))
             return
         if kind not in (DELTA, COMPLETED, FAILED, COMMITTED):
             return
@@ -254,22 +270,43 @@ class LiveCaptions:
                 return
             if kind in (DELTA, COMPLETED):
                 self.failures = 0  # the session works again
-            key = self.key_for(event.get("item_id", ""), kind == COMMITTED)
+            item_id = event.get("item_id", "")
+            if kind == COMMITTED:
+                self.confirm_commit(event, item_id)
+                self.key_for(item_id, committed=True)
+                return
+            confirmed = item_id in self.confirmed
+            key = self.confirmed[item_id] if confirmed else self.key_for(item_id)
             if key is None:
                 return
             if kind == DELTA:
                 self.texts[key] = self.texts.get(key, "") + event.get("delta", "")
                 text = self.texts[key]
-            elif kind == COMPLETED:
-                text = event.get("transcript", "")
-                self.forget(key, event.get("item_id", ""))
-            elif kind == FAILED:
-                self.forget(key, event.get("item_id", ""))
-                return
             else:
-                return
-        if text.strip():
-            self.on_text(key, " ".join(text.split()))
+                if confirmed:
+                    self.confirmed[item_id] = None  # Ignore duplicate terminal events for this item.
+                self.forget(key, item_id)
+                if kind == FAILED:
+                    return
+                text = event.get("transcript", "")
+        text = " ".join(text.split())
+        if text:
+            self.on_text(key, text)
+            if confirmed and kind == COMPLETED and self.on_final is not None:
+                self.on_final(key, text)
+
+    def confirm_commit(self, event: dict, item_id: str) -> None:
+        if self.pending_commits is None or self.on_final is None:
+            return
+        if item_id and (item_id == self.last_committed or item_id in self.confirmed):
+            return
+        if not item_id or not self.pending_commits or event.get("previous_item_id") != self.last_committed:
+            self.drop_locked()
+            return
+        self.confirmed[item_id] = self.pending_commits.popleft()
+        self.last_committed = item_id
+        if len(self.confirmed) > MAX_CONFIRMED:
+            del self.confirmed[next(iter(self.confirmed))]
 
     def key_for(self, item_id: str, committed: bool = False) -> str | None:
         """The phrase of a server item: a commit confirmation belongs to the earliest phrase committed and not yet

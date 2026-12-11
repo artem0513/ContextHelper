@@ -6,14 +6,18 @@ import time
 import numpy as np
 
 from contexthelper.audio import SAMPLE_RATE
+from contexthelper.events import EventBus
 from contexthelper.listener import Listener
+from contexthelper.meeting import Meeting
 from contexthelper.stt import live as live_module
 from contexthelper.stt.live import LiveCaptions, pcm24k, session_update
 from contexthelper.vad import Segmenter
-from fakes import ME_LEVEL, THEM_LEVEL, FakeClock, ScriptedRecognizer, energy, silence, tone
+from fakes import (ME_LEVEL, THEM_LEVEL, FakeClock, FakeEngine, NullSource, Recorder as MeetingRecorder,
+                   ScriptedRecognizer, energy, session_info, settings, silence, tone)
 
 DELTA = "conversation.item.input_audio_transcription.delta"
 COMPLETED = "conversation.item.input_audio_transcription.completed"
+COMMITTED = "input_audio_buffer.committed"
 
 
 def wait_for(condition, timeout=3.0):
@@ -139,6 +143,23 @@ def test_audio_sent_while_the_connection_opens_waits_and_then_goes_in_order():
     live.close()
 
 
+def test_a_connection_that_dropped_audio_before_opening_cannot_finalize_a_phrase(monkeypatch):
+    monkeypatch.setattr(live_module, "MAX_BACKLOG", 2)
+    socket, gate = FakeSocket(), threading.Event()
+    live, _, _ = captions(socket, gate=gate, on_final=lambda *_: None)
+    try:
+        live.begin("phrase")
+        for _ in range(3):
+            live.append(piece(), SAMPLE_RATE)
+        live.commit()
+        gate.set()
+        assert wait_for(lambda: socket.closed)
+        assert live.socket is None and socket.kinds() == ["session.update"]
+    finally:
+        gate.set()
+        live.close()
+
+
 def test_text_of_a_new_item_goes_to_the_phrase_being_streamed_even_before_the_last_commit_is_confirmed():
     socket = FakeSocket()
     live, recorder, connects = captions(socket)
@@ -164,6 +185,71 @@ def test_a_phrase_without_audio_is_not_committed():
     time.sleep(0.05)
     assert socket.kinds() == ["session.update"]
     live.close()
+
+
+def test_finals_require_a_confirmed_item_and_keep_their_phrase_when_completions_arrive_out_of_order():
+    socket, finals = FakeSocket(), []
+    live, _, _ = captions(socket, on_final=lambda *result: finals.append(result))
+    try:
+        for phrase in ("first", "second"):
+            live.begin(phrase)
+            live.append(piece(), SAMPLE_RATE)
+            if phrase == "second":
+                assert wait_for(lambda: socket.kinds().count("input_audio_buffer.append") == 2)
+                # This early text is provisionally associated with the second phrase.
+                live.handle({"type": DELTA, "item_id": "one", "delta": "Early"}, socket)
+                live.handle({"type": COMPLETED, "item_id": "unknown", "transcript": "Unknown"}, socket)
+                assert finals == []
+            live.commit()
+        live.handle({"type": COMMITTED, "item_id": "one", "previous_item_id": None}, socket)
+        live.handle({"type": COMMITTED, "item_id": "two", "previous_item_id": "one"}, socket)
+        for item, text in (("two", "Second"), ("one", "First"), ("one", "Duplicate")):
+            live.handle({"type": COMPLETED, "item_id": item, "transcript": text}, socket)
+        assert finals == [("second", "Second"), ("first", "First")]
+    finally:
+        live.close()
+
+
+def test_an_empty_commit_cannot_shift_a_later_final_onto_the_wrong_phrase():
+    first, second = FakeSocket(), FakeSocket()
+    sockets, finals = iter((first, second)), []
+    live = LiveCaptions("sk-test", lambda *_: None, lambda _: None, connect=lambda *_: next(sockets),
+                        on_final=lambda *result: finals.append(result))
+    try:
+        for phrase in ("rejected", "next"):
+            live.begin(phrase)
+            live.append(piece(), SAMPLE_RATE)
+            live.commit()
+        assert wait_for(lambda: first.kinds().count("input_audio_buffer.commit") == 2)
+        live.handle({"type": "error", "error": {"code": "input_audio_buffer_commit_empty"}}, first)
+        live.handle({"type": COMMITTED, "item_id": "next_item", "previous_item_id": None}, first)
+        live.handle({"type": COMPLETED, "item_id": "next_item", "transcript": "Next"}, first)
+        assert finals == []
+        live.begin("after reconnect")
+        live.append(piece(), SAMPLE_RATE)
+        live.commit()
+        assert wait_for(lambda: second.kinds().count("input_audio_buffer.commit") == 1)
+        live.handle({"type": COMMITTED, "item_id": "after", "previous_item_id": None}, second)
+        live.handle({"type": COMPLETED, "item_id": "after", "transcript": "After"}, second)
+        assert finals == [("after reconnect", "After")]
+    finally:
+        live.close()
+
+
+def test_missing_commit_acknowledgement_prevents_a_later_final_from_taking_its_place():
+    socket, finals = FakeSocket(), []
+    live, _, _ = captions(socket, on_final=lambda *result: finals.append(result))
+    try:
+        for phrase in ("first", "second"):
+            live.begin(phrase)
+            live.append(piece(), SAMPLE_RATE)
+            live.commit()
+        assert wait_for(lambda: socket.kinds().count("input_audio_buffer.commit") == 2)
+        live.handle({"type": COMMITTED, "item_id": "two", "previous_item_id": "one"}, socket)
+        live.handle({"type": COMPLETED, "item_id": "two", "transcript": "Second"}, socket)
+        assert finals == []
+    finally:
+        live.close()
 
 
 def piece():
@@ -292,8 +378,9 @@ def test_when_the_network_falls_too_far_behind_the_captions_pause(monkeypatch):
 
 
 class FakeLive:
-    def __init__(self, on_text, on_error, languages, keywords):
+    def __init__(self, on_text, on_error, languages, keywords, on_final):
         self.on_text, self.languages, self.keywords = on_text, languages, keywords
+        self.on_final = on_final
         self.calls: list[tuple] = []
 
     def open_soon(self):
@@ -312,18 +399,19 @@ class FakeLive:
         self.calls.append(("close",))
 
 
-def live_listener(recognizer, language="auto"):
+def live_listener(recognizer, language="auto", voice=None):
     made, previews, ends, utterances = [], [], [], []
 
-    def factory(on_text, on_error, languages, keywords):
-        live = FakeLive(on_text, on_error, languages, keywords)
+    def factory(on_text, on_error, languages, keywords, *, on_final=None):
+        live = FakeLive(on_text, on_error, languages, keywords, on_final)
         made.append(live)
         return live
 
     clock = FakeClock(0.0)
     listener = Listener(recognizer, utterances.append, lambda *args: None, lambda message: None,
                         lambda: Segmenter(detector=energy), clock, language, ["Artem"], live_factory=factory,
-                        on_preview=lambda *args: previews.append(args), on_preview_end=lambda *args: ends.append(args))
+                        on_preview=lambda *args: previews.append(args), on_preview_end=lambda *args: ends.append(args),
+                        voice=voice)
     return listener, clock, made, previews, ends, utterances
 
 
@@ -367,6 +455,189 @@ def test_a_phrase_with_no_final_text_ends_its_preview():
     [live] = made
     assert live.languages == ["en"] and utterances == [] and ends == [("them", live.calls[0][1])]
     listener.close(3)
+
+
+def test_a_live_final_is_published_while_batch_is_blocked_and_only_once():
+    requested, release_batch = threading.Event(), threading.Event()
+    vector = object()
+    vectors = []
+
+    class SlowBatch:
+        def transcribe(self, *args):
+            requested.set()
+            assert release_batch.wait(5)
+            return ScriptedRecognizer(them=["Batch result"]).transcribe(*args)
+
+    def voice(audio):
+        vectors.append(len(audio))
+        return vector
+
+    listener, clock, made, previews, ends, utterances = live_listener(SlowBatch(), voice=voice)
+    try:
+        play(listener, clock, "them", tone(1.5))
+        [live] = made
+        phrase = live.calls[0][1]
+        play(listener, clock, "them", silence(1.0))
+        assert requested.wait(2)
+        live.on_text(phrase, "Just a preview")
+        assert previews[-1][2] == "Just a preview" and utterances == []
+        live.on_final(phrase, "  Ready before batch  ")
+        assert listener.wait_idle(1)
+        [utterance] = utterances
+        assert utterance.phrase == phrase and utterance.text == "Ready before batch"
+        assert utterance.vector is vector and len(vectors) == 1
+        assert sum(call[1] for call in live.calls if call[0] == "append") == vectors[0]
+    finally:
+        release_batch.set()
+        assert listener.close(3)
+    assert len(utterances) == len(vectors) == 1 and ends == []
+
+
+def test_a_phrase_without_live_audio_finishes_from_batch_and_ignores_late_live_text():
+    listener, clock, made, _, _, utterances = live_listener(ScriptedRecognizer(them=["From batch", "Short phrase"]))
+    try:
+        play(listener, clock, "them", tone(1.0))
+        play(listener, clock, "them", silence(1.0))
+        assert listener.wait_idle(2)
+        [live] = made
+        live.on_final(live.calls[0][1], "Arrived late")
+        audio = np.concatenate([tone(0.35), silence(0.8)])
+        play(listener, clock, "them", audio, block=1.5)
+        assert listener.wait_idle(2)
+        assert [u.text for u in utterances] == ["From batch", "Short phrase"]
+        assert live.calls.count(("commit",)) == 1
+    finally:
+        listener.close(3)
+
+
+def test_a_later_live_final_waits_for_the_earlier_phrase_to_keep_transcript_order():
+    started, release_batch = threading.Event(), threading.Event()
+    calls = []
+
+    class SlowBatch:
+        def transcribe(self, *args):
+            calls.append(args)
+            started.set()
+            assert release_batch.wait(5)
+            return ScriptedRecognizer(them=["First from batch"]).transcribe(*args)
+
+    listener, clock, made, _, _, utterances = live_listener(SlowBatch())
+    try:
+        for _ in range(2):
+            play(listener, clock, "them", tone(1.0))
+            play(listener, clock, "them", silence(1.0))
+        [live] = made
+        _, second = [call[1] for call in live.calls if call[0] == "begin"]
+        assert started.wait(2)
+        live.on_final(second, "Second from live")
+        assert utterances == []
+        release_batch.set()
+        assert listener.wait_idle(2)
+        assert [u.text for u in utterances] == ["First from batch", "Second from live"]
+        assert len(calls) == 1
+    finally:
+        release_batch.set()
+        listener.close(3)
+
+
+def test_batch_can_recognize_the_next_phrase_while_the_previous_batch_is_still_in_flight():
+    first_started, release_first = threading.Event(), threading.Event()
+
+    class SlowFirstBatch:
+        def transcribe(self, audio, language, prompt, keywords):
+            if not prompt:
+                first_started.set()
+                assert release_first.wait(5)
+                return ScriptedRecognizer(them=["Unneeded batch result"]).transcribe(audio)
+            assert prompt == "Ready from live"
+            return ScriptedRecognizer(them=["Next from batch"]).transcribe(audio)
+
+    listener, clock, made, _, _, utterances = live_listener(SlowFirstBatch())
+    try:
+        play(listener, clock, "them", tone(1.0))
+        play(listener, clock, "them", silence(1.0))
+        assert first_started.wait(2)
+        [live] = made
+        live.on_final(live.calls[0][1], "Ready from live")
+        audio = np.concatenate([tone(0.35), silence(0.8)])
+        play(listener, clock, "them", audio, block=1.5)
+        assert listener.wait_idle(1)
+        assert [u.text for u in utterances] == ["Ready from live", "Next from batch"]
+    finally:
+        release_first.set()
+        listener.close(3)
+
+
+def test_a_forced_cut_uses_batch_when_audio_from_both_phrases_already_went_to_live():
+    started, release_batch = threading.Event(), threading.Event()
+    batch = ScriptedRecognizer(them=["First batch line", "Second batch line"])
+
+    class SlowBatch:
+        def transcribe(self, *args):
+            started.set()
+            assert release_batch.wait(5)
+            return batch.transcribe(*args)
+
+    listener, clock, made, _, _, utterances = live_listener(SlowBatch())
+    listener.segmenter_factory = lambda: Segmenter(detector=energy, max_chunk=1.0)
+    try:
+        play(listener, clock, "them", tone(0.64))
+        play(listener, clock, "them", silence(0.13))
+        play(listener, clock, "them", tone(0.45))
+        play(listener, clock, "them", silence(1.0))
+        [live] = made
+        first, second = [call[1] for call in live.calls if call[0] == "begin"]
+        assert started.wait(2)
+        live.on_final(first, "Also contains the start of the second phrase")
+        live.on_final(second, "Missing the start of the second phrase")
+        release_batch.set()
+        assert listener.wait_idle(2)
+        assert [u.text for u in utterances] == ["First batch line", "Second batch line"]
+    finally:
+        release_batch.set()
+        listener.close(3)
+
+
+def test_full_answers_a_confirmed_live_question_before_batch_finishes(tmp_path):
+    socket = FakeSocket()
+    batch_started, release_batch = threading.Event(), threading.Event()
+
+    class Speech(ScriptedRecognizer):
+        def live_captions(self, on_text, on_error, languages, keywords, *, on_final):
+            return LiveCaptions("fake", on_text, on_error, languages, keywords, connect=lambda *_: socket,
+                                on_final=on_final)
+
+        def transcribe(self, *args):
+            batch_started.set()
+            assert release_batch.wait(6)
+            return super().transcribe(*args)
+
+    bus, clock = EventBus(), FakeClock()
+    events, engine = MeetingRecorder(bus), FakeEngine()
+    meeting = Meeting(settings(tmp_path), bus, engine, Speech(them=["A later batch transcript"]), NullSource(),
+                      session_info(tmp_path / "work"), "Standup", "review", "en", clock=clock,
+                      segmenter_factory=lambda: Segmenter(detector=energy))
+    question = "Artem, why did you change the retry policy?"
+    try:
+        meeting.start()
+        play(meeting.listener, clock, "them", tone(1.5))
+        play(meeting.listener, clock, "them", silence(1.0))
+        assert batch_started.wait(2)
+        assert wait_for(lambda: "input_audio_buffer.commit" in socket.kinds())
+        socket.push({"type": DELTA, "item_id": "question", "delta": question})
+        assert wait_for(lambda: events.of("preview"))
+        assert events.of("utterance") == [] and engine.forks == []
+        socket.push({"type": COMMITTED, "item_id": "question", "previous_item_id": None})
+        socket.push({"type": COMPLETED, "item_id": "question", "transcript": question})
+        assert wait_for(lambda: events.of("utterance"))
+        clock.advance(meeting.settings.question_pause_s)
+        assert wait_for(lambda: events.of("hint"))
+        assert [line["text"] for line in events.of("utterance")] == [question]
+        assert question in engine.forks[0].sent[0]
+    finally:
+        release_batch.set()
+        meeting.finish()
+    assert len(events.of("utterance")) == len(events.of("hint")) == 1
 
 
 def test_without_a_preview_callback_nothing_is_streamed():

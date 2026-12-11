@@ -84,8 +84,8 @@ class OpenAIRecognizer:
         self.sleep = time.sleep
 
     def live_captions(self, on_text, on_error, languages: list[str] | None = None,
-                      keywords: list[str] | None = None) -> LiveCaptions:
-        return LiveCaptions(self.api_key, on_text, on_error, languages, keywords)
+                      keywords: list[str] | None = None, *, on_final=None) -> LiveCaptions:
+        return LiveCaptions(self.api_key, on_text, on_error, languages, keywords, on_final=on_final)
 
     def post(self, fields: list[tuple[str, str]], wav: bytes) -> dict:
         body, content_type = multipart(fields, wav)

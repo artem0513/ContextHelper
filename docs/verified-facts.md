@@ -61,8 +61,8 @@ Claude Code CLI **2.1.329**, Windows 11. Tested on a throwaway git repo and a th
   27 of 27 right (2026-12-10).
 - Speech recognition after a phrase ends (three 3–4 s English clips streamed in real time): the batch
   `gpt-transcribe` text came 0.9–1.5 s later, the live `gpt-live-transcribe` final text about 0.7 s later, with the
-  same words. The phrase itself closes 0.6 s after the voice stops. Starting the answer from the live text would
-  save about half a second; not done.
+  same words. The phrase itself closes 0.6 s after the voice stops. These timings informed the v0.11.1 change to
+  let a confirmed live transcript reach the assistant while the batch request is still in flight.
 - Agenda on the real models: preparing three items took 3.7 s (Sonnet); a coverage check of a six-line exchange
   took 2.3 s (Haiku) and marked a fully answered item partial only where a prepared question was still open.
 

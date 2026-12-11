@@ -108,10 +108,12 @@ audio to `gpt-live-transcribe` over the Realtime WebSocket (one session, for the
 (`LIVE_SPEAKERS`): the owner knows what they said, and the microphone's live text would show the other side's words
 a second time whenever it hears the speakers, before the echo filter can drop that line; opened in the background
 when listening starts, 24 kHz PCM, no server turn detection: the listener's own segmenter commits each phrase). The text pieces
-go out as `preview` events (`speaker`, `phrase`, `text`, `start`) and the window shows them as a muted bubble. The
-batch recognizer still makes every final line; its `utterance` event carries the same `phrase`, and the window turns
-the preview into that line in place. A phrase with no final text, or one the echo filter drops, sends
-`preview_end`. Only final lines reach the triggers and the assistant. Audio goes to the session on a sender
+go out as `preview` events (`speaker`, `phrase`, `text`, `start`) and the window shows them as a muted bubble. For
+a fully streamed phrase, a completed transcript linked to the acknowledged audio item can finalize the line while
+the batch request is still in flight. Batch starts without waiting for Realtime and also handles phrases without
+complete live audio and the microphone channel. A single worker publishes each phrase once, in channel order, with
+its voice embedding and the same `phrase` as its preview. A phrase with no final text, or one the echo filter drops,
+sends `preview_end`. Only final lines reach the triggers and the assistant. Audio goes to the session on a sender
 thread, so a slow network never holds up the audio thread; when more than `MAX_BACKLOG` events wait to be sent, the
 connection counts as failed. After a failure (no connection, a lost connection, an error event from the server) the
 phrases going on keep their preview until their final line, and the next phrase opens a new session after a wait
